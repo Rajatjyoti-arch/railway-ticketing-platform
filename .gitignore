@@ -1,0 +1,9 @@
+/target/
+.env
+.env.*
+!.env.example
+*.log
+
+# Local IDE-generated state and environment-specific handoff notes.
+/recipes.json
+/ANTIGRAVITY_HANDOFF.md

@@ -1,0 +1,182 @@
+# Railway ticketing platform: project plan
+
+## Goal and scope
+
+Build a production-minded backend for a flash-sale railway reservation system. The project's central claim will be **no conflicting seat allocations within a stated failure model**. Throughput and latency claims will come from reproducible tests, not the technology choices alone.
+
+The long-term workload to investigate is one million users in a waiting room during a ticket release. Waiting sessions, requests per second, admitted booking attempts, successful bookings, and passenger tickets are different metrics and must be reported separately. The system must shed or queue excess demand rather than assume unlimited database or payment capacity.
+
+This is an independent educational design inspired by high-demand ticketing. It does not claim to reproduce Indian Railways' reservation rules or infrastructure.
+
+### Initial product boundary
+
+- Fixed route per train run, with ordered stops and seats grouped by coach and class.
+- A train run is identified by its service and **origin departure date**, including overnight journeys.
+- A passenger has one seat for the entire interval from boarding to destination; seats can be reused for non-overlapping intervals.
+- A reservation may contain one to six passengers; the first implementation allocates the complete group or none of it.
+- Authenticated booking, temporary holds, mock payment, confirmation, expiration, and cancellation.
+- One simple inventory policy initially. Waitlist, quotas, RAC, and more elaborate allocation rules are later milestones with explicitly defined semantics.
+- One write region initially. Search and availability may be stale; successful holds and booking status use durable authoritative state.
+
+External payment, real passenger data, regulatory compliance, and production operations are outside the initial scope. Until they are addressed and validated, the project is a prototype rather than a production-ready ticketing service.
+
+## Architecture decisions
+
+1. **Postgres owns allocations.** For every `(train run, seat, segment)`, at most one active claim may exist. Durable database constraints enforce this invariant even when requests, workers, or caches race.
+2. **The reservation operation has one transactional boundary.** Booking state, all required seat-segment claims, idempotency result, and outbox record commit together where applicable. External services are never called while the transaction is open.
+3. **Redis is an accelerator.** Its cached search results and seat candidates can be stale; losing Redis must not erase or create authoritative reservations. Redis TTL notifications do not decide hold expiration.
+4. **Kafka distributes committed events.** A transactional outbox bridges Postgres and Kafka. Consumers deduplicate and handle replay; Kafka does not make external database or payment effects automatically exactly once.
+5. **Payment and booking are related state machines.** Unknown payment outcomes are reconciled; a late successful payment after release creates a refund obligation instead of resurrecting a booking.
+6. **Admission protects the system.** A waiting room enforces global and per-inventory budgets. Signed tokens are scoped and replay-controlled; signatures alone are insufficient.
+7. **Start with a modular reservation core.** Additional network services, sharding, and Kafka command serialization need measured justification. Scaling application pods alone does not eliminate a hot seat or train bottleneck.
+
+### Critical invariants
+
+- No two active bookings own the same physical seat on the same train-run segment. Quota labels do not create additional physical seats.
+- A confirmed passenger owns every segment of their itinerary until a valid cancellation or other defined release.
+- A group either receives all its requested claims in one transaction or receives none.
+- Only one valid state transition wins when confirmation, expiry, and cancellation compete. Deadline checks use fresh database time after acquiring the relevant lock.
+- Retrying the same operation with the same idempotency key and payload does not duplicate its effects; reuse with a different payload is rejected.
+- A successful payment eventually corresponds to valid fulfillment or a durable, reconciled refund obligation.
+- Events can be delivered more than once without repeating the underlying business effect.
+
+## Milestones
+
+Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.
+
+### 0. Foundation and specification
+
+**Build**
+
+- Initialize the Rust workspace, version control, basic CI, formatting and linting. Provide a minimal local dependency setup with services started on demand.
+- Document requirements, failure boundaries, domain identities, booking/payment states, hold deadline policy, API idempotency, and the allocation algorithm before implementing distributed behavior.
+- Record initial architecture decisions and threat/failure assumptions.
+
+**Acceptance**
+
+- A new contributor can follow the documented setup and run the available checks.
+- The team can explain exactly when a hold becomes authoritative, how it expires, and what happens when payment succeeds too late.
+
+### 1. Domain model and durable reservation core
+
+**Build**
+
+- Model train runs, ordered stops, segments, seats, passengers, bookings, claims, and allocation history.
+- Add Postgres migrations and a uniqueness constraint for each active physical seat-segment claim. Ensure the uniqueness design remains valid if tables are partitioned later.
+- Implement transactional group holds, idempotent retries, expiration, cancellation, and authoritative booking reads. Select seat candidates optimistically and retry bounded conflicts.
+- Add structured logs, health/readiness endpoints, and basic traces and metrics. Keep database pools and in-flight work bounded.
+
+**Acceptance**
+
+- Real Postgres integration tests cover simultaneous competing claims, non-overlapping segment reuse, overlapping segments, multiple passengers, rollback, retries, expiration, and cancellation.
+- Concurrent attempts cannot both commit a conflicting claim; one group cannot leave partial claims. Check both API-visible results and durable records.
+- Killing a request or worker around commit and retrying with the same key returns or recovers one logical result.
+
+### 2. Mock payment saga and recovery
+
+**Build**
+
+- Persist payment attempts, stable provider idempotency references, payment state, and a verified webhook inbox.
+- Make mock payments able to succeed, fail, time out, arrive late, duplicate, and arrive out of order.
+- Implement conditional booking confirmation, expiry races, reconciliation, and durable refund obligations. Choose and document a bounded hold/grace policy.
+
+**Acceptance**
+
+- Duplicate and out-of-order callbacks cannot duplicate payment effects or invalidate booking ownership.
+- Unknown outcomes are queried/reconciled rather than assumed failed. A late successful payment after expiration is tracked through refund completion.
+- Reconciliation and refunds survive process restarts and are observable.
+
+### 3. Outbox, messaging, and read models
+
+**Build**
+
+- Write versioned events in the same transaction as state changes. Relay outbox records to Kafka with at-least-once delivery.
+- Add idempotent consumers with stable event IDs; preserve per-aggregate ordering or detect and repair version gaps.
+- Project stale-tolerant search and availability into Redis and provide rebuild/reconciliation procedures. Use primary reads for immediate booking status when necessary.
+
+**Acceptance**
+
+- Crashes before and after publication, duplicate delivery, and replay do not create duplicate business effects.
+- Redis can be lost and rebuilt without changing authoritative bookings. Document projection lag and stale-data behavior.
+
+### 4. Waiting room, admission, and customer updates
+
+**Build**
+
+- Add a documented fairness policy, persistent/recoverable queue identity, and global plus per-train admission limits.
+- Bind signed, short-lived admission grants to the sale and user/session. Prevent replay while allowing idempotent retries.
+- Add layered rate limits, risk-based challenge hooks, backpressure, and bounded queues. Keep account recovery and accessibility in mind.
+- Add SSE updates with reconnect, heartbeat, coalescing, and durable-state refresh on missed events.
+
+**Acceptance**
+
+- Requests cannot bypass admission; excess traffic receives a bounded waiting, retry, or rejection response instead of exhausting booking resources.
+- Queue recovery and reconnect tests do not issue duplicate admissions. Losing an SSE message does not lose booking state.
+
+### 5. Measurement, fault injection, and optimization
+
+**Build**
+
+- Add open-arrival-rate k6 scenarios for distributed demand, one hot train, sold-out inventory, retries, and scheduled spikes; separately test long-lived waiting-room connections.
+- Inject API/worker crashes, Redis loss, broker outage, delayed/duplicated webhooks, database failover, and slow dependencies as environments permit.
+- Record workload mix, request/booking/ticket units, hardware, service configuration, offered and achieved load, generator saturation, resource use, queue wait, errors, p50/p95/p99 latency, and recovery time.
+- Inspect operation histories and invariant checks, not just final database counts.
+
+**Acceptance**
+
+- Publish reproducible baseline results and explicit bottlenecks. Verify no conflicting claims in the tested histories and state the scope of the evidence.
+- Identify safe admission limits empirically. Do not claim one-million-user or production readiness until the corresponding test and failure model are actually demonstrated.
+
+### 6. Deployment and operational recovery
+
+**Build**
+
+- Choose AWS or GCP after budget and account availability are known. Add Terraform, GitOps, Kubernetes manifests, secrets management, and pre-scaling for scheduled releases.
+- Add OpenTelemetry, Prometheus, Grafana, useful alerts, dashboards, runbooks, backups, and restore procedures. Use KEDA where background backlog can actually be parallelized.
+- Specify write-region availability, synchronous durability policy, replica promotion, primary fencing, recovery point and recovery time objectives.
+
+**Acceptance**
+
+- Validate configuration against the target environment. Perform and document a restore and a failover drill; stop writes if safe ownership cannot be established.
+- Verify resource limits, total database connection budget, graceful shutdown, and reserved capacity for callbacks, reconciliation, and expiration workers.
+
+### 7. Railway allocation extensions
+
+**Build**
+
+- Specify and implement waitlist ordering, promotion and payment policy, quota ownership and transfers, and RAC shared-resource rules.
+- Ensure a released seat cannot bypass an eligible waitlist because a promotion worker is delayed.
+- Consider sharding by train run or command serialization only if measured contention demands it. Require a migration, routing, fencing, and replay design before adoption.
+
+**Acceptance**
+
+- Each new policy has tests for segment compatibility, ordering, cancellation, group semantics, concurrent purchases, and failure recovery. Original seat ownership invariants remain valid.
+
+### 8. Final evidence and handoff
+
+**Build**
+
+- Prepare architecture and data-flow diagrams, decision records, API examples, a benchmark methodology and results, failure-model analysis, capacity plan, and reproducible demo.
+- Separate measured performance from goals and explicitly document unresolved limitations, resource costs, and risks.
+
+**Acceptance**
+
+- Another developer can reproduce the documented tests and understand what is—and is not—proven. All implementation and operational claims are supported by observed results.
+
+## Planned technical stack
+
+- Rust, Axum, Tokio, SQLx; REST at the edge, SSE for updates, and gRPC only at boundaries that benefit from it.
+- Postgres for authoritative state; Redis for cached read models; Kafka for committed events; PgBouncer where connection pressure warrants it.
+- Local development first; Docker/Compose or a compatible container runtime, then Kubernetes, KEDA, Terraform, and GitOps when supported by the deployment environment.
+- OpenTelemetry, Prometheus, and Grafana for observability; k6 and fault injection for testing.
+
+Pin compatible dependency and container versions during implementation. Validate actual library versions, runtime requirements, and infrastructure configurations rather than assuming the planned stack is already installed or working.
+
+## Open decisions and constraints
+
+- Cloud provider, cloud budget, and supported failure/recovery objectives remain undecided.
+- Final hold length, payment grace period, queue fairness policy, passenger limits, and cancellation behavior need product decisions and tests.
+- Local resource limits may require running only the dependencies needed by the current milestone. Large-scale benchmarks require appropriately sized infrastructure and load generators.
+- Treat account credentials, secrets, passenger information, and payment data as sensitive. Use test fixtures and mock providers; never commit credentials.
+- Partitioning a Postgres table does not distribute writes across database servers. Design constraints and partition keys together; benchmark before adding shards.
+- Formal proof of correctness is not assumed. The deliverable is an explicit invariant argument supported by database constraints, tests, history analysis, and stated failure assumptions.
