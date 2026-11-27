@@ -53,6 +53,14 @@ podman-compose --profile broker up -d redpanda
 
 Redis listens on `127.0.0.1:56379`; the broker advertises `localhost:19092` to host clients and `redpanda:9092` within the Compose network. Their configuration and compatibility must be tested as part of integration. The Redpanda development mode is not durable enough to model production Kafka guarantees.
 
+If the broker image pull hits Docker Hub's anonymous rate limit, retry later, authenticate with Docker Hub, or use Google's public image cache and tag the image for the Compose configuration:
+
+```sh
+podman pull mirror.gcr.io/redpandadata/redpanda:v26.3.1
+podman tag mirror.gcr.io/redpandadata/redpanda:v26.3.1 docker.redpanda.com/redpandadata/redpanda:v26.3.1
+podman-compose --profile broker up -d redpanda
+```
+
 ## Architecture direction
 
 Postgres will own durable claims for each train run, seat, and occupied route segment. Redis will serve cache/read-model roles, and Kafka-compatible messaging will distribute committed events through a transactional outbox. A successful hold must follow a committed claim; payment completion and expiry require idempotent, durable transitions. The complete requirements and milestone gates are in the plan.
