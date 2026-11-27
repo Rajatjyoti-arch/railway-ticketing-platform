@@ -2,7 +2,7 @@
 
 An in-progress Rust backend project exploring high-contention railway bookings. The first goal is correct, durable seat-segment allocation under concurrent requests; scaling experiments follow a working baseline. See [the project plan](docs/PROJECT_PLAN.md).
 
-**Current status:** environment scaffold and health endpoint. Booking, payment, queues, and scale claims are not implemented yet.
+**Current status:** a Postgres-backed reservation core with segment claims, group holds, idempotency, cancellation, expiry, transactional outbox records, and concurrent integration tests. Payments, authentication, admission queues, event publication, and scale claims are not implemented. Read the [reservation contract](docs/RESERVATION_CORE.md) for the behavior and limitations.
 
 ## Requirements
 
@@ -31,6 +31,7 @@ If using `.env`, copy `.env.example` and run `set -a; . ./.env; set +a` in your 
 ## Run the API and checks
 
 ```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
 cargo run -p railway-api
 # In another terminal:
 curl http://127.0.0.1:8080/health/live
@@ -40,7 +41,21 @@ curl http://127.0.0.1:8080/health/live
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
 ```
+
+The API applies embedded migrations on startup. To try a booking, start it, then seed a local demo train in another terminal:
+
+```sh
+podman exec -i railway-ticketing_postgres_1 psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
+curl --fail-with-body http://127.0.0.1:8080/v1/holds \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 00000000-0000-4000-8000-000000000002' \
+  -H 'Idempotency-Key: demo-booking-1' \
+  -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}'
+```
+
+`X-User-Id` is a development-only identity header, **not authentication**. Keep the API on localhost. Reusing the key returns the same booking without renewing its hold. Hold lifetime is 120 seconds; the background worker releases expired claims.
 
 ## Optional services
 

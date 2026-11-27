@@ -44,6 +44,13 @@ External payment, real passenger data, regulatory compliance, and production ope
 
 Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.
 
+### Progress — 2026-11-28
+
+- Foundation: local tooling, GitHub repository, CI, dependency containers and the Rust workspace are operational.
+- Reservation core, first slice: implemented schema, seat-segment constraints, group holds, idempotency, owner-scoped reads, cancellation, durable expiration, internal confirmation and outbox records. Ten real-Postgres integration tests and a live HTTP flow passed locally. See [the contract](RESERVATION_CORE.md).
+- Still required before treating milestone 1 as complete: authenticated identity, request admission bounds and operational metrics/traces, explicit process-kill recovery tests, and review of route/catalog mutation rules. High-scale performance and HA failure behavior remain unmeasured.
+- Payments, outbox publication, Redis projections, waiting-room policy and cloud deployment remain subsequent milestones.
+
 ### 0. Foundation and specification
 
 **Build**

@@ -1,0 +1,352 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HoldRequest {
+    pub run_id: Uuid,
+    pub from_stop: i32,
+    pub to_stop: i32,
+    pub passengers: i32,
+}
+
+impl HoldRequest {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.from_stop < 0 || self.to_stop <= self.from_stop {
+            return Err(Error::Invalid(
+                "journey must have increasing non-negative stop indices",
+            ));
+        }
+        if !(1..=6).contains(&self.passengers) {
+            return Err(Error::Invalid("passengers must be between 1 and 6"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
+pub struct Booking {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub from_stop: i32,
+    pub to_stop: i32,
+    pub passengers: i32,
+    pub state: String,
+    pub version: i64,
+    pub expires_at: DateTime<Utc>,
+    pub seat_numbers: Vec<i32>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid(&'static str),
+    NotFound,
+    Unavailable,
+    KeyConflict,
+    TransitionConflict,
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct Reservations {
+    pool: PgPool,
+    hold_seconds: i32,
+}
+
+impl Reservations {
+    pub fn new(pool: PgPool, hold_seconds: i32) -> Result<Self, Error> {
+        if !(1..=600).contains(&hold_seconds) {
+            return Err(Error::Invalid(
+                "hold duration must be between 1 and 600 seconds",
+            ));
+        }
+        Ok(Self { pool, hold_seconds })
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Successful commands are durably idempotent; failed allocations can be retried.
+    /// Unique seat-segment claims arbitrate races with bounded candidate retries.
+    pub async fn hold(
+        &self,
+        owner: Uuid,
+        key: &str,
+        request: HoldRequest,
+    ) -> Result<Booking, Error> {
+        request.validate()?;
+        if key.is_empty() || key.len() > 128 || !key.is_ascii() {
+            return Err(Error::Invalid(
+                "idempotency key must contain 1 to 128 ASCII bytes",
+            ));
+        }
+        let payload = serde_json::to_value(&request).expect("HoldRequest is serializable");
+        for _ in 0..4 {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SET LOCAL lock_timeout = '2s'")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("SET LOCAL statement_timeout = '5s'")
+                .execute(&mut *tx)
+                .await?;
+            let stops: Option<i32> =
+                sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id = $1")
+                    .bind(request.run_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let stops = stops.ok_or(Error::NotFound)?;
+            if request.to_stop >= stops {
+                return Err(Error::Invalid("destination is outside this route"));
+            }
+            let id = Uuid::new_v4();
+            let inserted = sqlx::query(
+                "INSERT INTO bookings (id, owner_id, idempotency_key, request, run_id,
+                 from_stop, to_stop, passengers, state, expires_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'HELD',
+                         clock_timestamp() + make_interval(secs => $9::double precision))
+                 ON CONFLICT (owner_id, idempotency_key) DO NOTHING",
+            )
+            .bind(id)
+            .bind(owner)
+            .bind(key)
+            .bind(&payload)
+            .bind(request.run_id)
+            .bind(request.from_stop)
+            .bind(request.to_stop)
+            .bind(request.passengers)
+            .bind(f64::from(self.hold_seconds))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if inserted == 0 {
+                let (existing_id, existing_request): (Uuid, serde_json::Value) = sqlx::query_as(
+                    "SELECT id, request FROM bookings WHERE owner_id = $1 AND idempotency_key = $2",
+                )
+                .bind(owner)
+                .bind(key)
+                .fetch_one(&mut *tx)
+                .await?;
+                if existing_request != payload {
+                    return Err(Error::KeyConflict);
+                }
+                tx.commit().await?;
+                return self.get(owner, existing_id).await;
+            }
+            let seats: Vec<i32> = sqlx::query_scalar(
+                "SELECT s.seat_no FROM seats s WHERE s.run_id = $1 AND NOT EXISTS (
+                    SELECT 1 FROM seat_segment_claims c WHERE c.run_id = s.run_id
+                    AND c.seat_no = s.seat_no AND c.segment >= $2 AND c.segment < $3)
+                 ORDER BY s.seat_no LIMIT $4",
+            )
+            .bind(request.run_id)
+            .bind(request.from_stop)
+            .bind(request.to_stop)
+            .bind(i64::from(request.passengers))
+            .fetch_all(&mut *tx)
+            .await?;
+            if seats.len() != request.passengers as usize {
+                return Err(Error::Unavailable);
+            }
+            sqlx::query(
+                "INSERT INTO booking_seats (booking_id, run_id, seat_no)
+                         SELECT $1, $2, unnest($3::integer[])",
+            )
+            .bind(id)
+            .bind(request.run_id)
+            .bind(&seats)
+            .execute(&mut *tx)
+            .await?;
+            let claimed = sqlx::query(
+                "INSERT INTO seat_segment_claims (booking_id, run_id, seat_no, segment)
+                 SELECT $1, $2, s, g FROM unnest($3::integer[]) s,
+                 generate_series($4::integer, $5::integer - 1) g
+                 ORDER BY s, g ON CONFLICT (run_id, seat_no, segment) DO NOTHING",
+            )
+            .bind(id)
+            .bind(request.run_id)
+            .bind(&seats)
+            .bind(request.from_stop)
+            .bind(request.to_stop)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            let required = (request.passengers * (request.to_stop - request.from_stop)) as u64;
+            if claimed != required {
+                tx.rollback().await?;
+                tokio::task::yield_now().await;
+                continue;
+            }
+            // Set the deadline after claims are acquired, not before contention waits.
+            sqlx::query(
+                "UPDATE bookings SET expires_at = clock_timestamp() +
+                         make_interval(secs => $2::double precision) WHERE id = $1",
+            )
+            .bind(id)
+            .bind(f64::from(self.hold_seconds))
+            .execute(&mut *tx)
+            .await?;
+            emit(&mut tx, id, "BookingHeld").await?;
+            tx.commit().await?;
+            return self.get(owner, id).await;
+        }
+        Err(Error::Unavailable)
+    }
+
+    pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
+        sqlx::query_as(
+            "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state,
+                    b.version, b.expires_at,
+                    ARRAY(SELECT seat_no FROM booking_seats WHERE booking_id = b.id ORDER BY seat_no) AS seat_numbers
+             FROM bookings b WHERE b.id = $1 AND b.owner_id = $2"
+        ).bind(id).bind(owner).fetch_optional(&self.pool).await?.ok_or(Error::NotFound)
+    }
+
+    pub async fn cancel(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
+        let mut tx = self.pool.begin().await?;
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM bookings WHERE id = $1 AND owner_id = $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let state = state.ok_or(Error::NotFound)?;
+        if state == "HELD" || state == "CONFIRMED" {
+            let expired: bool = sqlx::query_scalar(
+                "SELECT state = 'HELD' AND expires_at <= clock_timestamp() FROM bookings WHERE id = $1"
+            ).bind(id).fetch_one(&mut *tx).await?;
+            let (next, event) = if expired {
+                ("EXPIRED", "BookingExpired")
+            } else {
+                ("CANCELLED", "BookingCancelled")
+            };
+            transition(&mut tx, id, next, event, true).await?;
+        }
+        tx.commit().await?;
+        self.get(owner, id).await
+    }
+
+    /// Internal only: the future payment worker must verify payment before calling.
+    /// There is intentionally no public confirmation endpoint.
+    pub async fn confirm(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
+        let mut tx = self.pool.begin().await?;
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM bookings WHERE id = $1 AND owner_id = $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match state.as_deref() {
+            None => return Err(Error::NotFound),
+            Some("CONFIRMED") => {}
+            Some("HELD") => {
+                let valid: bool = sqlx::query_scalar(
+                    "SELECT expires_at > clock_timestamp() FROM bookings WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !valid {
+                    transition(&mut tx, id, "EXPIRED", "BookingExpired", true).await?;
+                    tx.commit().await?;
+                    return Err(Error::TransitionConflict);
+                }
+                let complete: bool = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM seat_segment_claims WHERE booking_id = b.id)
+                      = b.passengers * (b.to_stop - b.from_stop) FROM bookings b WHERE b.id = $1",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !complete {
+                    return Err(Error::TransitionConflict);
+                }
+                transition(&mut tx, id, "CONFIRMED", "BookingConfirmed", false).await?;
+            }
+            _ => return Err(Error::TransitionConflict),
+        }
+        tx.commit().await?;
+        self.get(owner, id).await
+    }
+
+    pub async fn expire_due(&self) -> Result<usize, Error> {
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM bookings WHERE state = 'HELD' AND expires_at <= clock_timestamp()
+             ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for id in &ids {
+            transition(&mut tx, *id, "EXPIRED", "BookingExpired", true).await?;
+        }
+        tx.commit().await?;
+        Ok(ids.len())
+    }
+}
+
+async fn transition(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    state: &str,
+    event: &str,
+    release: bool,
+) -> Result<(), Error> {
+    if release {
+        sqlx::query("DELETE FROM seat_segment_claims WHERE booking_id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("UPDATE bookings SET state = $2, version = version + 1 WHERE id = $1")
+        .bind(id)
+        .bind(state)
+        .execute(&mut **tx)
+        .await?;
+    emit(tx, id, event).await
+}
+
+async fn emit(tx: &mut Transaction<'_, Postgres>, id: Uuid, event: &str) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO outbox_events (event_id, booking_id, aggregate_version, event_type, payload)
+         SELECT $1, b.id, b.version, $2,
+           jsonb_build_object('booking_id', b.id, 'state', b.state, 'version', b.version,
+             'run_id', b.run_id, 'from_stop', b.from_stop, 'to_stop', b.to_stop,
+             'expires_at', b.expires_at,
+             'seats', ARRAY(SELECT seat_no FROM booking_seats WHERE booking_id = b.id ORDER BY seat_no))
+         FROM bookings b WHERE b.id = $3"
+    ).bind(Uuid::new_v4()).bind(event).bind(id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_journeys_and_group_sizes() {
+        let mut request = HoldRequest {
+            run_id: Uuid::new_v4(),
+            from_stop: 0,
+            to_stop: 2,
+            passengers: 2,
+        };
+        assert!(request.validate().is_ok());
+        request.to_stop = 0;
+        assert!(request.validate().is_err());
+        request.to_stop = 2;
+        for count in [0, 7, -1] {
+            request.passengers = count;
+            assert!(request.validate().is_err());
+        }
+    }
+}

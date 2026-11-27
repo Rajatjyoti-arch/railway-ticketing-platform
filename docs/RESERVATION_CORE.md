@@ -1,0 +1,66 @@
+# Reservation core: implementation contract
+
+This is the first development slice, not a production-ready ticketing service. The Rust API binds to `127.0.0.1:8080`. `X-User-Id` is a development identity assertion and can be forged; it is not authentication. Do not expose this API publicly. Authentication, sale opening policy, quotas, pricing, payments, and admission control are future milestones.
+
+## Domain and ownership
+
+A train run identifies a service and its origin departure date. Stops are zero-indexed. A journey from stop 0 to stop 3 occupies segments 0, 1, and 2. The same seat may be reused for [0,1) and [1,3). One passenger keeps one seat across their journey; groups of 1–6 passengers receive all requested seats or none.
+
+`seat_segment_claims` has a primary key on `(run_id, seat_no, segment)`. This database constraint, not a cache or in-process lock, arbitrates competing allocations. Seat assignments remain in `booking_seats` after cancellation/expiry for audit. The allocation transaction inserts the booking, all assignments and claims, and an outbox event together. Failed partial claims roll back. Up to four candidate attempts are made; exhausted contention returns an inventory conflict and can be retried.
+
+Each successful hold gets 120 seconds using database wall time after acquiring claims. The transaction commit establishes ownership; the hold deadline remains authoritative if a response is delayed. The first allocator selects the lowest suitable seat numbers. Seat preferences, adjacency, fairness, and high-contention optimization are not implemented.
+
+## Commands and responses
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /health/live` | Process liveness; no database dependency |
+| `GET /health/ready` | Executes a database query |
+| `POST /v1/holds` | Creates or replays a hold; requires `X-User-Id` and `Idempotency-Key` |
+| `GET /v1/bookings/{id}` | Current booking and historical seat assignments, scoped to identity |
+| `POST /v1/bookings/{id}/cancel` | Cancels once; repeated cancellation cannot release another booking's claims |
+
+Hold body:
+
+```json
+{
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "from_stop": 0,
+  "to_stop": 3,
+  "passengers": 2
+}
+```
+
+Responses include booking UUID, run UUID, interval, passenger count, state, version, deadline and seat numbers. Hold creation and replay both return HTTP 200. Invalid inputs return 400, missing/other-owner bookings return 404, allocation/idempotency conflicts return 409, and database failures return 503. Retry ambiguous failures with the **same** idempotency key.
+
+The key is scoped to the asserted owner and must contain 1–128 ASCII bytes. A different request with a committed key returns a conflict. A replay returns the booking's **current** state and original identity; it does not extend the deadline or resurrect a cancelled booking. Failed allocation attempts are rolled back and do not reserve an idempotency key. Retention is indefinite in this initial implementation.
+
+## Expiration, confirmation, cancellation
+
+The API starts a worker that processes up to 100 due holds per second. Workers lock bookings using `FOR UPDATE SKIP LOCKED`, release only their claims, update state/version and append an event in one transaction. Multiple instances can run the worker. A backlog may temporarily retain expired inventory; Redis TTL is not involved.
+
+The internal `confirm` operation is reserved for the later verified payment worker. It has **no public HTTP endpoint**. It locks the booking, checks a fresh `clock_timestamp()` after any lock wait, verifies the claim count, and confirms without releasing inventory. An overdue hold becomes expired and cannot be confirmed, even if the sweeper has not run. Repeated confirmation is idempotent. Cancellation and expiry use the same booking row as their serialization boundary.
+
+Cancelling a confirmed booking releases inventory, but no payment/refund exists yet. Do not attach a real payment integration until the saga and refund obligations are implemented.
+
+## Transactions and failure boundary
+
+- A lost HTTP response can be recovered using the committed idempotency key.
+- An outbox insert failure aborts the allocation transaction; no partial booking survives.
+- Confirmed claims survive the hold deadline and are released only by cancellation.
+- Local Postgres commit durability and constraints are the current safety boundary. HA failover, primary fencing, replica loss, and backup restoration are not yet tested.
+- Outbox rows are recorded with a unique booking/version pair. Kafka publication and consumer deduplication are not implemented yet.
+- The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
+- SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
+- Startup applies embedded migrations for local development. Production migration rollout and roles need a separate deployment design.
+
+## Verification
+
+```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
+cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
+```
+
+Tests create unique schemas and remove those schemas after success; they do not truncate application tables. A panicking test can leave its `test_<uuid>` schema for inspection. Run them on a dedicated local/CI database whose user can create schemas.
+
+Coverage includes simultaneous seat contention, simultaneous identical commands, segment reuse, group atomicity, ownership checks, stale cancellation, duplicate sweepers, late confirmation, confirmation surviving expiry, a deadline crossed while waiting for a lock, transaction rollback on outbox failure, service re-creation, and HTTP request/replay behavior. These are correctness tests, not throughput benchmarks or a formal proof.

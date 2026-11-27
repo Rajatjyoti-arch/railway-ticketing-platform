@@ -39,3 +39,7 @@ jobs:
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
         run: cargo test -p railway-api --test postgres --locked -- --ignored
+      - name: Reservation concurrency and recovery tests
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
+        run: cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
