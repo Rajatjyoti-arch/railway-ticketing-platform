@@ -1,0 +1,26 @@
+# Deployment and recovery
+
+## Kubernetes
+
+The base in `ops/k8s` runs two API replicas, one outbox relay and one availability projector behind a ClusterIP service. The application accepts SIGTERM and gives HTTP connections time to drain. SSE streams rotate after 30 seconds. Workers recover unfinished work from PostgreSQL leases and committed Kafka offsets.
+
+Build the image with `docker build -t railway-api:local .`. For a local kind cluster, load it with `kind load docker-image railway-api:local --name CLUSTER`. For a shared cluster, use a Kustomize overlay to select an image in an accessible registry pinned by digest. Provision the namespace-scoped `railway-connections` Secret from a secret manager before applying the base. It supplies `DATABASE_URL`, `REDIS_URL` and `KAFKA_BROKERS`. Create the booking topic with enough partitions for the consumer replicas. Keep the service and metrics private until an authenticated edge, TLS and a trusted proxy policy are configured.
+
+```sh
+kubectl apply -k ops/k8s
+kubectl rollout status deployment/railway-api
+kubectl port-forward service/railway-api 8080:8080
+```
+
+A steady-state deployment with two API replicas and one relay has a maximum of 36 application PostgreSQL connections. The projector uses Kafka and Redis. Reserve additional connections for rolling surge pods, probes that share the pools, migrations, incident access and other clients when sizing PostgreSQL. All DB-using processes currently run migrations on startup. Schema changes must remain compatible with overlapping versions.
+
+The Kubernetes smoke workflow builds the image, starts disposable dependencies on kind, deploys the base, removes one API pod, and checks readiness and metrics through the Service. The dependency deployments in that workflow are ephemeral test fixtures.
+
+## Investigate a slow sale
+
+1. Compare queue wait and successful hold latency separately. Inspect HTTP 429s, scoped per-replica peer limits and the number of `WAITING` entries by run. Raising the admission rate increases concurrent writes to a hot train.
+2. Compare the oldest unpublished outbox event with the Kafka consumer lag. If the relay is down, booking commits accumulate in PostgreSQL. If the projector is down, cached counts age out within 15 seconds. Neither condition transfers seat ownership.
+3. Query overdue holds and old pending or refund-pending payments. Leave reconciliation enabled during recovery. The [reservation contract](RESERVATION_CORE.md) describes release and confirmation transitions.
+4. Treat the current PostgreSQL primary as the sole writer. Fence an old writer before promoting a standby. Recovery of acknowledged bookings depends on which standby acknowledged the commit and how promotion is coordinated.
+
+The load runner can exercise a logical backup and restore on a disposable database. Pass `--restore`; it renames only its own randomly generated fixture schema, restores the dump with its original name and reruns the booking audit. Timings include restore and verification of the fixture. They exclude detection, operator response and full-instance recovery.

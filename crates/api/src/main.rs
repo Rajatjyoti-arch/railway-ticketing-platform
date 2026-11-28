@@ -76,9 +76,17 @@ async fn main() -> Result<(), WorkerError> {
         );
         return Ok(());
     }
+    if let [command, run, rate, capacity] = &args[..]
+        && command == "enable-sale"
+    {
+        railway_api::admission::enable(&pool, run.parse()?, rate.parse()?, capacity.parse()?)
+            .await
+            .map_err(|e| format!("sale configuration failed: {e:?}"))?;
+        return Ok(());
+    }
     if !args.is_empty() {
         return Err(
-            "usage: railway-api [issue-session OWNER_UUID | publish-outbox | project-availability]"
+            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -116,7 +124,18 @@ async fn main() -> Result<(), WorkerError> {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    let address = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let admission_pool = pool.clone();
+    let admission_worker = tokio::spawn(async move {
+        loop {
+            if let Err(error) = railway_api::admission::admit(&admission_pool).await {
+                tracing::error!(?error, "admission tick failed");
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let address: SocketAddr = std::env::var("BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .parse()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(%address, "local checkout API listening");
     let cache = std::env::var("REDIS_URL")
@@ -124,9 +143,15 @@ async fn main() -> Result<(), WorkerError> {
         .map(|url| AvailabilityCache::new(&url))
         .transpose()?;
     let app = http::router(service, webhook_key).merge(availability::router(pool.clone(), cache));
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await;
+    let app = railway_api::metrics::instrument(app);
+    let result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await;
+    admission_worker.abort();
+    let _ = admission_worker.await;
     worker.abort();
     let _ = worker.await;
     expiry.abort();

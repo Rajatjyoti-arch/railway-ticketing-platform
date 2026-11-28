@@ -22,7 +22,18 @@ use std::{sync::Arc, time::Instant};
 use tokio::sync::Semaphore;
 
 pub fn router(service: Reservations, webhook_key: Option<Vec<u8>>) -> Router {
+    let queue = Router::new()
+        .route("/v1/runs/{id}/queue", post(join_queue).get(queue_status))
+        .route(
+            "/v1/runs/{id}/queue/events",
+            get(queue_events).layer(Extension(Arc::new(Semaphore::new(128)))),
+        )
+        .layer(middleware::from_fn_with_state(
+            Arc::new(crate::traffic::PeerLimits::default()),
+            crate::traffic::limit_peer,
+        ));
     let protected = Router::new()
+        .merge(queue)
         .route("/v1/holds", post(hold))
         .route("/v1/bookings/{id}", get(booking))
         .route("/v1/bookings/{id}/cancel", post(cancel))
@@ -141,7 +152,12 @@ async fn hold(
         .ok_or(ApiError(Error::Invalid(
             "idempotency-key header is required",
         )))?;
-    Ok(Json(service.hold(user, key, request).await?))
+    let grant = headers
+        .get("x-admission-grant")
+        .and_then(|v| v.to_str().ok());
+    Ok(Json(
+        service.hold_with_grant(user, key, request, grant).await?,
+    ))
 }
 
 async fn booking(
@@ -171,6 +187,16 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self.0 {
             Error::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid_request", message),
+            Error::QueueFull => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "queue_full",
+                "sale registration is full",
+            ),
+            Error::AdmissionRequired => (
+                StatusCode::FORBIDDEN,
+                "admission_required",
+                "a current admission grant is required",
+            ),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "resource not found"),
             Error::Unavailable => (
                 StatusCode::CONFLICT,
@@ -198,4 +224,70 @@ impl IntoResponse for ApiError {
         };
         (status, Json(json!({"code": code, "message": message}))).into_response()
     }
+}
+
+async fn join_queue(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Path(run): Path<Uuid>,
+) -> Result<Json<crate::admission::Status>, ApiError> {
+    Ok(Json(
+        crate::admission::join(service.pool(), run, owner).await?,
+    ))
+}
+async fn queue_status(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Path(run): Path<Uuid>,
+) -> Result<Json<crate::admission::Status>, ApiError> {
+    Ok(Json(
+        crate::admission::status(service.pool(), run, owner).await?,
+    ))
+}
+async fn queue_events(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Extension(slots): Extension<Arc<Semaphore>>,
+    Path(run): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::{convert::Infallible, time::Duration};
+    let Ok(permit) = slots.try_acquire_owned() else {
+        return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
+    };
+    let token = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_owned();
+    let mut current = crate::admission::status(service.pool(), run, owner).await?;
+    let stream = async_stream::stream! {
+        let _permit=permit;
+        let mut previous=None;
+        let deadline=tokio::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            let done=current.state!="WAITING";
+            if previous.as_ref()!=Some(&current) {
+                let event=Event::default().event("queue").json_data(&current).expect("serializable queue state");
+                yield Ok::<_,Infallible>(event);
+                previous=Some(current);
+            }
+            if done {break;}
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if tokio::time::Instant::now()>=deadline || !matches!(sessions::authenticate(service.pool(),&token).await,Ok(Some(id)) if id==owner){break;}
+            match crate::admission::status(service.pool(),run,owner).await {
+                Ok(status)=>current=status,
+                Err(_)=>break,
+            }
+        }
+    };
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(8)))
+        .into_response();
+    response
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    Ok(response)
 }

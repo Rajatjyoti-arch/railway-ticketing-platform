@@ -131,3 +131,19 @@ SELECT count(*) AS pending,
 FROM outbox_events
 WHERE published_at IS NULL;
 ```
+
+## Operate a flash sale
+
+Enable a waiting room on an existing train run before the sale. Ordinary runs continue to accept direct holds. The example admits up to eight accounts per database-clock second for that run and accepts up to 1,000 distinct participants during its lifetime.
+
+```sh
+cargo run -p railway-api -- enable-sale "$RUN_ID" 8 1000
+curl -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$RUN_ID/queue"
+curl -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$RUN_ID/queue/events"
+```
+
+The initial POST joins or resumes the owner's ticket. GET on the same URL returns current state. The events endpoint streams snapshots, coalesces unchanged states and sends heartbeats. Reconnect with the same session to read the durable state. When admitted, send the returned `grant` in `X-Admission-Grant` with the hold request. A successful hold consumes the grant in its seat allocation transaction. A retry of the same successful request returns its booking. Unused grants expire after 30 seconds. Rejoining after expiry places the owner at the tail. Each account can create one successful booking per gated run.
+
+The dispatcher chooses the oldest eligible tickets, with a per-run allowance and a global allowance of 32 grants per database-clock second shared by all API replicas. Adjacent windows can admit a burst near their boundary. Queue state and the signing key survive restarts in Postgres. Local abuse controls include per-account registration, a 120 queue request/second transport-peer limit per API instance, 32 concurrent business requests and up to 128 SSE streams per instance. Deployments behind a proxy see the proxy as the peer. Large public sales need edge enforcement and a measured waiting-room tier.
+
+`GET /metrics` exports Prometheus request-duration histograms labeled by route template and response status. SSE duration measures the time to send the headers. Keep metrics on an internal route. See the [deployment and recovery guide](docs/OPERATIONS.md).

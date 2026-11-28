@@ -44,6 +44,8 @@ pub enum Error {
     Invalid(&'static str),
     NotFound,
     Unavailable,
+    QueueFull,
+    AdmissionRequired,
     KeyConflict,
     TransitionConflict,
     Database(sqlx::Error),
@@ -83,6 +85,15 @@ impl Reservations {
         key: &str,
         request: HoldRequest,
     ) -> Result<Booking, Error> {
+        self.hold_with_grant(owner, key, request, None).await
+    }
+    pub async fn hold_with_grant(
+        &self,
+        owner: Uuid,
+        key: &str,
+        request: HoldRequest,
+        grant: Option<&str>,
+    ) -> Result<Booking, Error> {
         request.validate()?;
         if key.is_empty() || key.len() > 128 || !key.is_ascii() {
             return Err(Error::Invalid(
@@ -99,7 +110,7 @@ impl Reservations {
                 .execute(&mut *tx)
                 .await?;
             let stops: Option<i32> =
-                sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id = $1")
+                sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id = $1 FOR SHARE")
                     .bind(request.run_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -141,6 +152,7 @@ impl Reservations {
                 tx.commit().await?;
                 return self.get(owner, existing_id).await;
             }
+            crate::admission::redeem(&mut tx, request.run_id, owner, grant).await?;
             let seats: Vec<i32> = sqlx::query_scalar(
                 "SELECT s.seat_no FROM seats s WHERE s.run_id = $1 AND NOT EXISTS (
                     SELECT 1 FROM seat_segment_claims c WHERE c.run_id = s.run_id

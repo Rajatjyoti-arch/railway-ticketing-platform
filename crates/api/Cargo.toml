@@ -19,6 +19,8 @@ hmac = "0.12"
 hex = "0.4"
 rdkafka = { version = "0.40", features = ["cmake-build"] }
 redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager"] }
+async-stream = "0.3"
+prometheus = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

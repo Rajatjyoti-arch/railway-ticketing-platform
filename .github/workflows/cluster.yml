@@ -1,0 +1,47 @@
+name: Kubernetes smoke
+on:
+  push:
+    paths: ['Dockerfile', 'ops/k8s/**', '.github/workflows/cluster.yml', 'crates/**', 'Cargo.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: railway
+      - name: Build and load the application
+        run: |
+          docker build -t railway-api:local .
+          kind load docker-image railway-api:local --name railway
+      - name: Start disposable dependencies
+        run: |
+          kubectl create deployment postgres --image=postgres:17
+          kubectl set env deployment/postgres POSTGRES_USER=railway POSTGRES_DB=railway POSTGRES_PASSWORD=ci-only
+          kubectl expose deployment postgres --port=5432
+          kubectl create deployment redis --image=redis:7
+          kubectl expose deployment redis --port=6379
+          kubectl create deployment kafka --image=apache/kafka:4.2.2
+          kubectl set env deployment/kafka KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092 KAFKA_PROCESS_ROLES=broker,controller KAFKA_NODE_ID=1 KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+          kubectl expose deployment kafka --port=9092
+          kubectl create secret generic railway-connections --from-literal=DATABASE_URL=postgres://railway:ci-only@postgres/railway --from-literal=REDIS_URL=redis://redis:6379 --from-literal=KAFKA_BROKERS=kafka:9092
+      - name: Verify rollout, replica replacement and service routing
+        run: |
+          kubectl apply -k ops/k8s
+          kubectl rollout status deployment/railway-api --timeout=180s
+          kubectl rollout status deployment/railway-relay --timeout=90s
+          kubectl rollout status deployment/railway-projector --timeout=90s
+          kubectl delete pod "$(kubectl get pods -l app=railway-api -o jsonpath='{.items[0].metadata.name}')"
+          kubectl rollout status deployment/railway-api --timeout=120s
+          kubectl port-forward svc/railway-api 18080:8080 > /tmp/railway-port-forward.log 2>&1 &
+          curl -fsS --retry 10 --retry-all-errors http://localhost:18080/health/ready
+          curl -fsS http://localhost:18080/metrics | grep railway_http_duration_seconds_count
+      - if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl get events --sort-by=.lastTimestamp | tail -60
+          kubectl logs deployment/railway-api --tail=30 || true

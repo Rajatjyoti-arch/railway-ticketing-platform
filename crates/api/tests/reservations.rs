@@ -646,3 +646,118 @@ async fn availability_requires_one_free_seat_across_the_whole_journey() {
     }
     f.clean().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn admission_burst_reconnect_fencing_and_retry() {
+    use railway_api::admission::{admit, enable, join, status};
+    let f = Fixture::new(6, 120).await;
+    let pool = f.service.pool();
+    enable(pool, f.run, 2, 12).await.unwrap();
+    sqlx::query("UPDATE admission_clock SET global_limit=3")
+        .execute(pool)
+        .await
+        .unwrap();
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO train_runs VALUES($1,'OTHER','2030-01-02',4)")
+        .bind(second)
+        .execute(pool)
+        .await
+        .unwrap();
+    enable(pool, second, 2, 12).await.unwrap();
+    let first = join(pool, f.run, f.owner).await.unwrap();
+    let mut burst = JoinSet::new();
+    for _ in 0..11 {
+        let pool = pool.clone();
+        let run = f.run;
+        burst.spawn(async move { join(&pool, run, Uuid::new_v4()).await.unwrap().ticket });
+    }
+    while let Some(joined) = burst.join_next().await {
+        assert!(joined.unwrap() > first.ticket);
+    }
+    assert!(matches!(
+        join(pool, f.run, Uuid::new_v4()).await,
+        Err(Error::QueueFull)
+    ));
+    assert_eq!(
+        join(pool, f.run, f.owner).await.unwrap().ticket,
+        first.ticket
+    );
+    join(pool, second, f.owner).await.unwrap();
+    assert!(matches!(
+        f.service.hold(f.owner, "missing", f.request(0, 1, 1)).await,
+        Err(Error::AdmissionRequired)
+    ));
+    assert_eq!(admit(pool).await.unwrap(), 3);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM queue_entries WHERE run_id=$1 AND expires_at IS NOT NULL",
+    )
+    .bind(f.run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+    let current = status(pool, f.run, f.owner).await.unwrap();
+    let grant = current.grant.unwrap();
+    assert_eq!(
+        join(pool, f.run, f.owner).await.unwrap().grant.as_deref(),
+        Some(grant.as_str())
+    );
+    let other = status(pool, second, f.owner).await.unwrap().grant.unwrap();
+    assert!(matches!(
+        f.service
+            .hold_with_grant(f.owner, "wrong", f.request(0, 1, 1), Some(&other))
+            .await,
+        Err(Error::AdmissionRequired)
+    ));
+    assert!(matches!(
+        f.service
+            .hold_with_grant(Uuid::new_v4(), "stolen", f.request(0, 1, 1), Some(&grant))
+            .await,
+        Err(Error::AdmissionRequired)
+    ));
+    let mut attempts = JoinSet::new();
+    for key in ["one", "two"] {
+        let service = f.service.clone();
+        let request = f.request(0, 2, 1);
+        let owner = f.owner;
+        let grant = grant.clone();
+        attempts.spawn(async move {
+            (
+                key,
+                service
+                    .hold_with_grant(owner, key, request, Some(&grant))
+                    .await,
+            )
+        });
+    }
+    let mut wins = 0;
+    while let Some(out) = attempts.join_next().await {
+        match out.unwrap() {
+            (key, Ok(booking)) => {
+                wins += 1;
+                assert_eq!(
+                    f.service
+                        .hold(f.owner, key, f.request(0, 2, 1))
+                        .await
+                        .unwrap()
+                        .id,
+                    booking.id
+                );
+            }
+            (_, Err(Error::AdmissionRequired)) => {}
+            (_, bad) => panic!("unexpected grant result {bad:?}"),
+        }
+    }
+    assert_eq!(wins, 1);
+    assert_eq!(status(pool, f.run, f.owner).await.unwrap().state, "USED");
+    sqlx::query("UPDATE queue_entries SET expires_at=now()-interval '1 second' WHERE run_id=$1")
+        .bind(second)
+        .execute(pool)
+        .await
+        .unwrap();
+    let tail = join(pool, second, f.owner).await.unwrap();
+    assert_eq!(tail.state, "WAITING");
+    assert!(tail.ticket > first.ticket);
+    f.clean().await;
+}

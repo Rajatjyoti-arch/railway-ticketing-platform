@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: railway-relay
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: railway-relay
+  template:
+    metadata:
+      labels:
+        app: railway-relay
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: railway-api:local
+          imagePullPolicy: IfNotPresent
+          args: ["publish-outbox"]
+          envFrom:
+            - secretRef:
+                name: railway-connections
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: railway-projector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: railway-projector
+  template:
+    metadata:
+      labels:
+        app: railway-projector
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: railway-api:local
+          imagePullPolicy: IfNotPresent
+          args: ["project-availability"]
+          envFrom:
+            - secretRef:
+                name: railway-connections
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
