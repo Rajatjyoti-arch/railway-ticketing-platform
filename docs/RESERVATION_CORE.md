@@ -49,7 +49,7 @@ Mock checkout serializes settlement and cancellation on the booking row. Cancell
 - An outbox insert failure aborts the allocation transaction; no partial booking survives.
 - Confirmed claims survive the hold deadline and are released only by cancellation.
 - Local Postgres commit durability and constraints are the current safety boundary. HA failover, primary fencing, replica loss, and backup restoration are not yet tested.
-- Outbox rows are recorded with a unique booking/version pair. Kafka publication and consumer deduplication are not implemented yet.
+- Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](../README.md#run-the-event-pipeline).
 - The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
 - SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
 - Startup applies embedded migrations for local development. Production migration rollout and roles need a separate deployment design.

@@ -11,6 +11,14 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     services:
+      kafka:
+        image: apache/kafka:4.2.2
+        ports:
+          - 9092:9092
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
       postgres:
         image: postgres:17
         env:
@@ -49,3 +57,12 @@ jobs:
         run: |
           cargo build -p railway-api --locked
           python3 scripts/checkout-smoke.py
+
+      - name: Outbox crash recovery and availability rebuild
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
+          REDIS_URL: redis://127.0.0.1:6379/
+          KAFKA_BROKERS: 127.0.0.1:9092
+        run: |
+          cargo test -p railway-api --lib stale_fill --locked -- --ignored
+          cargo test -p railway-api --test event_delivery --locked -- --ignored

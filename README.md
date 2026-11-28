@@ -7,6 +7,7 @@ The local API supports authenticated group holds, mock checkout, cancellation, e
 ## Requirements
 
 - Rust and Cargo (the project is currently developed with Rust 1.99.1).
+- CMake, a C/C++ build toolchain and zlib development files for the bundled Kafka client.
 - Rootless Podman and `podman-compose`, or a compatible Docker Compose installation.
 - Enough memory for the services you start; run only the components needed for the current task.
 
@@ -69,14 +70,14 @@ To enable callback delivery, configure `MOCK_WEBHOOK_KEY` with at least 32 rando
 
 ## Optional services
 
-Redis and a single-node Kafka-compatible Redpanda development broker are opt-in. They are not production clusters. Start them when their milestones need them:
+Redis and a single-node Kafka-compatible Redpanda development broker are opt-in. They are not production clusters. Start them to exercise event publication and cached availability.
 
 ```sh
 podman-compose --profile cache up -d redis
 podman-compose --profile broker up -d redpanda
 ```
 
-Redis listens on `127.0.0.1:56379`; the broker advertises `localhost:19092` to host clients and `redpanda:9092` within the Compose network. Their configuration and compatibility must be tested as part of integration. The Redpanda development mode is not durable enough to model production Kafka guarantees.
+Redis listens on `127.0.0.1:56379`; the broker advertises `localhost:19092` to host clients and `redpanda:9092` within the Compose network. The CI recovery test runs against single-node Apache Kafka and Redis. The application currently connects to one Redis endpoint. Redis Cluster routing and replicated-broker failover remain future work.
 
 If the broker image pull hits Docker Hub's anonymous rate limit, retry later, authenticate with Docker Hub, or use Google's public image cache and tag the image for the Compose configuration:
 
@@ -86,6 +87,47 @@ podman tag mirror.gcr.io/redpandadata/redpanda:v26.3.1 docker.redpanda.com/redpa
 podman-compose --profile broker up -d redpanda
 ```
 
-## Architecture direction
+## Run the event pipeline
 
-Postgres will own durable claims for each train run, seat, and occupied route segment. Redis will serve cache/read-model roles, and Kafka-compatible messaging will distribute committed events through a transactional outbox. A successful hold must follow a committed claim; payment completion and expiry require idempotent, durable transitions. The complete requirements and milestone gates are in the plan.
+Create the local topic once. The publisher and consumer must use the same topic. Export these variables in each terminal, along with the database URL shown above.
+
+```sh
+podman-compose exec redpanda rpk topic create railway.booking.v1 --partitions 3 --replicas 1 --brokers redpanda:9092
+export KAFKA_BROKERS=127.0.0.1:19092
+export REDIS_URL=redis://127.0.0.1:56379/
+```
+
+Run each command in a separate terminal. Restart the API with `REDIS_URL` exported to enable cached reads.
+
+```sh
+cargo run -p railway-api -- publish-outbox
+cargo run -p railway-api -- project-availability
+cargo run -p railway-api
+```
+
+Query the demo train after seeding it. The response gives the number of physical seats free across every segment in the interval and the database snapshot time (`as_of`). A later hold can still lose a race.
+
+```sh
+curl --fail-with-body 'http://127.0.0.1:8080/v1/runs/00000000-0000-4000-8000-000000000001/availability?from_stop=0&to_stop=3'
+```
+
+Run the crash and cache recovery checks against dedicated development services. The test account needs permission to create schemas and Kafka topics. Tests use unique names and delete their fixture topics and schemas on success.
+
+```sh
+cargo test -p railway-api --lib stale_fill --locked -- --ignored
+cargo test -p railway-api --test event_delivery --locked -- --ignored
+```
+
+### Delivery and recovery
+
+- **Publish.** A relay leases one committed event for 15 seconds. PostgreSQL releases its row lock before the network call. The relay sends the event to Kafka keyed by train run and marks it published after broker acknowledgement. Its lease token fences a superseded relay. A crash in between can publish two records with the same event ID. A newer version of the same booking waits until the older version is marked published. A delayed duplicate may arrive later.
+- **Consume.** The consumer invalidates the train's cached counts and records the event ID in one Redis script, then commits its Kafka offset. If a dependency fails, it reconnects and resumes from committed offsets. Redis remembers event IDs for 60 seconds. Older replays can trigger an extra cache miss. Invalidating the entire run also handles gaps and out-of-order arrivals because the next read queries current claims.
+- **Read and rebuild.** On a cache miss, one SQL statement counts seats with no overlapping claim. A Redis generation check prevents a slow query from repopulating a cache invalidated during that read. Cache entries expire within 15 seconds of hash creation, even if the publisher stops. After Redis loss the first read of each itinerary rebuilds it from PostgreSQL. Each API instance admits up to 32 availability requests and four concurrent database lookups. Excess reads receive HTTP 429. A Redis outage still allows bounded database reads; booking writes use PostgreSQL directly.
+- **Inspect lag.** The query below shows the current backlog and the age of its oldest event. Inspect consumer offsets separately with `rpk group describe railway-availability-v1`. A malformed message stalls the affected consumer until the schema or reader is repaired. Preserve its topic, partition and offset when investigating. Processing is currently serial within each worker, and published outbox retention is an open operational decision.
+
+```sql
+SELECT count(*) AS pending,
+       now() - min(created_at) AS oldest_pending_age
+FROM outbox_events
+WHERE published_at IS NULL;
+```

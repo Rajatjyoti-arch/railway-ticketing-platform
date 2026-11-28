@@ -49,8 +49,8 @@ Every milestone requires runnable documentation and meaningful checks. Keep unfi
 - Foundation: local tooling, GitHub repository, CI, dependency containers and the Rust workspace are operational.
 - PostgreSQL enforces seat ownership per train run and route segment. Group holds, idempotent requests, owner-scoped reads, cancellation, expiry and outbox writes are implemented. See the [reservation contract](RESERVATION_CORE.md).
 - The API authenticates local bearer sessions and bounds concurrent business requests. Each booking has one mock payment attempt. Signed callbacks and background reconciliation can settle an attempt. A captured payment for a released seat creates a refund obligation.
-- Thirteen reservation integration tests passed locally against PostgreSQL. A separate HTTP test kills the API after checkout, restarts it, retries checkout and verifies confirmation, cancellation and refund.
-- The next distributed milestone is publishing committed outbox records to Kafka and rebuilding availability in Redis after cache loss. Operational metrics and traces, catalog mutation rules, external identity, provider network faults, replicated storage, waiting-room fairness and measured capacity remain open.
+- The reservation suite covers contention, route overlap, checkout and ownership against PostgreSQL. A separate HTTP test kills the API after checkout, restarts it, retries checkout and verifies confirmation, cancellation and refund.
+- The outbox relay now publishes committed booking versions to Kafka. Availability reads use a Redis cache per train and itinerary, with invalidation on delivery and lazy rebuild from PostgreSQL. The recovery test kills a relay after broker acknowledgement, observes duplicate delivery and removes the fixture’s cached data while the booking remains active. Operational metrics and traces, catalog mutation rules, external identity, provider network faults, replicated storage, waiting-room fairness and measured capacity remain open.
 
 ### 0. Foundation and specification
 

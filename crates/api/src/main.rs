@@ -1,9 +1,15 @@
-use railway_api::{MIGRATOR, http, reservation::Reservations};
+use railway_api::{
+    MIGRATOR,
+    availability::{self, AvailabilityCache},
+    events::{Projector, Relay, WorkerError},
+    http,
+    reservation::Reservations,
+};
 use sqlx::postgres::PgPoolOptions;
 use std::{net::SocketAddr, time::Duration};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), WorkerError> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -12,6 +18,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_writer(std::io::stderr)
         .json()
         .init();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let topic = std::env::var("KAFKA_TOPIC").unwrap_or_else(|_| "railway.booking.v1".into());
+    if args == ["project-availability"] {
+        let cache = AvailabilityCache::new(&std::env::var("REDIS_URL")?)?;
+        let group =
+            std::env::var("KAFKA_GROUP").unwrap_or_else(|_| "railway-availability-v1".into());
+        let brokers = std::env::var("KAFKA_BROKERS")?;
+        let consume = async {
+            loop {
+                let projector = Projector::new(&brokers, &topic, &group, cache.clone())?;
+                if let Err(error) = projector.run().await {
+                    tracing::error!(%error, "projection interrupted; resuming from committed offsets");
+                }
+                drop(projector);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        };
+        return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
+    }
     let database_url = std::env::var("DATABASE_URL")?;
     let pool = PgPoolOptions::new()
         .max_connections(12)
@@ -30,7 +55,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     MIGRATOR.run(&pool).await?;
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["publish-outbox"] {
+        let relay = Relay::new(pool, &std::env::var("KAFKA_BROKERS")?, topic)?;
+        let publish = async {
+            loop {
+                if let Err(error) = relay.run().await {
+                    tracing::error!(%error, "outbox publication interrupted; retrying");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        };
+        return tokio::select! { result = publish => result, _ = shutdown() => Ok(()) };
+    }
     if let [command, owner] = &args[..]
         && command == "issue-session"
     {
@@ -41,7 +77,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if !args.is_empty() {
-        return Err("usage: railway-api [issue-session OWNER_UUID]".into());
+        return Err(
+            "usage: railway-api [issue-session OWNER_UUID | publish-outbox | project-availability]"
+                .into(),
+        );
     }
     let webhook_key = std::env::var("MOCK_WEBHOOK_KEY")
         .ok()
@@ -80,7 +119,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = SocketAddr::from(([127, 0, 0, 1], 8080));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(%address, "local checkout API listening");
-    let result = axum::serve(listener, http::router(service, webhook_key))
+    let cache = std::env::var("REDIS_URL")
+        .ok()
+        .map(|url| AvailabilityCache::new(&url))
+        .transpose()?;
+    let app = http::router(service, webhook_key).merge(availability::router(pool.clone(), cache));
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await;
     worker.abort();

@@ -594,3 +594,55 @@ async fn decline_releases_claims_and_expired_sessions_cannot_book() {
     );
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn availability_requires_one_free_seat_across_the_whole_journey() {
+    let f = Fixture::new(2, 120).await;
+    let temporary = f
+        .service
+        .hold(f.owner, "through", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let second_leg = f
+        .service
+        .hold(f.owner, "second", f.request(1, 2, 1))
+        .await
+        .unwrap();
+    f.service.cancel(f.owner, temporary.id).await.unwrap();
+    let first_leg = f
+        .service
+        .hold(f.owner, "first", f.request(0, 1, 1))
+        .await
+        .unwrap();
+    assert_ne!(second_leg.seat_numbers, first_leg.seat_numbers);
+    let app = railway_api::availability::router(f.service.pool().clone(), None);
+    for (from, to, status, count) in [
+        (0, 1, 200, 1),
+        (1, 2, 200, 1),
+        (0, 2, 200, 0),
+        (0, 4, 400, 0),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/v1/runs/{}/availability?from_stop={from}&to_stop={to}",
+                    f.run
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        if status == 200 {
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["available_seats"],
+                count
+            );
+        }
+    }
+    f.clean().await;
+}
