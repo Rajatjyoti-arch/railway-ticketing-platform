@@ -24,3 +24,9 @@ The Kubernetes smoke workflow builds the image, starts disposable dependencies o
 4. Treat the current PostgreSQL primary as the sole writer. Fence an old writer before promoting a standby. Recovery of acknowledged bookings depends on which standby acknowledged the commit and how promotion is coordinated.
 
 The load runner can exercise a logical backup and restore on a disposable database. Pass `--restore`; it renames only its own randomly generated fixture schema, restores the dump with its original name and reruns the booking audit. Timings include restore and verification of the fixture. They exclude detection, operator response and full-instance recovery.
+
+## Exercise primary loss
+
+Run `python3 scripts/failover-drill.py` as a non-root user with matching PostgreSQL server/client binaries on PATH and a built debug API binary (or `RAILWAY_BIN`). The drill creates isolated clusters with private Unix sockets, enables synchronous remote apply and confirms a paid booking. It stops the old primary immediately, kills the original API, promotes the verified standby and starts the API against it. A replay must return the same confirmed booking, and a rival must receive an inventory conflict.
+
+On the development laptop the drill recovered one acknowledged booking and its two claims and verified the rival was rejected in 0.341 seconds from initiating the stop. This small, single-host exercise measures manual-sequence primitives. Network partitions, stale client routing, cross-zone latency, quorum selection and remote fencing still require a distributed environment. Entrust failover to a tested cluster manager or managed database before exposing a public sale.

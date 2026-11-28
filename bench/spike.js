@@ -1,0 +1,66 @@
+// The fixture generator supplies private, synthetic sessions for this run.
+import http from 'k6/http';
+import exec from 'k6/execution';
+import {sleep} from 'k6';
+import {SharedArray} from 'k6/data';
+import {Counter, Trend} from 'k6/metrics';
+
+const users = new SharedArray('accounts', () => JSON.parse(open(__ENV.FIXTURE)).users);
+const runs = JSON.parse(open(__ENV.FIXTURE)).runs;
+const base = __ENV.BASE_URL;
+const waits = new Trend('queue_wait_ms', true);
+const holds = new Trend('hold_ms', true);
+const ends = new Counter('journeys');
+const shed = new Counter('shed_requests');
+const arrival = (rate, duration, vus, startTime) => ({
+  executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration, startTime,
+  preAllocatedVUs: vus, gracefulStop: '60s',
+});
+export const options = {
+  scenarios: {warm: arrival(3,'5s',15,'0s'), spike: arrival(18,'12s',160,'5s')},
+  summaryTrendStats: ['med','p(95)','p(99)','max'],
+  systemTags: ['scenario','status','method','name','expected_response'],
+  thresholds: {dropped_iterations:['count==0']},
+};
+export default function () {
+  const index = exec.scenario.iterationInTest + (exec.scenario.name === 'warm' ? 0 : 20);
+  const run = runs[index % runs.length];
+  const headers = {Authorization:'Bearer '+users[index], 'Content-Type':'application/json', 'Idempotency-Key':'spike-'+index};
+  function call(method,path,name,body) {
+    const response=http.request(method,base+path,body===undefined ? null : JSON.stringify(body),{headers,tags:{name},timeout:'5s'});
+    if(response.status===429) shed.add(1);
+    return response;
+  }
+  const finish = outcome => ends.add(1,{outcome});
+  const start=Date.now();
+  const queue='/v1/runs/'+run+'/queue';
+  let joined=false,grant;
+  for(let poll=0;poll<50;poll++){
+    const r=call(joined?'GET':'POST',queue,joined?'queue_status':'queue_join');
+    if(r.status===200){
+      joined=true;
+      const state=r.json();
+      if(state.state==='ADMITTED'){grant=state.grant;break;}
+      if(state.state!=='WAITING'){finish(state.state);return;}
+    } else if(r.status!==429){finish('queue_error');return;}
+    sleep(0.65+Math.random()*0.4);
+  }
+  if(!grant){finish('queue_timeout');return;}
+  waits.add(Date.now()-start);
+  headers['X-Admission-Grant']=grant;
+  const payload={run_id:run,from_stop:0,to_stop:3,passengers:1};
+  const hold=call('POST','/v1/holds','hold',payload);
+  holds.add(hold.timings.duration);
+  if(hold.status===409){finish('inventory_conflict');return;}
+  if(hold.status!==200){finish('hold_error');return;}
+  const id=hold.json('id');
+  const replay=call('POST','/v1/holds','hold_replay',payload);
+  if(replay.status!==200||replay.json('id')!==id){finish('replay_error');return;}
+  const checkout=call('POST','/v1/bookings/'+id+'/checkout','checkout');
+  finish(checkout.status===200?'checkout_accepted':'checkout_error');
+}
+export function handleSummary(data) {
+  const metrics={};
+  for(const [name,m] of Object.entries(data.metrics)) metrics[name]=m.values;
+  return {[__ENV.SUMMARY]:JSON.stringify(metrics,null,2)};
+}
