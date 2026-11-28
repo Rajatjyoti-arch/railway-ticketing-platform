@@ -47,13 +47,10 @@ Every milestone requires runnable documentation and meaningful checks. Keep unfi
 ### Progress — 2026-11-28
 
 - Foundation: local tooling, GitHub repository, CI, dependency containers and the Rust workspace are operational.
-- Reservation core, first slice: implemented schema, seat-segment constraints, group holds, idempotency, owner-scoped reads, cancellation, durable expiration, internal confirmation and outbox records. Ten real-Postgres integration tests and a live HTTP flow passed locally. See [the contract](RESERVATION_CORE.md).
-- Still required before treating milestone 1 as complete: authenticated identity, request admission bounds and operational metrics/traces, explicit process-kill recovery tests, and review of route/catalog mutation rules. High-scale performance and HA failure behavior remain unmeasured.
-- Payments, outbox publication, Redis projections, waiting-room policy and cloud deployment remain subsequent milestones.
-
-### Checkout implementation
-
-Local bearer sessions, bounded concurrent requests, mock charges, signed callback ingestion, reconciliation and refund processing are implemented. One booking has one payment attempt. Payment status is stored separately from the seat hold. OIDC integration, provider network faults, replicated storage, admission fairness and production load baselines remain future work.
+- PostgreSQL enforces seat ownership per train run and route segment. Group holds, idempotent requests, owner-scoped reads, cancellation, expiry and outbox writes are implemented. See the [reservation contract](RESERVATION_CORE.md).
+- The API authenticates local bearer sessions and bounds concurrent business requests. Each booking has one mock payment attempt. Signed callbacks and background reconciliation can settle an attempt. A captured payment for a released seat creates a refund obligation.
+- Thirteen reservation integration tests passed locally against PostgreSQL. A separate HTTP test kills the API after checkout, restarts it, retries checkout and verifies confirmation, cancellation and refund.
+- The next distributed milestone is publishing committed outbox records to Kafka and rebuilding availability in Redis after cache loss. Operational metrics and traces, catalog mutation rules, external identity, provider network faults, replicated storage, waiting-room fairness and measured capacity remain open.
 
 ### 0. Foundation and specification
 
