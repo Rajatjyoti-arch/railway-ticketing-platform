@@ -1,6 +1,6 @@
 # Reservation core: implementation contract
 
-This is the first development slice, not a production-ready ticketing service. The Rust API binds to `127.0.0.1:8080`. `X-User-Id` is a development identity assertion and can be forged; it is not authentication. Do not expose this API publicly. Authentication, sale opening policy, quotas, pricing, payments, and admission control are future milestones.
+The Rust API binds to loopback. An operator issues one-hour bearer sessions with the local CLI. PostgreSQL stores the token digest and account UUID. Each API process accepts up to 32 concurrent business requests and returns HTTP 429 at capacity. Health probes remain available separately.
 
 ## Domain and ownership
 
@@ -16,7 +16,7 @@ Each successful hold gets 120 seconds using database wall time after acquiring c
 | --- | --- |
 | `GET /health/live` | Process liveness; no database dependency |
 | `GET /health/ready` | Executes a database query |
-| `POST /v1/holds` | Creates or replays a hold; requires `X-User-Id` and `Idempotency-Key` |
+| `POST /v1/holds` | Creates or replays a hold; requires a bearer session and `Idempotency-Key` |
 | `GET /v1/bookings/{id}` | Current booking and historical seat assignments, scoped to identity |
 | `POST /v1/bookings/{id}/cancel` | Cancels once; repeated cancellation cannot release another booking's claims |
 
@@ -39,9 +39,9 @@ The key is scoped to the asserted owner and must contain 1–128 ASCII bytes. A 
 
 The API starts a worker that processes up to 100 due holds per second. Workers lock bookings using `FOR UPDATE SKIP LOCKED`, release only their claims, update state/version and append an event in one transaction. Multiple instances can run the worker. A backlog may temporarily retain expired inventory; Redis TTL is not involved.
 
-The internal `confirm` operation is reserved for the later verified payment worker. It has **no public HTTP endpoint**. It locks the booking, checks a fresh `clock_timestamp()` after any lock wait, verifies the claim count, and confirms without releasing inventory. An overdue hold becomes expired and cannot be confirmed, even if the sweeper has not run. Repeated confirmation is idempotent. Cancellation and expiry use the same booking row as their serialization boundary.
+The internal `confirm` operation is available to internal reservation code. It has **no public HTTP endpoint**. It locks the booking, checks a fresh `clock_timestamp()` after any lock wait, verifies the claim count, and confirms without releasing inventory. An overdue hold becomes expired and cannot be confirmed, even if the sweeper has not run. Repeated confirmation is idempotent. Cancellation and expiry use the same booking row as their serialization boundary.
 
-Cancelling a confirmed booking releases inventory, but no payment/refund exists yet. Do not attach a real payment integration until the saga and refund obligations are implemented.
+Mock checkout serializes settlement and cancellation on the booking row. Cancelling a paid booking releases its claims and records a refund obligation within one transaction. The mock provider and refund policy are described in the README.
 
 ## Transactions and failure boundary
 

@@ -51,6 +51,10 @@ Every milestone requires runnable documentation and meaningful checks. Keep unfi
 - Still required before treating milestone 1 as complete: authenticated identity, request admission bounds and operational metrics/traces, explicit process-kill recovery tests, and review of route/catalog mutation rules. High-scale performance and HA failure behavior remain unmeasured.
 - Payments, outbox publication, Redis projections, waiting-room policy and cloud deployment remain subsequent milestones.
 
+### Checkout implementation
+
+Local bearer sessions, bounded concurrent requests, mock charges, signed callback ingestion, reconciliation and refund processing are implemented. One booking has one payment attempt. Payment status is stored separately from the seat hold. OIDC integration, provider network faults, replicated storage, admission fairness and production load baselines remain future work.
+
 ### 0. Foundation and specification
 
 **Build**

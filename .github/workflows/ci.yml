@@ -43,3 +43,9 @@ jobs:
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
         run: cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
+      - name: Checkout survives API restart
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
+        run: |
+          cargo build -p railway-api --locked
+          python3 scripts/checkout-smoke.py

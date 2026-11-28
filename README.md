@@ -2,7 +2,7 @@
 
 An in-progress Rust backend project exploring high-contention railway bookings. The first goal is correct, durable seat-segment allocation under concurrent requests; scaling experiments follow a working baseline. See [the project plan](docs/PROJECT_PLAN.md).
 
-**Current status:** a Postgres-backed reservation core with segment claims, group holds, idempotency, cancellation, expiry, transactional outbox records, and concurrent integration tests. Payments, authentication, admission queues, event publication, and scale claims are not implemented. Read the [reservation contract](docs/RESERVATION_CORE.md) for the behavior and limitations.
+The local API supports authenticated group holds, mock checkout, cancellation, expiry and refund recovery. PostgreSQL owns seat-segment claims and stores versioned outbox records. The [reservation contract](docs/RESERVATION_CORE.md) describes the ownership rules.
 
 ## Requirements
 
@@ -48,14 +48,24 @@ The API applies embedded migrations on startup. To try a booking, start it, then
 
 ```sh
 podman exec -i railway-ticketing_postgres_1 psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
+# Export DATABASE_URL in this terminal too. The CLI issues a one-hour local session.
+TOKEN=$(cargo run --quiet -p railway-api -- issue-session 00000000-0000-4000-8000-000000000002)
 curl --fail-with-body http://127.0.0.1:8080/v1/holds \
   -H 'Content-Type: application/json' \
-  -H 'X-User-Id: 00000000-0000-4000-8000-000000000002' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Idempotency-Key: demo-booking-1' \
   -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}'
 ```
 
-`X-User-Id` is a development-only identity header, **not authentication**. Keep the API on localhost. Reusing the key returns the same booking without renewing its hold. Hold lifetime is 120 seconds; the background worker releases expired claims.
+Use the returned booking UUID for checkout. Repeat the same POST to read the latest payment state. The local worker reconciles up to 64 attempts per pass. The fixed demo fare is INR 100 per passenger and the original 120-second hold deadline applies throughout checkout.
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/bookings/$BOOKING_ID/checkout"
+```
+
+The default mock provider captures a charge. Set `MOCK_PAYMENT_OUTCOME=decline` at startup to exercise a declined payment. The provider ledger commits separately from booking confirmation. Reconciliation uses the persisted attempt UUID to recover a captured charge after a lost response. Late captures and cancellations of paid tickets create a durable refund obligation that the worker processes idempotently.
+
+To enable callback delivery, configure `MOCK_WEBHOOK_KEY` with at least 32 random bytes. POST JSON containing UUID fields `event_id` and `attempt_id` to `/v1/mock/webhooks`, with the hexadecimal HMAC-SHA256 of the raw body in `X-Mock-Signature`. A successful response means the notification was recorded. The worker checks the provider ledger for the actual outcome. Polling also recovers missing notifications.
 
 ## Optional services
 

@@ -415,13 +415,19 @@ async fn failed_outbox_write_rolls_back_entire_hold() {
 #[ignore = "requires PostgreSQL"]
 async fn http_hold_replay_and_owner_scoping() {
     let f = Fixture::new(2, 120).await;
-    let app = http::router(f.service.clone());
+    let app = http::router(f.service.clone(), None);
+    let token = railway_api::sessions::issue(f.service.pool(), f.owner)
+        .await
+        .unwrap();
+    let other = railway_api::sessions::issue(f.service.pool(), Uuid::new_v4())
+        .await
+        .unwrap();
     let request = || {
         Request::builder()
             .method("POST")
             .uri("/v1/holds")
             .header("content-type", "application/json")
-            .header("x-user-id", f.owner.to_string())
+            .header("authorization", format!("Bearer {token}"))
             .header("idempotency-key", "http-command")
             .body(Body::from(serde_json::to_vec(&f.request(0, 3, 2)).unwrap()))
             .unwrap()
@@ -438,12 +444,153 @@ async fn http_hold_replay_and_owner_scoping() {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/bookings/{}", first.id))
-                .header("x-user-id", Uuid::new_v4().to_string())
+                .header("authorization", format!("Bearer {other}"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn checkout_recovers_after_capture_and_refunds_cancelled_ticket_once() {
+    let f = Fixture::new(2, 120).await;
+    let b = f
+        .service
+        .hold(f.owner, "buy", f.request(0, 3, 2))
+        .await
+        .unwrap();
+    let (a, retry) = tokio::join!(
+        f.service.checkout(f.owner, b.id),
+        f.service.checkout(f.owner, b.id)
+    );
+    let a = a.unwrap();
+    assert_eq!(a.attempt_id, retry.unwrap().attempt_id);
+    assert_eq!(a.amount_minor, 20000);
+    assert!(matches!(
+        f.service.checkout(Uuid::new_v4(), b.id).await,
+        Err(Error::NotFound)
+    ));
+    f.service.mock_charge(a.attempt_id, false).await.unwrap();
+    // Lost response after provider commit. New worker has only durable storage.
+    let recovered = Reservations::new(f.service.pool().clone(), 120).unwrap();
+    recovered.payment_tick(true).await.unwrap();
+    assert_eq!(
+        recovered.get(f.owner, b.id).await.unwrap().state,
+        "CONFIRMED"
+    );
+    assert_eq!(
+        recovered.checkout(f.owner, b.id).await.unwrap().state,
+        "PAID"
+    );
+    recovered.cancel(f.owner, b.id).await.unwrap();
+    assert_eq!(
+        recovered.checkout(f.owner, b.id).await.unwrap().state,
+        "REFUND_PENDING"
+    );
+    recovered.payment_tick(false).await.unwrap();
+    recovered.payment_tick(false).await.unwrap();
+    assert_eq!(
+        recovered.checkout(f.owner, b.id).await.unwrap().state,
+        "REFUNDED"
+    );
+    assert_eq!(f.count("mock_charges").await, 1);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let f = Fixture::new(1, 120).await;
+    let b = f
+        .service
+        .hold(f.owner, "first", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    let a = f.service.checkout(f.owner, b.id).await.unwrap();
+    f.service.mock_charge(a.attempt_id, false).await.unwrap();
+    f.force_due(b.id).await;
+    f.service.expire_due().await.unwrap();
+    let other = f
+        .service
+        .hold(f.owner, "second", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    let key = [9; 32];
+    let app = http::router(f.service.clone(), Some(key.to_vec()));
+    let payload =
+        serde_json::json!({"event_id":Uuid::new_v4(),"attempt_id":a.attempt_id}).to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+    mac.update(payload.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    for (sig, status) in [
+        ("invalid", StatusCode::UNAUTHORIZED),
+        (&signature, StatusCode::ACCEPTED),
+        (&signature, StatusCode::ACCEPTED),
+    ] {
+        let req = Request::post("/v1/mock/webhooks")
+            .header("x-mock-signature", sig)
+            .body(Body::from(payload.clone()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
+    }
+    assert_eq!(f.count("payment_inbox").await, 1);
+    f.service.payment_tick(false).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, b.id).await.unwrap().state,
+        "REFUND_PENDING"
+    );
+    f.service.payment_tick(false).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, b.id).await.unwrap().state,
+        "REFUNDED"
+    );
+    assert_eq!(f.service.get(f.owner, b.id).await.unwrap().state, "EXPIRED");
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT booking_id FROM seat_segment_claims")
+        .fetch_all(f.service.pool())
+        .await
+        .unwrap();
+    assert_eq!(ids, [other.id]);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn decline_releases_claims_and_expired_sessions_cannot_book() {
+    let f = Fixture::new(1, 120).await;
+    let b = f
+        .service
+        .hold(f.owner, "decline", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    f.service.checkout(f.owner, b.id).await.unwrap();
+    f.service.payment_tick(true).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, b.id).await.unwrap().state,
+        "FAILED"
+    );
+    assert_eq!(f.count("seat_segment_claims").await, 0);
+    let token = railway_api::sessions::issue(f.service.pool(), f.owner)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE api_sessions SET expires_at=clock_timestamp()")
+        .execute(f.service.pool())
+        .await
+        .unwrap();
+    let app = http::router(f.service.clone(), None);
+    let req = Request::get(format!("/v1/bookings/{}", b.id))
+        .header("authorization", format!("Bearer {token}"))
+        .header("x-user-id", f.owner.to_string())
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
     f.clean().await;
 }

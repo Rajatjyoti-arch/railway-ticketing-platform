@@ -230,6 +230,12 @@ impl Reservations {
                 ("CANCELLED", "BookingCancelled")
             };
             transition(&mut tx, id, next, event, true).await?;
+            sqlx::query(
+                "UPDATE payments SET state='REFUND_PENDING' WHERE booking_id=$1 AND state='PAID'",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         self.get(owner, id).await
@@ -295,7 +301,7 @@ impl Reservations {
     }
 }
 
-async fn transition(
+pub(crate) async fn transition(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     state: &str,
