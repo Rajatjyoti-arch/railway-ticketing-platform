@@ -18,16 +18,27 @@ The largest observed delay was admission to the hot train. At eight one-passenge
 
 There were zero conflicting historical seat/segment assignments, incomplete confirmations or duplicate bookings in these three workloads. The history audit expands each assigned seat across its journey and counts distinct booking IDs for each segment. These cases had no cancellations, so any repeated assignment would have been invalid. Separate integration tests cover legitimate reuse after cancellation or expiry. The hot case's logical dump restored and passed the same audit in 0.144 s for 233 bookings. Data and full quantiles are in [hot](benchmarks/hot.json), [distributed](benchmarks/distributed.json) and [sold-out](benchmarks/sold-out.json).
 
+
+The booking rerun at `1b9c5c8` confirmed 232, 233, 24 tickets in the hot, distributed and sold-out workloads respectively. All three passed the seat-history audit with zero incomplete confirmations or conflicting assignments. See the [booking rerun](benchmarks/booking-after-stream-scaling.json).
+
 ## Queue depth and live streams
 
 - **Stored queue depth.** Two release-mode API replicas shared PostgreSQL with 1,000,000 synthetic waiting entries spread across four train runs. The table and indexes occupied 198 MiB. Eight audited one-second windows issued 256 grants, with 32 globally and at most eight per run in each window. No run skipped an earlier ticket. A 100-request reconnect sample with eight client threads measured 18.78 ms p99. The fixture preloaded rows directly to isolate scheduler performance at depth.
-- **Live notification delivery.** A single release-mode API held 128 loopback SSE connections and rejected the 129th with HTTP 429. After dispatch resumed it delivered 128 unique grants in 2.859 s. API resident memory rose from 10,188 KiB to 12,904 KiB. The change includes connection establishment and caches and is specific to this run. The regression suite separately verifies reconciliation when PostgreSQL notifications are missed before a listener starts.
+- **Original live-stream test.** A release-mode API held 128 loopback SSE connections and rejected the 129th with HTTP 429. It delivered 128 unique grants in 2.859 s. API resident memory rose from 10,188 KiB to 12,904 KiB. See the [original stream result](benchmarks/streams.json).
+- **Sustained SSE tests.** The release build at `1b9c5c8` used a 120-second stream lifetime and held each connection cohort idle for 35 seconds before reconnecting one eighth of the clients. Reconnected clients kept their original tickets. Both runs returned HTTP 429 to an overflow connection and then delivered one unique grant per account after the dispatcher resumed. The fixture used a budget of 1,000 grants/s.
 
-Full results are in the [queue-depth result](benchmarks/backlog.json) and [stream result](benchmarks/streams.json).
+| Live streams | Reconnected | Time to connect | Time to deliver all grants | Connected API RSS | Active stream shutdown |
+|---:|---:|---:|---:|---:|---:|
+| 8,192 | 1,024 | 3.231 s | 7.598 s | 166 MiB | 65 ms |
+| 16,000 | 2,000 | 4.739 s | 15.210 s | 315 MiB | 66 ms |
+
+Raw data is available for the [8,192-stream run](benchmarks/streams-8192.json) and the [16,000-stream run](benchmarks/streams-16000.json).
+
+The tests used Linux loopback. The sustained generator bound to 200 loopback source addresses and allowed eight concurrent handshakes to exercise the configured stream cap with per-peer enforcement enabled. RSS includes caches and excludes the client, kernel socket buffers and PostgreSQL. The reservation regression suite verifies reconciliation after missed notifications and booking reads with the queue pool closed. See the [queue-depth result](benchmarks/backlog.json).
 
 ## Capacity model
 
-Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. The current 128-stream limit would require at least 7,813 instances for a million simultaneous streams. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.
+Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. At the tested 16,000 streams per instance, one million simultaneous streams would require at least 63 equally loaded instances before accounting for failure headroom or traffic skew. The local test used HTTP/1.1 over loopback. At 16,000 connections, API RSS alone reached 315 MiB, above the Kubernetes base’s 256 MiB memory limit. TLS, intermediary timeouts, kernel socket memory, shared database capacity and reconnect bursts across hosts need their own measurements. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.
 
 For an admission budget A grants/s, successful conversion fraction C, and P passengers per booking, sustained ticket throughput is roughly 60 × A × C × P until a slower dependency dominates. For an SSE edge, measure connections per pod and memory/connection, then size for loss of one failure domain. Size DB connections across all replicas and rolling surges. Run a multi-generator sustained test with realistic payment latency before assigning an external SLO or purchasing infrastructure.
 
@@ -37,7 +48,8 @@ Use a disposable PostgreSQL database, PostgreSQL client utilities, k6 and the re
 
 ```sh
 cargo build --release --locked
-python3 bench/streams.py
+python3 bench/streams.py --connections 8192 --idle-seconds 35
+python3 bench/streams.py --connections 16000 --idle-seconds 35
 python3 bench/backlog.py
 python3 bench/run.py --runs 1 --restore --output /tmp/hot.json
 python3 bench/run.py --runs 4 --output /tmp/distributed.json

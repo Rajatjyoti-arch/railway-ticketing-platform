@@ -54,7 +54,7 @@ Every milestone requires runnable documentation and meaningful checks. Keep unfi
 
 - Gated train runs enforce durable FIFO admission, expiring account-scoped grants, a shared global rate and a per-run rate. Queue events use a shared listener with durable refresh on reconnect. Optional per-sale proof-of-work adds friction to new joins.
 - The local product supports station search, ordinary group bookings, waitlist offers, optional RAC shared berths and transactional upgrades with the original payment. RAC inventory occupies a dedicated coach in this simulation.
-- Local k6 spike results, a logical restore audit and a synchronous standby promotion drill are recorded in the [capacity report](CAPACITY.md) and [operations guide](OPERATIONS.md). The local depth test held one million stored queue entries. A separate 128-connection test exercised live admission delivery. An earlier disposable kind rollout passed. The current scope covers local validation and regression CI.
+- Local k6 spike results, a logical restore audit and a synchronous standby promotion drill are recorded in the [capacity report](CAPACITY.md) and [operations guide](OPERATIONS.md). The local depth test held one million stored queue entries. A separate sustained loopback test verified live delivery and reconnects with a configurable stream cap. Queue requests use a dedicated PostgreSQL pool. An earlier disposable kind rollout passed. The current scope covers local validation and regression CI.
 - Open production decisions include identity and payment providers, actual railway quota policy, an external SLO, independent load generators and a target failure domain. The public release is a tested local prototype.
 
 ### 0. Foundation and specification

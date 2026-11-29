@@ -1,0 +1,13 @@
+{
+  "streams": 16000,
+  "overflow_http": 429,
+  "idle_seconds": 35,
+  "streams_reconnected": 2000,
+  "unique_grants": 16000,
+  "grant_budget_per_second": 1000,
+  "seconds_to_connect": 4.739,
+  "seconds_to_deliver": 15.21,
+  "idle_rss_kib": 10088,
+  "connected_rss_kib": 322072,
+  "seconds_to_drain_active_stream_on_shutdown": 0.066
+}
