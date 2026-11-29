@@ -37,11 +37,11 @@ The key is scoped to the asserted owner and must contain 1–128 ASCII bytes. A 
 
 ## Expiration, confirmation, cancellation
 
-The API starts a worker that processes up to 100 due holds per second. Workers lock bookings using `FOR UPDATE SKIP LOCKED`, release only their claims, update state/version and append an event in one transaction. Multiple instances can run the worker. A backlog may temporarily retain expired inventory; Redis TTL is not involved.
+Each API replica runs an expiry worker that processes up to 100 due holds per second. The worker scans the indexed hold deadlines. A timetable correction that advances boarding shortens existing deadlines in the timetable transaction. Workers lock bookings using `FOR UPDATE SKIP LOCKED`, release only their claims, update state/version and append an event in one transaction. Multiple instances can run the worker. A backlog may temporarily retain expired inventory; Redis TTL is not involved.
 
 The internal `confirm` operation is available to internal reservation code. It has **no public HTTP endpoint**. It locks the booking, checks a fresh `clock_timestamp()` after any lock wait, verifies the claim count, and confirms without releasing inventory. An overdue hold becomes expired and cannot be confirmed, even if the sweeper has not run. Repeated confirmation is idempotent. Cancellation and expiry use the same booking row as their serialization boundary.
 
-Mock checkout serializes settlement and cancellation on the booking row. Cancelling a paid booking releases its claims and records a refund obligation within one transaction. The mock provider and refund policy are described in the README.
+Mock checkout serializes settlement and cancellation on the booking row. Ordinary cancellation of a confirmed booking closes at the boarding stop's cutoff and returns `409 cancellation_closed`. A retry after cutoff returns a cancellation that already committed. Cancelling a paid booking before cutoff releases its claims and records a refund obligation within one transaction. The mock provider and refund policy are described in the README.
 
 ## Transactions and failure boundary
 

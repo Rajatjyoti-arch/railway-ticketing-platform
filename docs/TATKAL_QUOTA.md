@@ -33,9 +33,9 @@ The operator triggers charting after the configured opening. Repeating the chart
 
 ## Boarding cutoff and waiting room
 
-Populate `run_stops.departure_at` with a timestamp for each boardable stop, including the second day of overnight services. New holds, waitlist joins and promotions close at that stop's departure timestamp. A legacy stop without a departure timestamp closes at the start of the train's origin date in India. Existing holds expire no later than their cutoff. A completed request can still be replayed to retrieve its booking.
+Populate `run_stops.departure_at` with a timestamp for each boardable stop, including the second day of overnight services. New holds, waitlist joins and promotions close at that stop's departure timestamp. A legacy stop without a departure timestamp closes at the start of the train's origin date in India. Existing holds and waitlist entries keep their original deadline or an earlier corrected departure. A still-waiting entry reports `EXPIRED` at its deadline and frees Tatkal waitlist capacity. An existing offer continues to reference its booking and the booking shows whether its hold expired. A completed request can still be replayed to retrieve its booking.
 
-When a waiting room is enabled, join with `POST /v1/runs/{run_id}/queue?class=3A&quota=TATKAL`. A join can happen before opening. The queue waits for both the run's sale opening and the selected Tatkal pool opening. Reconnect to the same ticket, and redeem the grant for the class and quota it was issued for. A newly joined unscoped request selects Sleeper General. Each account continues to have one ticket per run.
+When a waiting room is enabled, join with `POST /v1/runs/{run_id}/queue?class=3A&quota=TATKAL`. A join can happen before opening. The queue waits for both the run's sale opening and the selected Tatkal pool opening. Reconnect to the same ticket, and redeem the grant for the class and quota it was issued for. A newly joined unscoped request selects Sleeper General. Each account continues to have one ticket per run. General admission closes when the last boardable stop closes. Tatkal admission considers only the boarding stops in its configured route interval. Existing queued passengers see `CLOSED` when their admission window ends.
 
 ## Local scope
 

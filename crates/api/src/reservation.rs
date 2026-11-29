@@ -67,6 +67,7 @@ pub enum Error {
     QuotaWaitlistFull,
     QuotaClosed,
     BookingClosed,
+    CancellationClosed,
     QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
@@ -258,6 +259,17 @@ impl Reservations {
         .fetch_optional(&mut *tx)
         .await?;
         let state = state.ok_or(Error::NotFound)?;
+        if state == "CONFIRMED" {
+            let open: bool = sqlx::query_scalar(
+                "SELECT booking_cutoff(run_id,from_stop)>clock_timestamp() FROM bookings WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !open {
+                return Err(Error::CancellationClosed);
+            }
+        }
         if state == "HELD" || state == "CONFIRMED" {
             let expired: bool = sqlx::query_scalar(
                 "SELECT state = 'HELD' AND least(expires_at, booking_cutoff(run_id,from_stop)) <= clock_timestamp() FROM bookings WHERE id = $1"
@@ -269,7 +281,7 @@ impl Reservations {
             };
             transition(&mut tx, id, next, event, true).await?;
             sqlx::query(
-                "UPDATE payments SET state='REFUND_PENDING' WHERE booking_id=$1 AND state='PAID'",
+                "UPDATE payments SET state='REFUND_PENDING',retry_after=clock_timestamp() WHERE booking_id=$1 AND state='PAID'",
             )
             .bind(id)
             .execute(&mut *tx)
@@ -326,7 +338,7 @@ impl Reservations {
     pub async fn expire_due(&self) -> Result<usize, Error> {
         let mut tx = self.pool.begin().await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM bookings WHERE state = 'HELD' AND least(expires_at, booking_cutoff(run_id,from_stop)) <= clock_timestamp()
+            "SELECT id FROM bookings WHERE state = 'HELD' AND expires_at <= statement_timestamp()
              ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
         )
         .fetch_all(&mut *tx)
@@ -415,6 +427,15 @@ pub(crate) async fn transition(
     release: bool,
 ) -> Result<(), Error> {
     if release {
+        // Dispatch also takes the booking lock. An empty marker here proves
+        // the provider was never called for this attempt.
+        sqlx::query(
+            "UPDATE payments SET state='FAILED'
+             WHERE booking_id=$1 AND state='PENDING' AND charge_started_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
         sqlx::query("DELETE FROM seat_segment_claims WHERE booking_id = $1")
             .bind(id)
             .execute(&mut **tx)

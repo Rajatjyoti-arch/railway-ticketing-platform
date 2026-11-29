@@ -55,7 +55,7 @@ impl Reservations {
             .bind(id).bind(owner).bind(key).bind(request.run_id).bind(request.from_stop).bind(request.to_stop).bind(request.passengers).bind(accept_rac).bind(request.travel_class.code()).bind(request.quota.code())
             .execute(&mut *tx).await?.rows_affected();
         let entry: Entry = sqlx::query_as(
-            "SELECT * FROM waitlist_entries WHERE owner_id=$1 AND idempotency_key=$2",
+            "SELECT * FROM waitlist_statuses WHERE owner_id=$1 AND idempotency_key=$2",
         )
         .bind(owner)
         .bind(key)
@@ -103,7 +103,7 @@ impl Reservations {
             }
             if request.quota == Quota::Tatkal {
                 let waiting: i64 = sqlx::query_scalar(
-                    "SELECT coalesce(sum(passengers),0) FROM waitlist_entries
+                    "SELECT coalesce(sum(passengers),0) FROM active_waiters
                      WHERE run_id=$1 AND travel_class=$2 AND quota='TATKAL' AND state='WAITING'",
                 )
                 .bind(request.run_id)
@@ -121,7 +121,7 @@ impl Reservations {
     }
 
     pub async fn waitlist_status(&self, owner: Uuid, id: Uuid) -> Result<Entry, Error> {
-        sqlx::query_as("SELECT * FROM waitlist_entries WHERE id=$1 AND owner_id=$2")
+        sqlx::query_as("SELECT * FROM waitlist_statuses WHERE id=$1 AND owner_id=$2")
             .bind(id)
             .bind(owner)
             .fetch_optional(self.pool())
@@ -129,7 +129,7 @@ impl Reservations {
             .ok_or(Error::NotFound)
     }
     pub async fn withdraw(&self, owner: Uuid, id: Uuid) -> Result<Entry, Error> {
-        sqlx::query("UPDATE waitlist_entries SET state='CANCELLED' WHERE id=$1 AND owner_id=$2 AND state='WAITING'")
+        sqlx::query("UPDATE waitlist_entries SET state='CANCELLED' WHERE id=$1 AND owner_id=$2 AND state='WAITING' AND boarding_deadline>clock_timestamp()")
             .bind(id).bind(owner).execute(self.pool()).await?;
         let current = self.waitlist_status(owner, id).await?;
         if current.state == "OFFERED" {
@@ -198,7 +198,7 @@ pub(crate) async fn priority(
     let ticket = if let Some(id) = waiter {
         Some(
             sqlx::query_scalar::<_, i64>(
-                "SELECT ticket FROM waitlist_entries WHERE id=$1 AND state IN ('WAITING','OFFERED') FOR UPDATE",
+                "SELECT ticket FROM waitlist_entries WHERE id=$1 AND state IN ('WAITING','OFFERED') AND boarding_deadline>clock_timestamp() FOR UPDATE",
             )
             .bind(id)
             .fetch_optional(&mut **tx)

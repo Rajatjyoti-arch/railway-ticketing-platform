@@ -161,10 +161,12 @@ async fn main() -> Result<(), WorkerError> {
     let payment_provider = railway_api::payment_provider::MockProvider::new(pool.clone(), decline);
     let worker = tokio::spawn(async move {
         loop {
-            if let Err(error) = payments.payment_tick(&payment_provider).await {
-                tracing::error!(?error, "payment reconciliation failed");
+            match payments.payment_tick(&payment_provider).await {
+                Ok(count) if count == railway_api::payments::PAYMENT_BATCH_SIZE => continue,
+                Ok(_) => {}
+                Err(error) => tracing::error!(?error, "payment reconciliation failed"),
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
     let admission_pool = pool.clone();

@@ -1398,6 +1398,7 @@ dependencies = [
  "async-stream",
  "axum",
  "chrono",
+ "futures-util",
  "hex",
  "hmac",
  "opentelemetry",

@@ -2,9 +2,12 @@ use crate::payment_provider::{
     CURRENCY, Observation, Outcome, PaymentOrder, PaymentProvider, ProviderError,
 };
 use crate::reservation::{Error, Reservations, transition};
+use futures_util::{StreamExt, stream};
 use serde::Serialize;
 use sqlx::FromRow;
 use uuid::Uuid;
+
+pub const PAYMENT_BATCH_SIZE: usize = 8;
 
 #[derive(Debug, Serialize, FromRow)]
 pub struct Payment {
@@ -74,7 +77,12 @@ impl Reservations {
     }
 
     #[tracing::instrument(name = "payment.reconcile", skip_all)]
-    async fn reconcile(&self, attempt: Uuid, observation: Observation) -> Result<(), Error> {
+    async fn reconcile(
+        &self,
+        attempt: Uuid,
+        lease: Uuid,
+        observation: Observation,
+    ) -> Result<bool, Error> {
         let mut tx = self.pool().begin().await?;
         // All paths acquire the booking lock before updating the payment row.
         let (id, state): (Uuid, String) = sqlx::query_as(
@@ -85,10 +93,17 @@ impl Reservations {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::NotFound)?;
-        let payment: Payment = sqlx::query_as("SELECT * FROM payments WHERE booking_id=$1")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let payment: Option<Payment> = sqlx::query_as(
+            "SELECT * FROM payments WHERE booking_id=$1 AND lease_token=$2
+             AND lease_until>clock_timestamp() FOR UPDATE",
+        )
+        .bind(id)
+        .bind(lease)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(payment) = payment else {
+            return Ok(false);
+        };
         if observation.amount_minor != payment.amount_minor || observation.currency != CURRENCY {
             return Err(Error::TransitionConflict);
         }
@@ -118,97 +133,153 @@ impl Reservations {
             ("REFUND_PENDING", Outcome::Refunded) => "REFUNDED",
             _ => payment.state.as_str(),
         };
-        sqlx::query("UPDATE payments SET state=$2 WHERE booking_id=$1 AND state<>$2")
-            .bind(id)
-            .bind(next)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE payments SET state=$2,retry_after=clock_timestamp()
+                    WHERE booking_id=$1 AND state<>$2",
+        )
+        .bind(id)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE payment_inbox SET processed_at=clock_timestamp() WHERE attempt_id=$1 AND processed_at IS NULL")
             .bind(attempt).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(payment.state != next || matches!(next, "PAID" | "FAILED" | "REFUNDED"))
     }
 
-    pub async fn payment_tick(&self, provider: &impl PaymentProvider) -> Result<(), Error> {
-        let overdue: Vec<Uuid> = sqlx::query_scalar(
-            "UPDATE payments p SET state='REVIEW_REQUIRED', retry_after=clock_timestamp()
-             FROM bookings b
-             WHERE p.booking_id=b.id AND p.state='PENDING'
-               AND p.charge_started_at IS NOT NULL
-               AND p.created_at<=statement_timestamp()-interval '5 minutes'
-               AND (b.state<>'HELD' OR least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))<=statement_timestamp())
-             RETURNING p.attempt_id",
-        ).fetch_all(self.pool()).await?;
-        for attempt in overdue {
-            tracing::warn!(%attempt, "payment outcome requires review");
-        }
+    pub async fn payment_tick(&self, provider: &impl PaymentProvider) -> Result<usize, Error> {
+        let lease = Uuid::new_v4();
         let attempts: Vec<(Uuid, i64, String)> = sqlx::query_as(
-            "WITH work AS (
+            "WITH due AS (
                 SELECT attempt_id FROM payments
-                WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED') AND retry_after <= statement_timestamp()
-                UNION
-                SELECT attempt_id FROM payment_inbox WHERE processed_at IS NULL
-             )
-             SELECT p.attempt_id, p.amount_minor, p.state FROM work JOIN payments p USING (attempt_id)
-             WHERE p.retry_after <= statement_timestamp()
-             ORDER BY greatest(p.created_at,p.retry_after), p.attempt_id LIMIT 64",
+                WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')
+                  AND retry_after<=statement_timestamp()
+                  AND (lease_until IS NULL OR lease_until<=statement_timestamp())
+                ORDER BY retry_after,attempt_id LIMIT $2 FOR UPDATE SKIP LOCKED
+             ), callbacks AS (
+                SELECT p.attempt_id FROM payments p
+                JOIN (SELECT DISTINCT attempt_id FROM payment_inbox WHERE processed_at IS NULL) i
+                USING (attempt_id)
+                WHERE p.state IN ('PAID','FAILED','REFUNDED') AND p.retry_after<=statement_timestamp()
+                  AND (p.lease_until IS NULL OR p.lease_until<=statement_timestamp())
+                ORDER BY p.retry_after,p.attempt_id
+                LIMIT ($2 - (SELECT count(*) FROM due)) FOR UPDATE OF p SKIP LOCKED
+             ), work AS (SELECT * FROM due UNION ALL SELECT * FROM callbacks)
+             UPDATE payments p SET lease_token=$1,lease_until=clock_timestamp()+interval '15 seconds'
+             FROM work WHERE p.attempt_id=work.attempt_id
+             RETURNING p.attempt_id,p.amount_minor,p.state",
         )
+        .bind(lease)
+        .bind(PAYMENT_BATCH_SIZE as i64)
         .fetch_all(self.pool())
         .await?;
-        for (attempt, amount_minor, state) in attempts {
-            let order = PaymentOrder {
-                attempt_id: attempt,
-                amount_minor,
-                currency: CURRENCY,
-            };
+        let count = attempts.len();
+        let results = stream::iter(attempts)
+            .map(|(attempt_id, amount_minor, state)| async move {
+                let order = PaymentOrder {
+                    attempt_id,
+                    amount_minor,
+                    currency: CURRENCY,
+                };
+                self.run_payment_work(order, state, lease, provider).await
+            })
+            .buffer_unordered(PAYMENT_BATCH_SIZE)
+            .collect::<Vec<_>>()
+            .await;
+        for result in results {
+            result?;
+        }
+        Ok(count)
+    }
+
+    async fn run_payment_work(
+        &self,
+        order: PaymentOrder,
+        mut state: String,
+        lease: Uuid,
+        provider: &impl PaymentProvider,
+    ) -> Result<(), Error> {
+        if state == "PENDING" {
+            let closed: Option<String> = sqlx::query_scalar(
+                "UPDATE payments p SET state=CASE WHEN charge_started_at IS NULL
+                     THEN 'FAILED' ELSE 'REVIEW_REQUIRED' END
+                 FROM bookings b WHERE p.attempt_id=$1 AND p.lease_token=$2
+                   AND p.lease_until>clock_timestamp() AND p.booking_id=b.id AND p.state='PENDING'
+                   AND (p.charge_started_at IS NULL OR p.created_at<=statement_timestamp()-interval '5 minutes')
+                   AND (b.state<>'HELD' OR b.expires_at<=statement_timestamp())
+                 RETURNING p.state",
+            )
+            .bind(order.attempt_id)
+            .bind(lease)
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some(next) = closed {
+                state = next;
+                if state == "REVIEW_REQUIRED" {
+                    tracing::warn!(attempt=%order.attempt_id, "payment outcome requires review");
+                }
+            }
+        }
+        let complete = if state == "FAILED" {
+            // Definitive failures need no provider lookup, including inbox retries.
+            sqlx::query(
+                "UPDATE payment_inbox SET processed_at=clock_timestamp()
+                 WHERE attempt_id=$1 AND processed_at IS NULL",
+            )
+            .bind(order.attempt_id)
+            .execute(self.pool())
+            .await?;
+            true
+        } else {
             match tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                self.process_attempt(order, &state, provider),
+                self.process_attempt(order, &state, lease, provider),
             )
             .await
             {
-                Ok(Ok(true)) => continue,
-                Ok(Ok(false)) => {}
+                Ok(Ok(complete)) => complete,
                 Ok(Err(error)) => {
-                    tracing::error!(%attempt, ?error, "payment reconciliation failed")
+                    tracing::error!(attempt=%order.attempt_id, ?error, "payment reconciliation failed");
+                    false
                 }
-                Err(_) => tracing::warn!(%attempt, "payment reconciliation timed out"),
+                Err(_) => {
+                    tracing::warn!(attempt=%order.attempt_id, "payment reconciliation timed out");
+                    false
+                }
             }
-            sqlx::query(
-                "UPDATE payments SET retry_after=clock_timestamp()+CASE WHEN state='REVIEW_REQUIRED'
-                     THEN interval '1 minute' ELSE interval '5 seconds' END
-                 WHERE attempt_id=$1 AND state=$2",
-            ).bind(attempt).bind(state).execute(self.pool()).await?;
-        }
+        };
+        sqlx::query(
+            "UPDATE payments SET lease_token=NULL,lease_until=NULL,
+                retry_after=CASE WHEN $3 OR state<>$4 THEN retry_after
+                    WHEN state='REVIEW_REQUIRED' THEN clock_timestamp()+interval '1 minute'
+                    ELSE clock_timestamp()+interval '5 seconds' END
+             WHERE attempt_id=$1 AND lease_token=$2",
+        )
+        .bind(order.attempt_id)
+        .bind(lease)
+        .bind(complete)
+        .bind(state)
+        .execute(self.pool())
+        .await?;
         Ok(())
     }
+
     async fn process_attempt(
         &self,
         order: PaymentOrder,
         state: &str,
+        lease: Uuid,
         provider: &impl PaymentProvider,
     ) -> Result<bool, Error> {
         let mut observation = provider.observe(order.attempt_id).await?;
         let mut sent = false;
         match (state, &observation) {
             ("PENDING", None) => {
-                if self.record_dispatch(order.attempt_id).await? {
-                    provider.capture(order).await?;
-                    sent = true;
-                } else {
-                    // A known-undispatched, ineligible hold has no charge to recover.
-                    // Once dispatch was recorded, reconcile even after the hold expires.
-                    let result = sqlx::query(
-                        "UPDATE payments p SET state='FAILED' FROM bookings b
-                         WHERE p.attempt_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
-                           AND p.charge_started_at IS NULL
-                           AND (b.state<>'HELD' OR least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))<=clock_timestamp())",
-                    )
-                    .bind(order.attempt_id)
-                    .execute(self.pool())
-                    .await?;
-                    return Ok(result.rows_affected() == 1);
+                if !self.record_dispatch(order.attempt_id, lease).await? {
+                    return Ok(false);
                 }
+                provider.capture(order).await?;
+                sent = true;
             }
             ("REVIEW_REQUIRED", None) => {
                 observation = provider.close_unsubmitted(order).await?;
@@ -226,23 +297,32 @@ impl Reservations {
             observation = provider.observe(order.attempt_id).await?;
         }
         if let Some(found) = observation {
-            self.reconcile(order.attempt_id, found).await?;
-            return Ok(true);
+            return self.reconcile(order.attempt_id, lease, found).await;
         }
         Ok(false)
     }
 
-    async fn record_dispatch(&self, attempt: Uuid) -> Result<bool, Error> {
-        // The durable marker commits before contacting the provider. Two workers may
-        // submit the same order, so every adapter must reuse its idempotency key.
-        let eligible = sqlx::query(
-            "UPDATE payments p SET charge_started_at=coalesce(p.charge_started_at,clock_timestamp())
-             FROM bookings b WHERE p.attempt_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
-               AND b.state='HELD' AND least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))>clock_timestamp()",
+    async fn record_dispatch(&self, attempt: Uuid, lease: Uuid) -> Result<bool, Error> {
+        // Lock the booking first to serialize with cancellation and expiry.
+        let mut tx = self.pool().begin().await?;
+        let booking: Uuid = sqlx::query_scalar(
+            "SELECT b.id FROM bookings b JOIN payments p ON p.booking_id=b.id
+             WHERE p.attempt_id=$1 FOR UPDATE OF b",
         )
         .bind(attempt)
-        .execute(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
+        let eligible = sqlx::query(
+            "UPDATE payments p SET charge_started_at=coalesce(p.charge_started_at,clock_timestamp())
+             FROM bookings b WHERE p.booking_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
+               AND p.lease_token=$2 AND p.lease_until>clock_timestamp()
+               AND b.state='HELD' AND b.expires_at>clock_timestamp()",
+        )
+        .bind(booking)
+        .bind(lease)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(eligible.rows_affected() == 1)
     }
 }

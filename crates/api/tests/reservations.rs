@@ -533,6 +533,12 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         .await
         .unwrap();
     let a = f.service.checkout(f.owner, b.id).await.unwrap();
+    // A provider can only commit after the worker records dispatch intent.
+    sqlx::query("UPDATE payments SET charge_started_at=now() WHERE attempt_id=$1")
+        .bind(a.attempt_id)
+        .execute(f.service.pool())
+        .await
+        .unwrap();
     f.payments(false)
         .capture(PaymentOrder {
             attempt_id: a.attempt_id,
@@ -1246,7 +1252,7 @@ async fn unknown_charge_survives_expiry_and_lost_refund_response() {
         f.service.checkout(f.owner, initial.id).await.unwrap().state,
         "PENDING"
     );
-    sqlx::query("UPDATE payments SET created_at=now()-interval '6 minutes' WHERE attempt_id=$1")
+    sqlx::query("UPDATE payments SET created_at=now()-interval '6 minutes',retry_after=now() WHERE attempt_id=$1")
         .bind(attempt.attempt_id)
         .execute(f.service.pool())
         .await
@@ -1717,6 +1723,319 @@ async fn overdue_payment_enters_review_and_definitive_mock_closure_fences_captur
             .unwrap()
             .outcome
             == Outcome::Declined
+    );
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn confirmed_cancellation_closes_at_boarding_but_earlier_cancellation_replays() {
+    let f = Fixture::new(2, 120).await;
+    let pool = f.service.pool();
+    let request = f.request(1, 3, 1);
+    let cancelled = f
+        .service
+        .hold(f.owner, "early", request.clone())
+        .await
+        .unwrap();
+    let paid = f.service.hold(f.owner, "late", request).await.unwrap();
+    for id in [cancelled.id, paid.id] {
+        f.service.checkout(f.owner, id).await.unwrap();
+    }
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
+    assert_eq!(
+        f.service.cancel(f.owner, cancelled.id).await.unwrap().state,
+        "CANCELLED"
+    );
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at)
+                 VALUES($1,1,'BOARD',clock_timestamp())",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        f.service.cancel(f.owner, paid.id).await,
+        Err(Error::CancellationClosed)
+    ));
+    assert_eq!(
+        f.service.cancel(f.owner, cancelled.id).await.unwrap().state,
+        "CANCELLED"
+    );
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
+    assert_eq!(
+        f.service
+            .checkout(f.owner, cancelled.id)
+            .await
+            .unwrap()
+            .state,
+        "REFUNDED"
+    );
+    assert_eq!(
+        f.service.checkout(f.owner, paid.id).await.unwrap().state,
+        "PAID"
+    );
+    assert_eq!(f.count("seat_segment_claims").await, 2);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn departed_queue_restores_admission_budget_for_overnight_boarding() {
+    use railway_api::admission;
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let closed = Uuid::new_v4();
+    sqlx::query("INSERT INTO train_runs VALUES($1,'OLD',current_date-2,2)")
+        .bind(closed)
+        .execute(pool)
+        .await
+        .unwrap();
+    admission::enable(pool, closed, 2, 100).await.unwrap();
+    admission::enable(pool, f.run, 2, 100).await.unwrap();
+    sqlx::query("UPDATE admission_clock SET global_limit=1")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(run_id,owner_id) VALUES($1,$2)")
+        .bind(closed)
+        .bind(f.owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at) VALUES
+        ($1,0,'ORIGIN',now()-interval '6 hours'),($1,1,'BOARD',now()+interval '1 hour'),
+        ($1,2,'LATER',now()+interval '2 hours'),($1,3,'FINAL',now()+interval '4 hours')",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        admission::join(pool, closed, Uuid::new_v4()).await,
+        Err(Error::BookingClosed)
+    ));
+    assert_eq!(
+        admission::status(pool, closed, f.owner)
+            .await
+            .unwrap()
+            .state,
+        "CLOSED"
+    );
+    admission::join(pool, f.run, f.owner).await.unwrap();
+    assert_eq!(admission::admit(pool).await.unwrap(), 1);
+    assert_eq!(
+        admission::status(pool, f.run, f.owner).await.unwrap().state,
+        "ADMITTED"
+    );
+
+    sqlx::query(
+        "UPDATE run_stops SET departure_at=now()-interval '1 minute'
+        WHERE run_id=$1 AND stop_index IN (1,2)",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        admission::status(pool, f.run, f.owner).await.unwrap().state,
+        "CLOSED"
+    );
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn expired_tatkal_waiter_frees_capacity_for_downstream_boarding() {
+    use railway_api::quota::{self, Quota, TravelClass};
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    quota::configure(pool, f.run, TravelClass::SL, 0, 3, &[1])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tatkal_pools SET opens_at=now()-interval '1 hour' WHERE run_id=$1")
+        .bind(f.run)
+        .execute(pool)
+        .await
+        .unwrap();
+    let next = Uuid::new_v4();
+    quota::allow(pool, f.owner).await.unwrap();
+    quota::allow(pool, next).await.unwrap();
+    let first = HoldRequest {
+        quota: Quota::Tatkal,
+        ..f.request(0, 3, 1)
+    };
+    let expired = f
+        .service
+        .join_waitlist(f.owner, "wait", first.clone(), None, false)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at)
+        VALUES($1,0,'ORIGIN',now()-interval '1 minute'),($1,1,'BOARD',now()+interval '1 hour')",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.service
+            .waitlist_status(f.owner, expired.id)
+            .await
+            .unwrap()
+            .state,
+        "EXPIRED"
+    );
+    assert_eq!(
+        f.service
+            .join_waitlist(f.owner, "wait", first, None, false)
+            .await
+            .unwrap()
+            .state,
+        "EXPIRED"
+    );
+
+    let request = HoldRequest {
+        quota: Quota::Tatkal,
+        ..f.request(1, 3, 1)
+    };
+    let downstream = f
+        .service
+        .join_waitlist(next, "next", request, None, false)
+        .await
+        .unwrap();
+    f.service.promote_waiters().await.unwrap();
+    assert_eq!(
+        f.service
+            .waitlist_status(next, downstream.id)
+            .await
+            .unwrap()
+            .state,
+        "OFFERED"
+    );
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn worker_closes_expired_undispatched_checkout_without_looking_up_provider() {
+    use railway_api::payment_provider::{Observation, ProviderError};
+    struct Offline;
+    impl PaymentProvider for Offline {
+        async fn observe(&self, _: Uuid) -> Result<Option<Observation>, ProviderError> {
+            panic!("the provider must never receive this attempt")
+        }
+        async fn capture(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+            panic!("the hold has expired")
+        }
+        async fn refund(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+            panic!("no capture to refund")
+        }
+    }
+    let f = Fixture::new(1, 120).await;
+    let booking = f
+        .service
+        .hold(f.owner, "undispatched", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    f.service.checkout(f.owner, booking.id).await.unwrap();
+    f.force_due(booking.id).await;
+    f.service.payment_tick(&Offline).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, booking.id).await.unwrap().state,
+        "FAILED"
+    );
+    assert_eq!(f.service.expire_due().await.unwrap(), 1);
+    assert_eq!(f.count("seat_segment_claims").await, 0);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn payment_replicas_lease_distinct_attempts_and_healthy_work_bypasses_slow_lookup() {
+    use railway_api::payment_provider::{Observation, ProviderError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct MixedProvider {
+        ledger: MockProvider,
+        slow: Uuid,
+        calls: AtomicUsize,
+        entered: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+    }
+    impl PaymentProvider for MixedProvider {
+        async fn observe(&self, attempt: Uuid) -> Result<Option<Observation>, ProviderError> {
+            if attempt == self.slow {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.entered.notify_one();
+                self.resume.notified().await;
+                return Err(ProviderError::Unavailable);
+            }
+            self.ledger.observe(attempt).await
+        }
+        async fn capture(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+            self.ledger.capture(order).await
+        }
+        async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+            self.ledger.refund(order).await
+        }
+    }
+
+    let f = Fixture::new(2, 120).await;
+    let slow = f
+        .service
+        .hold(f.owner, "slow", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let healthy = f
+        .service
+        .hold(f.owner, "healthy", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let attempt = f.service.checkout(f.owner, slow.id).await.unwrap();
+    f.service.checkout(f.owner, healthy.id).await.unwrap();
+    let provider = MixedProvider {
+        ledger: f.payments(false),
+        slow: attempt.attempt_id,
+        calls: 0.into(),
+        entered: Default::default(),
+        resume: Default::default(),
+    };
+    let worker = f.service.payment_tick(&provider);
+    let observer = async {
+        provider.entered.notified().await;
+        assert_eq!(f.service.payment_tick(&provider).await.unwrap(), 0);
+        loop {
+            if f.service.get(f.owner, healthy.id).await.unwrap().state == "CONFIRMED" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+        provider.resume.notify_one();
+    };
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let (result, ()) = tokio::join!(worker, observer);
+        assert_eq!(result.unwrap(), 2);
+    })
+    .await
+    .unwrap();
+
+    // A claimed attempt whose worker has disappeared can be claimed after expiry.
+    sqlx::query(
+        "UPDATE payments SET lease_token=$1,lease_until=now()-interval '1 second',retry_after=now()
+                 WHERE attempt_id=$2",
+    )
+    .bind(Uuid::new_v4())
+    .bind(attempt.attempt_id)
+    .execute(f.service.pool())
+    .await
+    .unwrap();
+    assert_eq!(f.service.payment_tick(&f.payments(false)).await.unwrap(), 1);
+    assert_eq!(
+        f.service.get(f.owner, slow.id).await.unwrap().state,
+        "CONFIRMED"
     );
     f.clean().await;
 }

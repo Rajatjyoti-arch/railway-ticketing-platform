@@ -102,7 +102,11 @@ pub async fn status(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Err
         "SELECT q.ticket,q.expires_at,q.used,
         coalesce(q.expires_at<=clock_timestamp(),false) AS expired,s.signing_key,
         nullif(greatest(s.opens_at,p.opens_at),'-infinity') AS opens_at,
-        q.travel_class,q.quota,(q.quota='TATKAL' AND (p.run_id IS NULL OR p.released_at IS NOT NULL)) AS closed
+        q.travel_class,q.quota,
+        CASE WHEN q.quota='TATKAL' THEN p.run_id IS NULL OR p.released_at IS NOT NULL
+               OR last_boarding_cutoff(q.run_id,p.from_stop,p.to_stop)<=statement_timestamp()
+             ELSE last_boarding_cutoff(q.run_id,0,NULL)<=statement_timestamp()
+        END AS closed
         FROM queue_entries q JOIN sales s USING(run_id)
         LEFT JOIN tatkal_pools p ON q.quota='TATKAL' AND p.run_id=q.run_id AND p.travel_class=q.travel_class
         WHERE q.run_id=$1 AND q.owner_id=$2",
@@ -156,17 +160,25 @@ pub async fn join_in_scope(
     proof: Option<&str>,
     scope: Scope,
 ) -> Result<Status, Error> {
-    let class = scope.travel_class.unwrap_or_default();
-    let quota = scope.quota.unwrap_or_default();
-    let selected = |current: &Status| {
-        !scope.specified() || (current.travel_class == class && current.quota == quota)
-    };
-    // Reconnects are read-only. New joins and requeues obtain FIFO tickets while
-    // holding the sale row, so a later join on this run cannot commit ahead.
-    match status(pool, run, owner).await {
-        Ok(current) if current.state != "EXPIRED" && selected(&current) => return Ok(current),
-        Err(Error::NotFound) | Ok(_) => {}
+    // Reconnects are read-only. An unscoped requeue keeps its original class and quota.
+    let current = match status(pool, run, owner).await {
+        Ok(current) => Some(current),
+        Err(Error::NotFound) => None,
         Err(error) => return Err(error),
+    };
+    let (class, quota) = match &current {
+        Some(current) if !scope.specified() => (current.travel_class, current.quota),
+        _ => (
+            scope.travel_class.unwrap_or_default(),
+            scope.quota.unwrap_or_default(),
+        ),
+    };
+    let selected = |current: &Status| current.travel_class == class && current.quota == quota;
+    if let Some(current) = current
+        && current.state != "EXPIRED"
+        && selected(&current)
+    {
+        return Ok(current);
     }
     let mut tx = pool.begin().await?;
     let (participants,cap,key,bits,window):(i32,i32,Vec<u8>,i32,i64)=sqlx::query_as(
@@ -175,10 +187,19 @@ pub async fn join_in_scope(
     if !valid_proof(&key, run, owner, bits, window, proof) {
         return Err(Error::ProofRequired);
     }
+    let run_open: bool =
+        sqlx::query_scalar("SELECT last_boarding_cutoff($1,0,NULL)>statement_timestamp()")
+            .bind(run)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !run_open {
+        return Err(Error::BookingClosed);
+    }
     if quota == Quota::Tatkal {
         let (open_pool, eligible): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS(SELECT 1 FROM tatkal_pools WHERE run_id=$1 AND travel_class=$2
-                 AND released_at IS NULL),
+                 AND released_at IS NULL
+                 AND last_boarding_cutoff(run_id,from_stop,to_stop)>statement_timestamp()),
                     EXISTS(SELECT 1 FROM tatkal_eligible_accounts WHERE owner_id=$3)",
         )
         .bind(run)
@@ -265,8 +286,10 @@ pub async fn admit(pool: &PgPool) -> Result<u64, Error> {
                   ORDER BY ticket LIMIT s.grants_per_second
               ) candidates
               WHERE p.run_id=s.run_id AND p.released_at IS NULL AND p.opens_at<=statement_timestamp()
+                AND last_boarding_cutoff(p.run_id,p.from_stop,p.to_stop)>statement_timestamp()
           ) eligible ORDER BY ticket LIMIT s.grants_per_second) c
         WHERE s.opens_at <= statement_timestamp()
+          AND last_boarding_cutoff(s.run_id,0,NULL)>statement_timestamp()
         ORDER BY c.ticket LIMIT $1
     ) UPDATE queue_entries q SET expires_at=clock_timestamp()+interval '30 seconds',
       issued_window=(SELECT grant_window FROM admission_clock WHERE singleton)

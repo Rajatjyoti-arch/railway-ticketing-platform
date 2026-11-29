@@ -71,6 +71,14 @@ python3 bench/run.py --vm --runs 4 --restore --output /tmp/general-vm.json
 python3 bench/run.py --vm --runs 4 --tatkal --restore --output /tmp/tatkal-vm.json
 ```
 
+## Confirmation timing after worker hardening
+
+One local release API, PostgreSQL and k6 processed a 232-passenger Tatkal spike for one train with 256 seats. All 232 passengers observed confirmation and the restored fixture passed the database audit. There were no dropped arrivals, incomplete confirmations or conflicting assignments. The run confirmed about 415 tickets/min over 33.54 seconds through drain. Arrival-to-confirmation p99 was 16.01 seconds. Queue wait p99 was 15.65 seconds and hold HTTP p99 was 29.84 ms. The new metric measures from the first queue request until the client reads `CONFIRMED`. Its polling interval is 250 to 400 ms between responses. These numbers cover a short single-host run with mock payments. [Tatkal result](benchmarks/hardened-tatkal.json)
+
+The sold-out fixture confirmed all 24 available seats. The other 208 arrivals received the expected inventory-unavailable response, with zero unexpected outcomes and zero conflicting assignments. [Sold-out result](benchmarks/hardened-sold-out.json)
+
+A separate PostgreSQL plan check with 20,000 live holds and zero due found an index range condition on `expires_at`. The expiry selection returned in 0.046 ms with two shared buffer hits. The previous computed cutoff filtered all 20,000 rows in 79.8 ms on the same-sized local fixture. This comparison isolates due-work selection from the cost of releasing claims and writing outbox events.
+
 ## Capacity model
 
 Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. At the tested 16,000 streams per instance, one million simultaneous streams would require at least 63 equally loaded instances before accounting for failure headroom or traffic skew. The local test used HTTP/1.1 over loopback. At 16,000 connections, API RSS alone reached 315 MiB, above the Kubernetes base’s 256 MiB memory limit. TLS, intermediary timeouts, kernel socket memory, shared database capacity and reconnect bursts across hosts need their own measurements. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.

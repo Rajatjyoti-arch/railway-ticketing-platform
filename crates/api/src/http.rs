@@ -210,6 +210,11 @@ impl IntoResponse for ApiError {
                 "booking_closed",
                 "Booking has closed at the boarding stop",
             ),
+            Error::CancellationClosed => (
+                StatusCode::CONFLICT,
+                "cancellation_closed",
+                "Cancellation has closed at the boarding stop",
+            ),
             Error::QuotaClosed => (
                 StatusCode::CONFLICT,
                 "quota_closed",

@@ -1,0 +1,148 @@
+{
+  "runs": 1,
+  "seats_per_run": 256,
+  "elapsed_seconds": 33.544500854000034,
+  "audited": {
+    "registered": 232,
+    "redeemed": 232,
+    "bookings": 232,
+    "confirmed_tickets": 232,
+    "paid": 232,
+    "claims": 696,
+    "outbox": 464,
+    "incomplete_confirmations": 0,
+    "conflicting_histories": 0
+  },
+  "outcomes": {
+    "iterations": 232,
+    "checkout_accepted": 232,
+    "confirmed": 232,
+    "inventory_unavailable": 0,
+    "failed": 0
+  },
+  "expected_confirmations": 232,
+  "metrics": {
+    "http_req_failed": {
+      "fails": 3323,
+      "rate": 0.036532328211075674,
+      "passes": 126
+    },
+    "hold_ms": {
+      "p(95)": 13.626428849999998,
+      "p(99)": 29.836953389999994,
+      "max": 36.502922,
+      "med": 6.2589275
+    },
+    "checkout_accepted": {
+      "count": 232,
+      "rate": 6.946930955606931
+    },
+    "http_req_duration": {
+      "p(99)": 10.074215639999998,
+      "max": 36.502922,
+      "med": 1.59301,
+      "p(95)": 5.451371399999998
+    },
+    "http_req_connecting": {
+      "med": 0,
+      "p(95)": 0.11998999999999929,
+      "p(99)": 0.3975275199999999,
+      "max": 12.919154
+    },
+    "http_req_waiting": {
+      "p(95)": 5.303663599999999,
+      "p(99)": 9.93588376,
+      "max": 36.358316,
+      "med": 1.457079
+    },
+    "http_req_duration{expected_response:true}": {
+      "p(95)": 5.528313199999999,
+      "p(99)": 10.16993903999998,
+      "max": 36.502922,
+      "med": 1.628529
+    },
+    "arrival_to_confirmation_ms": {
+      "med": 7978,
+      "p(95)": 14661.249999999998,
+      "p(99)": 16009.98,
+      "max": 18061
+    },
+    "data_sent": {
+      "count": 1087195,
+      "rate": 32554.6060356943
+    },
+    "data_received": {
+      "count": 1004285,
+      "rate": 30071.976529102187
+    },
+    "iterations": {
+      "count": 232,
+      "rate": 6.946930955606931
+    },
+    "http_req_sending": {
+      "med": 0.035428,
+      "p(95)": 0.065403,
+      "p(99)": 0.10117839999999999,
+      "max": 0.219364
+    },
+    "shed_requests": {
+      "count": 126,
+      "rate": 3.772902156924454
+    },
+    "queue_wait_ms": {
+      "med": 7681.5,
+      "p(95)": 14374.749999999998,
+      "p(99)": 15648.67,
+      "max": 17755
+    },
+    "confirmed": {
+      "rate": 6.946930955606931,
+      "count": 232
+    },
+    "iteration_duration": {
+      "med": 7978.2587220000005,
+      "p(95)": 14661.617244149998,
+      "p(99)": 16010.07951658,
+      "max": 18060.568136
+    },
+    "http_req_blocked": {
+      "med": 0.009951,
+      "p(95)": 0.18008459999999996,
+      "p(99)": 0.57455256,
+      "max": 13.02529
+    },
+    "http_req_receiving": {
+      "med": 0.089564,
+      "p(95)": 0.14465619999999996,
+      "p(99)": 0.18222335999999997,
+      "max": 1.24578
+    },
+    "http_reqs": {
+      "count": 3449,
+      "rate": 103.2757106288289
+    },
+    "vus": {
+      "value": 2,
+      "min": 2,
+      "max": 126
+    },
+    "http_req_tls_handshaking": {
+      "med": 0,
+      "p(95)": 0,
+      "p(99)": 0,
+      "max": 0
+    },
+    "dropped_iterations": {
+      "rate": 0,
+      "count": 0
+    },
+    "vus_max": {
+      "value": 175,
+      "min": 175,
+      "max": 175
+    }
+  },
+  "class": "3A",
+  "quota": "TATKAL",
+  "restore_and_audit_seconds": 0.10095812899999146
+}

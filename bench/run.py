@@ -182,12 +182,13 @@ def main():
                 return sum(loader.get(metric, {}).get("count", 0) for loader in loaders)
 
             outcomes = dict(iterations=total("iterations"), checkout_accepted=total("checkout_accepted"),
-                            inventory_unavailable=total("inventory_unavailable"), failed=total("journey_failed"))
+                            confirmed=total("confirmed"), inventory_unavailable=total("inventory_unavailable"),
+                            failed=total("journey_failed"))
             expected = int(sql(f"""SELECT coalesce(sum(least(registered,{args.seats})),0)
                 FROM (SELECT count(*) registered FROM queue_entries GROUP BY run_id) per_run"""))
             assert outcomes["iterations"] == counts["registered"] > 0, (outcomes, counts)
             assert outcomes["failed"] == 0, outcomes
-            assert outcomes["checkout_accepted"] == counts["confirmed_tickets"] == expected, (outcomes, counts, expected)
+            assert outcomes["checkout_accepted"] == outcomes["confirmed"] == counts["confirmed_tickets"] == expected, (outcomes, counts, expected)
             assert outcomes["inventory_unavailable"] == outcomes["iterations"] - expected, (outcomes, expected)
             replica_successful_hold_responses = []
             for endpoint in urls:

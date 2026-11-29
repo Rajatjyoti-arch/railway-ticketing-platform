@@ -10,6 +10,8 @@ const {runs, pool} = JSON.parse(open(__ENV.FIXTURE));
 const endpoints = __ENV.BASE_URL.split(',');
 const waits = new Trend('queue_wait_ms', true);
 const holds = new Trend('hold_ms', true);
+const confirmation = new Trend('arrival_to_confirmation_ms', true);
+const confirmed = new Counter('confirmed');
 const checkouts = new Counter('checkout_accepted');
 const soldOut = new Counter('inventory_unavailable');
 const failures = new Counter('journey_failed');
@@ -35,7 +37,7 @@ export default function () {
     return response;
   }
   const finish = outcome => {
-    if(outcome==='checkout_accepted') checkouts.add(1);
+    if(outcome==='confirmed') confirmed.add(1);
     else if(outcome==='inventory_unavailable') soldOut.add(1);
     else failures.add(1,{outcome});
   };
@@ -64,8 +66,24 @@ export default function () {
   const id=hold.json('id');
   const replay=call('POST','/v1/holds','hold_replay',payload);
   if(replay.status!==200||replay.json('id')!==id){finish('replay_error');return;}
-  const checkout=call('POST','/v1/bookings/'+id+'/checkout','checkout');
-  finish(checkout.status===200?'checkout_accepted':'checkout_error');
+  const booking='/v1/bookings/'+id;
+  const checkout=call('POST',booking+'/checkout','checkout');
+  if(checkout.status!==200){finish('checkout_error');return;}
+  checkouts.add(1);
+  for(let poll=0;poll<40;poll++){
+    const result=call('GET',booking,'confirmation_status');
+    if(result.status===200){
+      const state=result.json('state');
+      if(state==='CONFIRMED'){
+        confirmation.add(Date.now()-start);
+        finish('confirmed');
+        return;
+      }
+      if(state!=='HELD'){finish('booking_'+state);return;}
+    } else if(result.status!==429){finish('confirmation_error');return;}
+    sleep(0.25+Math.random()*0.15);
+  }
+  finish('confirmation_timeout');
 }
 export function handleSummary(data) {
   const metrics={};

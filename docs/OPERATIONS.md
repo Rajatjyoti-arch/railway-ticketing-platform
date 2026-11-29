@@ -1,5 +1,9 @@
 # Deployment and recovery
 
+## Upgrade across migrations 0014 and 0015
+
+Schedule a maintenance window for this upgrade. Drain and stop old API and relay processes before applying the new schema. Old dispatchers ignore class-specific queue rules and old payment workers ignore payment leases. Start a single new process to apply the migrations, then bring up the other replicas and verify queue status, hold expiry and payment reconciliation before opening admission. On a large database, rehearse the deadline backfill and index creation on a restored copy to measure the write pause.
+
 ## Kubernetes
 
 The base in `ops/k8s` runs two API replicas, one outbox relay and one availability projector behind a ClusterIP service. The application accepts SIGTERM and gives HTTP connections time to drain. SSE streams rotate after 30 seconds by default and drain on SIGTERM. Workers recover unfinished work from PostgreSQL leases and committed Kafka offsets.
@@ -42,6 +46,8 @@ The default uses two PostgreSQL processes on private Unix sockets. `--vm-standby
 The guest drill then stops and starts QEMU with the same disk. It checks the changed PostgreSQL start time and reads both the original confirmed booking and a hold created after promotion. It also checks the retained claims, payment and Tatkal chart release. The disk-backed run verified both bookings 4.059 seconds after the restart began. [Disk-backed recovery result](benchmarks/vm-failover-disk.json)
 
 The [TCP standby drill](benchmarks/vm-failover.json) recovered the acknowledged booking in 0.481 seconds. The [point-in-time recovery drill](benchmarks/pitr.json) restored it in 0.547 seconds. These are fixture timings from initiating the stop to a verified new write. Both exclude detection and intervention time. The PITR archive and the guest were on the development laptop. The two runs establish recovery for the checked booking and restore point.
+
+The worker-hardening rerun recovered the confirmed booking and verified a fresh hold through a disk-backed standby reboot. It also restored the booking from archived WAL in the local point-in-time recovery drill. The standby and all backup files were on one physical host. [Standby reboot rerun](benchmarks/hardened-standby-reboot.json) · [PITR rerun](benchmarks/hardened-pitr.json)
 
 ## Recover on separate infrastructure
 

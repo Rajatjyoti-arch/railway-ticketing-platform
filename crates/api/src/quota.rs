@@ -181,7 +181,7 @@ pub async fn chart(pool: &PgPool, run: Uuid, class: TravelClass) -> Result<(), E
     }
     sqlx::query(
         "UPDATE waitlist_entries SET state='CANCELLED'
-                 WHERE run_id=$1 AND travel_class=$2 AND quota='TATKAL' AND state='WAITING'",
+                 WHERE run_id=$1 AND travel_class=$2 AND quota='TATKAL' AND state='WAITING' AND boarding_deadline>clock_timestamp()",
     )
     .bind(run)
     .bind(class.code())
