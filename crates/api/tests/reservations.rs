@@ -80,6 +80,8 @@ impl Fixture {
             from_stop: from,
             to_stop: to,
             passengers,
+            travel_class: Default::default(),
+            quota: Default::default(),
         }
     }
 
@@ -1263,5 +1265,196 @@ async fn unknown_charge_survives_expiry_and_lost_refund_response() {
         "HELD"
     );
     assert_eq!(f.count("mock_charges").await, 1);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn tatkal_opening_class_and_chart_release_preserve_claims_and_general_fifo() {
+    use railway_api::quota::{self, Quota, TravelClass};
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    sqlx::query(
+        "INSERT INTO seats(run_id,seat_no,travel_class) VALUES ($1,2,'3A'),($1,3,'3A'),($1,4,'3A')",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    let opening = quota::configure(pool, f.run, TravelClass::ThreeTierAc, 1, 3, &[2, 3])
+        .await
+        .unwrap();
+    assert_eq!(opening.to_rfc3339(), "2029-12-31T04:30:00+00:00");
+    let general = HoldRequest {
+        travel_class: TravelClass::ThreeTierAc,
+        ..f.request(1, 3, 1)
+    };
+    let tatkal = HoldRequest {
+        quota: Quota::Tatkal,
+        ..general.clone()
+    };
+    let availability = |class: &'static str, quota: &'static str| {
+        let app = railway_api::availability::router(pool.clone(), None);
+        let path = format!(
+            "/v1/runs/{}/availability?from_stop=1&to_stop=3&class={class}&quota={quota}",
+            f.run
+        );
+        async move {
+            let response = app
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["available_seats"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    assert_eq!(availability("3A", "GENERAL").await, 1);
+    assert_eq!(availability("3A", "TATKAL").await, 0);
+    assert!(matches!(
+        f.service.hold(f.owner, "preopen", tatkal.clone()).await,
+        Err(Error::QuotaClosed)
+    ));
+    let general_booking = f
+        .service
+        .hold(f.owner, "regular", general.clone())
+        .await
+        .unwrap();
+    assert_eq!(general_booking.seat_numbers, vec![4]);
+    assert!(matches!(
+        f.service
+            .hold(f.owner, "cannot use reserved", general.clone())
+            .await,
+        Err(Error::Unavailable)
+    ));
+    sqlx::query("UPDATE tatkal_pools SET opens_at=now()-interval '1 second' WHERE run_id=$1")
+        .bind(f.run)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.service
+            .hold(f.owner, "no eligibility", tatkal.clone())
+            .await,
+        Err(Error::QuotaIneligible)
+    ));
+    quota::allow(pool, f.owner).await.unwrap();
+    assert_eq!(availability("3A", "TATKAL").await, 2);
+    assert_eq!(availability("SL", "GENERAL").await, 1);
+    let wrong_segment = HoldRequest {
+        from_stop: 0,
+        ..tatkal.clone()
+    };
+    assert!(matches!(
+        f.service
+            .hold(f.owner, "wrong segment", wrong_segment)
+            .await,
+        Err(Error::QuotaClosed)
+    ));
+    let reserved = f
+        .service
+        .hold(f.owner, "reserved", tatkal.clone())
+        .await
+        .unwrap();
+    assert_eq!(reserved.seat_numbers, vec![2]);
+    let connection = f
+        .service
+        .hold(
+            f.owner,
+            "reserved replay",
+            HoldRequest {
+                to_stop: 2,
+                ..tatkal.clone()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(connection.seat_numbers, vec![3]);
+    let general_waiter = Uuid::new_v4();
+    let waiting = f
+        .service
+        .join_waitlist(general_waiter, "first", general.clone(), None, false)
+        .await
+        .unwrap();
+    let tatkal_waiter = f
+        .service
+        .join_waitlist(f.owner, "tatkal waits", tatkal.clone(), None, false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.service
+            .join_waitlist(
+                f.owner,
+                "two more",
+                HoldRequest {
+                    passengers: 2,
+                    ..tatkal.clone()
+                },
+                None,
+                false,
+            )
+            .await,
+        Err(Error::QuotaWaitlistFull)
+    ));
+    f.service.cancel(f.owner, connection.id).await.unwrap();
+    quota::chart(pool, f.run, TravelClass::ThreeTierAc)
+        .await
+        .unwrap();
+    assert_eq!(availability("3A", "TATKAL").await, 0);
+    assert_eq!(availability("3A", "GENERAL").await, 1);
+    quota::chart(pool, f.run, TravelClass::ThreeTierAc)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.service
+            .waitlist_status(f.owner, tatkal_waiter.id)
+            .await
+            .unwrap()
+            .state,
+        "CANCELLED"
+    );
+    assert!(matches!(
+        f.service.hold(f.owner, "after chart", tatkal.clone()).await,
+        Err(Error::QuotaClosed)
+    ));
+    assert!(matches!(
+        f.service
+            .hold(f.owner, "cannot skip general wait", general.clone())
+            .await,
+        Err(Error::Unavailable)
+    ));
+    f.service.promote_waiters().await.unwrap();
+    let offer = f
+        .service
+        .waitlist_status(general_waiter, waiting.id)
+        .await
+        .unwrap();
+    let offered = f
+        .service
+        .get(general_waiter, offer.booking_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(offered.seat_numbers, vec![3]);
+    assert_eq!(
+        f.service
+            .hold(f.owner, "reserved", tatkal)
+            .await
+            .unwrap()
+            .id,
+        reserved.id
+    );
+    assert_eq!(
+        f.service.get(f.owner, reserved.id).await.unwrap().state,
+        "HELD"
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM seat_segment_claims WHERE booking_id=$1")
+            .bind(reserved.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 2);
     f.clean().await;
 }

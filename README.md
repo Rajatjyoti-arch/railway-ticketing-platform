@@ -156,6 +156,8 @@ The [capacity report](docs/CAPACITY.md) gives measured hot-train, distributed an
 
 ## Search, waitlist and shared berths
 
+Holds, waitlist requests and availability can specify a fare class and either General or Tatkal quota. The [Tatkal reservation guide](docs/TATKAL_QUOTA.md) covers configuring seats, authorizing local accounts, and releasing unused quota at charting.
+
 Search accepts uppercase station codes and the train's origin date. Results contain the stop indices to use for holds and an opaque run UUID. Follow the returned `next_after` UUID with `after` for another page. For repeated stations on one run, search returns the earliest valid boarding–destination pair.
 
 ```sh

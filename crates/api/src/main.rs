@@ -70,9 +70,49 @@ async fn main() -> Result<(), WorkerError> {
         .map_err(|e| format!("sale configuration failed: {e:?}"))?;
         return Ok(());
     }
+    if let [command, owner] = &args[..]
+        && command == "allow-tatkal"
+    {
+        railway_api::quota::allow(&pool, owner.parse()?)
+            .await
+            .map_err(|error| format!("Tatkal eligibility failed: {error:?}"))?;
+        return Ok(());
+    }
+    if let [command, run, class, from, to, seats @ ..] = &args[..]
+        && command == "configure-tatkal"
+    {
+        let seats = seats
+            .iter()
+            .map(|seat| seat.parse())
+            .collect::<Result<Vec<i32>, _>>()?;
+        let opening = railway_api::quota::configure(
+            &pool,
+            run.parse()?,
+            serde_json::from_value(serde_json::Value::String(class.clone()))?,
+            from.parse()?,
+            to.parse()?,
+            &seats,
+        )
+        .await
+        .map_err(|error| format!("Tatkal setup failed: {error:?}"))?;
+        println!("{opening}");
+        return Ok(());
+    }
+    if let [command, run, class] = &args[..]
+        && command == "chart-tatkal"
+    {
+        railway_api::quota::chart(
+            &pool,
+            run.parse()?,
+            serde_json::from_value(serde_json::Value::String(class.clone()))?,
+        )
+        .await
+        .map_err(|error| format!("Tatkal chart release failed: {error:?}"))?;
+        return Ok(());
+    }
     if !args.is_empty() {
         return Err(
-            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | publish-outbox | project-availability]"
+            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }

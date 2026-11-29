@@ -1,3 +1,4 @@
+use crate::quota::{Quota, TravelClass};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -94,6 +95,10 @@ impl AvailabilityCache {
 struct Journey {
     from_stop: i32,
     to_stop: i32,
+    #[serde(default, rename = "class")]
+    travel_class: TravelClass,
+    #[serde(default)]
+    quota: Quota,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,7 +137,13 @@ async fn read(
     let Ok(_request) = state.requests.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let field = format!("{}/{}", q.from_stop, q.to_stop);
+    let field = format!(
+        "{}/{}/{}/{}",
+        q.from_stop,
+        q.to_stop,
+        q.travel_class.code(),
+        q.quota.code()
+    );
     let mut generation = None;
     if let Some(cache) = &state.cache {
         match cache.lookup(run, &field).await {
@@ -150,7 +161,9 @@ async fn read(
     };
     let result: Result<Option<(i32, i64, chrono::DateTime<chrono::Utc>)>, _> = sqlx::query_as(
         "SELECT r.stop_count, (
-             SELECT count(*) FROM seats s WHERE s.run_id=r.id AND s.rac_berth IS NULL
+             SELECT count(*) FROM quota_inventory s WHERE s.run_id=r.id AND s.rac_berth IS NULL
+               AND s.travel_class=$4 AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,
+                   s.quota_from,s.quota_to,$5,$2,$3)
                AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id
                    AND c.seat_no=s.seat_no AND c.segment >= $2 AND c.segment < $3)
          ), statement_timestamp() FROM train_runs r WHERE r.id=$1",
@@ -158,6 +171,8 @@ async fn read(
     .bind(run)
     .bind(q.from_stop)
     .bind(q.to_stop)
+    .bind(q.travel_class.code())
+    .bind(q.quota.code())
     .fetch_optional(&state.pool)
     .await;
     drop(_read);

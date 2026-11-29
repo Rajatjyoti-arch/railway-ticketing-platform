@@ -1,5 +1,6 @@
 use crate::{
     admission,
+    quota::{self, Quota, TravelClass},
     reservation::{Error, HoldRequest, Reservations},
 };
 use serde::Serialize;
@@ -14,6 +15,9 @@ pub struct Entry {
     pub from_stop: i32,
     pub to_stop: i32,
     pub passengers: i32,
+    #[serde(rename = "class")]
+    pub travel_class: TravelClass,
+    pub quota: Quota,
     pub state: String,
     pub booking_id: Option<Uuid>,
     pub accept_rac: bool,
@@ -29,6 +33,9 @@ impl Reservations {
         accept_rac: bool,
     ) -> Result<Entry, Error> {
         request.validate()?;
+        if accept_rac && request.quota == Quota::Tatkal {
+            return Err(Error::Invalid("RAC offers use the general pool"));
+        }
         if key.is_empty() || key.len() > 128 || !key.is_ascii() {
             return Err(Error::Invalid("invalid idempotency key"));
         }
@@ -43,9 +50,9 @@ impl Reservations {
             return Err(Error::Invalid("destination outside route"));
         }
         let id = Uuid::new_v4();
-        let inserted=sqlx::query("INSERT INTO waitlist_entries(id,owner_id,idempotency_key,run_id,from_stop,to_stop,passengers,accept_rac)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(owner_id,idempotency_key) DO NOTHING")
-            .bind(id).bind(owner).bind(key).bind(request.run_id).bind(request.from_stop).bind(request.to_stop).bind(request.passengers).bind(accept_rac)
+        let inserted=sqlx::query("INSERT INTO waitlist_entries(id,owner_id,idempotency_key,run_id,from_stop,to_stop,passengers,accept_rac,travel_class,quota)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(owner_id,idempotency_key) DO NOTHING")
+            .bind(id).bind(owner).bind(key).bind(request.run_id).bind(request.from_stop).bind(request.to_stop).bind(request.passengers).bind(accept_rac).bind(request.travel_class.code()).bind(request.quota.code())
             .execute(&mut *tx).await?.rows_affected();
         let entry: Entry = sqlx::query_as(
             "SELECT * FROM waitlist_entries WHERE owner_id=$1 AND idempotency_key=$2",
@@ -60,23 +67,51 @@ impl Reservations {
             entry.to_stop,
             entry.passengers,
             entry.accept_rac,
+            entry.travel_class,
+            entry.quota,
         ) != (
             request.run_id,
             request.from_stop,
             request.to_stop,
             request.passengers,
             accept_rac,
+            request.travel_class,
+            request.quota,
         ) {
             return Err(Error::KeyConflict);
         }
         if inserted == 1 {
-            let capacity: i64 = sqlx::query_scalar("SELECT greatest(count(*) FILTER(WHERE rac_berth IS NULL),count(*) FILTER(WHERE rac_berth IS NOT NULL AND $2)) FROM seats WHERE run_id=$1")
-                .bind(request.run_id)
-                .bind(accept_rac)
-                .fetch_one(&mut *tx)
-                .await?;
+            quota::check(&mut tx, owner, &request).await?;
+            let capacity: i64 = sqlx::query_scalar(
+                "SELECT greatest(count(*) FILTER(WHERE rac_berth IS NULL),
+                                 count(*) FILTER(WHERE rac_berth IS NOT NULL AND $2))
+                 FROM quota_inventory s
+                 WHERE s.run_id=$1 AND s.travel_class=$3 AND quota_allows(s.tatkal_reserved,
+                     s.released_at,s.opens_at,s.quota_from,s.quota_to,$4,$5,$6)",
+            )
+            .bind(request.run_id)
+            .bind(accept_rac)
+            .bind(request.travel_class.code())
+            .bind(request.quota.code())
+            .bind(request.from_stop)
+            .bind(request.to_stop)
+            .fetch_one(&mut *tx)
+            .await?;
             if capacity < i64::from(request.passengers) {
                 return Err(Error::Invalid("group exceeds train inventory"));
+            }
+            if request.quota == Quota::Tatkal {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT coalesce(sum(passengers),0) FROM waitlist_entries
+                     WHERE run_id=$1 AND travel_class=$2 AND quota='TATKAL' AND state='WAITING'",
+                )
+                .bind(request.run_id)
+                .bind(request.travel_class.code())
+                .fetch_one(&mut *tx)
+                .await?;
+                if waiting > capacity {
+                    return Err(Error::QuotaWaitlistFull);
+                }
             }
             admission::redeem(&mut tx, request.run_id, owner, grant).await?;
         }
@@ -107,10 +142,12 @@ impl Reservations {
           CROSS JOIN (VALUES(false),(true)) kind(shared)
           WHERE (NOT kind.shared OR (w.accept_rac AND w.state='WAITING'))
           AND NOT EXISTS (SELECT 1 FROM active_waiters older
-            WHERE older.run_id=w.run_id AND older.ticket<w.ticket AND older.from_stop<w.to_stop AND older.to_stop>w.from_stop
+            WHERE older.run_id=w.run_id AND older.travel_class=w.travel_class AND older.quota=w.quota AND older.ticket<w.ticket AND older.from_stop<w.to_stop AND older.to_stop>w.from_stop
             AND (NOT kind.shared OR (older.accept_rac AND older.state='WAITING')))
-          AND w.passengers <= (SELECT count(*) FROM (SELECT 1 FROM seats s WHERE s.run_id=w.run_id
-            AND (s.rac_berth IS NOT NULL)=kind.shared AND NOT EXISTS
+          AND w.passengers <= (SELECT count(*) FROM (SELECT 1 FROM quota_inventory s WHERE s.run_id=w.run_id
+            AND (s.rac_berth IS NOT NULL)=kind.shared AND s.travel_class=w.travel_class
+            AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,s.quota_from,s.quota_to,
+                             w.quota,w.from_stop,w.to_stop) AND NOT EXISTS
               (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id AND c.seat_no=s.seat_no AND c.segment>=w.from_stop AND c.segment<w.to_stop)
             LIMIT w.passengers) free)
           ORDER BY w.ticket,kind.shared LIMIT 16").fetch_all(self.pool()).await?;
@@ -121,6 +158,8 @@ impl Reservations {
                 from_stop: entry.from_stop,
                 to_stop: entry.to_stop,
                 passengers: entry.passengers,
+                travel_class: entry.travel_class,
+                quota: entry.quota,
             };
             let key = format!("\u{1f}waitlist:{id}");
             let outcome = if let Some(booking) = entry.booking_id {
@@ -134,7 +173,13 @@ impl Reservations {
                     .map(|_| ())
             };
             match outcome {
-                Ok(_) | Err(Error::Unavailable | Error::TransitionConflict) => {}
+                Ok(_)
+                | Err(
+                    Error::Unavailable
+                    | Error::TransitionConflict
+                    | Error::QuotaClosed
+                    | Error::QuotaIneligible,
+                ) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -163,13 +208,16 @@ pub(crate) async fn priority(
     };
     let older: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM active_waiters WHERE run_id=$1 AND (NOT $5 OR (accept_rac AND state='WAITING'))
-        AND from_stop<$3 AND to_stop>$2 AND ($4::bigint IS NULL OR ticket<$4))",
+        AND from_stop<$3 AND to_stop>$2 AND ($4::bigint IS NULL OR ticket<$4)
+        AND travel_class=$6 AND quota=$7)",
     )
     .bind(request.run_id)
     .bind(request.from_stop)
     .bind(request.to_stop)
     .bind(ticket)
     .bind(shared)
+    .bind(request.travel_class.code())
+    .bind(request.quota.code())
     .fetch_one(&mut **tx)
     .await?;
     if older {
@@ -187,6 +235,10 @@ impl Reservations {
         request: &HoldRequest,
     ) -> Result<(), Error> {
         let mut tx = self.pool().begin().await?;
+        sqlx::query("SELECT id FROM train_runs WHERE id=$1 FOR SHARE")
+            .bind(request.run_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("SELECT id FROM bookings WHERE id=$1 FOR UPDATE")
             .bind(id)
             .execute(&mut *tx)

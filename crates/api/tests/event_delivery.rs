@@ -102,6 +102,8 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
                 from_stop: 1,
                 to_stop: 3,
                 passengers: 1,
+                travel_class: Default::default(),
+                quota: Default::default(),
             },
         )
         .await

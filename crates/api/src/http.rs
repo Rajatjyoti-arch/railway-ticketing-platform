@@ -205,6 +205,21 @@ impl IntoResponse for ApiError {
                 "queue_proof_required",
                 "fetch the account-scoped queue challenge",
             ),
+            Error::QuotaClosed => (
+                StatusCode::CONFLICT,
+                "quota_closed",
+                "Quota is closed or unavailable for this journey",
+            ),
+            Error::QuotaIneligible => (
+                StatusCode::FORBIDDEN,
+                "quota_ineligible",
+                "Account is not eligible for this quota",
+            ),
+            Error::QuotaWaitlistFull => (
+                StatusCode::CONFLICT,
+                "quota_waitlist_full",
+                "The quota waitlist has reached its passenger limit",
+            ),
             Error::QueueFull => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",

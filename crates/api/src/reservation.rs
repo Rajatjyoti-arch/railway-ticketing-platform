@@ -1,3 +1,4 @@
+use crate::quota::{self, Quota, TravelClass};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -10,6 +11,14 @@ pub struct HoldRequest {
     pub from_stop: i32,
     pub to_stop: i32,
     pub passengers: i32,
+    #[serde(
+        default,
+        skip_serializing_if = "TravelClass::is_default",
+        rename = "class"
+    )]
+    pub travel_class: TravelClass,
+    #[serde(default, skip_serializing_if = "Quota::is_default")]
+    pub quota: Quota,
 }
 
 impl HoldRequest {
@@ -22,6 +31,11 @@ impl HoldRequest {
         if !(1..=6).contains(&self.passengers) {
             return Err(Error::Invalid("passengers must be between 1 and 6"));
         }
+        if self.quota == Quota::Tatkal && self.passengers > 4 {
+            return Err(Error::Invalid(
+                "Tatkal permits up to four passengers per booking",
+            ));
+        }
         Ok(())
     }
 }
@@ -33,6 +47,9 @@ pub struct Booking {
     pub from_stop: i32,
     pub to_stop: i32,
     pub passengers: i32,
+    #[serde(rename = "class")]
+    pub travel_class: String,
+    pub quota: String,
     pub state: String,
     pub version: i64,
     pub expires_at: DateTime<Utc>,
@@ -47,6 +64,9 @@ pub enum Error {
     NotFound,
     Unavailable,
     QueueFull,
+    QuotaWaitlistFull,
+    QuotaClosed,
+    QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
     KeyConflict,
@@ -141,9 +161,9 @@ impl Reservations {
             let id = Uuid::new_v4();
             let inserted = sqlx::query(
                 "INSERT INTO bookings (id, owner_id, idempotency_key, request, run_id,
-                 from_stop, to_stop, passengers, state, shared_berth,expires_at)
+                 from_stop, to_stop, passengers, state, shared_berth,expires_at,travel_class,quota)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'HELD',$10,
-                         clock_timestamp() + make_interval(secs => $9::double precision))
+                         clock_timestamp() + make_interval(secs => $9::double precision),$11,$12)
                  ON CONFLICT (owner_id, idempotency_key) DO NOTHING",
             )
             .bind(id)
@@ -156,6 +176,8 @@ impl Reservations {
             .bind(request.passengers)
             .bind(f64::from(self.hold_seconds))
             .bind(shared)
+            .bind(request.travel_class.code())
+            .bind(request.quota.code())
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -173,6 +195,7 @@ impl Reservations {
                 tx.commit().await?;
                 return self.get(owner, existing_id).await;
             }
+            quota::check(&mut tx, owner, &request).await?;
             crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
             if waiter.is_none() {
                 crate::admission::redeem(&mut tx, request.run_id, owner, grant).await?;
@@ -209,7 +232,7 @@ impl Reservations {
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         sqlx::query_as(
-            "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state,
+            "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state, b.travel_class, b.quota,
                     b.version, b.expires_at,b.shared_berth,
                     COALESCE((SELECT jsonb_agg(jsonb_build_object('seat_no',s.seat_no,'berth',s.rac_berth,'half',s.rac_half) ORDER BY s.seat_no)
                         FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
@@ -317,7 +340,9 @@ pub(crate) async fn claim_group(
     shared: bool,
 ) -> Result<bool, Error> {
     let seats: Vec<i32> = sqlx::query_scalar(
-                "SELECT s.seat_no FROM seats s WHERE s.run_id = $1 AND (s.rac_berth IS NOT NULL)=$5 AND NOT EXISTS (
+                "SELECT s.seat_no FROM quota_inventory s WHERE s.run_id=$1 AND (s.rac_berth IS NOT NULL)=$5
+                    AND s.travel_class=$6 AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,
+                        s.quota_from,s.quota_to,$7,$2,$3) AND NOT EXISTS (
                     SELECT 1 FROM seat_segment_claims c WHERE c.run_id = s.run_id
                     AND c.seat_no = s.seat_no AND c.segment >= $2 AND c.segment < $3)
                  ORDER BY s.seat_no LIMIT $4",
@@ -327,6 +352,8 @@ pub(crate) async fn claim_group(
             .bind(request.to_stop)
             .bind(i64::from(request.passengers))
             .bind(shared)
+            .bind(request.travel_class.code())
+            .bind(request.quota.code())
             .fetch_all(&mut **tx)
             .await?;
     if seats.len() != request.passengers as usize {
@@ -391,6 +418,7 @@ pub(crate) async fn emit(
            jsonb_build_object('booking_id', b.id, 'state', b.state, 'version', b.version,
              'run_id', b.run_id, 'from_stop', b.from_stop, 'to_stop', b.to_stop,
              'expires_at', b.expires_at, 'shared_berth', b.shared_berth,
+             'class', b.travel_class, 'quota', b.quota,
              'seats', ARRAY(SELECT bs.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no) WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth ORDER BY bs.seat_no))
          FROM bookings b WHERE b.id = $3"
     ).bind(Uuid::new_v4()).bind(event).bind(id).execute(&mut **tx).await?;
@@ -407,6 +435,8 @@ mod tests {
             from_stop: 0,
             to_stop: 2,
             passengers: 2,
+            travel_class: Default::default(),
+            quota: Default::default(),
         };
         assert!(request.validate().is_ok());
         request.to_stop = 0;
