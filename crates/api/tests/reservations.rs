@@ -415,7 +415,12 @@ async fn failed_outbox_write_rolls_back_entire_hold() {
 #[ignore = "requires PostgreSQL"]
 async fn http_hold_replay_and_owner_scoping() {
     let f = Fixture::new(2, 120).await;
-    let app = http::router(f.service.clone(), None, Default::default());
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        f.service.pool().clone(),
+    );
     let token = railway_api::sessions::issue(f.service.pool(), f.owner)
         .await
         .unwrap();
@@ -522,7 +527,12 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         .await
         .unwrap();
     let key = [9; 32];
-    let app = http::router(f.service.clone(), Some(key.to_vec()), Default::default());
+    let app = http::router(
+        f.service.clone(),
+        Some(key.to_vec()),
+        Default::default(),
+        f.service.pool().clone(),
+    );
     let payload =
         serde_json::json!({"event_id":Uuid::new_v4(),"attempt_id":a.attempt_id}).to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
@@ -582,7 +592,12 @@ async fn decline_releases_claims_and_expired_sessions_cannot_book() {
         .execute(f.service.pool())
         .await
         .unwrap();
-    let app = http::router(f.service.clone(), None, Default::default());
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        f.service.pool().clone(),
+    );
     let req = Request::get(format!("/v1/bookings/{}", b.id))
         .header("authorization", format!("Bearer {token}"))
         .header("x-user-id", f.owner.to_string())
@@ -770,7 +785,12 @@ async fn queue_streams_reconcile_after_listener_restart() {
     let pool = f.service.pool();
     admission::enable(pool, f.run, 32, 64).await.unwrap();
     let streams = QueueStreams::default();
-    let app = http::router(f.service.clone(), None, streams.clone());
+    let app = http::router(
+        f.service.clone(),
+        None,
+        streams.clone(),
+        f.service.pool().clone(),
+    );
     let mut streams_to_read = JoinSet::new();
     for _ in 0..64 {
         let owner = Uuid::new_v4();
@@ -1037,5 +1057,44 @@ async fn scheduled_sale_accepts_joins_before_opening_and_grants_afterward() {
         .unwrap();
     assert_eq!(joined.ticket, current.ticket);
     assert!(current.grant.is_some());
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn closing_queue_pool_preserves_booking_reads() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let booking = f
+        .service
+        .hold(f.owner, "pool-isolation", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let token = railway_api::sessions::issue(pool, f.owner).await.unwrap();
+    let queue_pool = PgPoolOptions::new()
+        .connect_lazy(&std::env::var("DATABASE_URL").unwrap())
+        .unwrap();
+    queue_pool.close().await;
+    let app = http::router(f.service.clone(), None, Default::default(), queue_pool);
+    let get = |path: String| {
+        Request::get(path)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let status = app
+        .clone()
+        .oneshot(get(format!("/v1/runs/{}/queue", f.run)))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let status = app
+        .oneshot(get(format!("/v1/bookings/{}", booking.id)))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::OK);
     f.clean().await;
 }

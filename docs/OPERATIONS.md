@@ -2,7 +2,7 @@
 
 ## Kubernetes
 
-The base in `ops/k8s` runs two API replicas, one outbox relay and one availability projector behind a ClusterIP service. The application accepts SIGTERM and gives HTTP connections time to drain. SSE streams rotate after 30 seconds. Workers recover unfinished work from PostgreSQL leases and committed Kafka offsets.
+The base in `ops/k8s` runs two API replicas, one outbox relay and one availability projector behind a ClusterIP service. The application accepts SIGTERM and gives HTTP connections time to drain. SSE streams rotate after 30 seconds by default and drain on SIGTERM. Workers recover unfinished work from PostgreSQL leases and committed Kafka offsets.
 
 Build the image with `docker build -t railway-api:local .`. For a local kind cluster, load it with `kind load docker-image railway-api:local --name CLUSTER`. For a shared cluster, use a Kustomize overlay to select an image in an accessible registry pinned by digest. Provision the namespace-scoped `railway-connections` Secret from a secret manager before applying the base. It supplies `DATABASE_URL`, `REDIS_URL` and `KAFKA_BROKERS`. Create the booking topic with enough partitions for the consumer replicas. Keep the service and metrics private until an authenticated edge, TLS and a trusted proxy policy are configured.
 
@@ -12,7 +12,7 @@ kubectl rollout status deployment/railway-api
 kubectl port-forward service/railway-api 8080:8080
 ```
 
-A steady-state deployment with two API replicas and one relay has a maximum of 36 application PostgreSQL connections. The projector uses Kafka and Redis. Reserve additional connections for rolling surge pods, probes that share the pools, migrations, incident access and other clients when sizing PostgreSQL. All DB-using processes currently run migrations on startup. Schema changes must remain compatible with overlapping versions.
+A steady-state deployment with two API replicas and one relay has a maximum of 46 application PostgreSQL connections. Each API uses up to 12 for bookings and background work and five for waiting-room reads, joins and its listener. The relay uses up to 12. The projector uses Kafka and Redis. Budget for rolling surge pods, probes that share the pools, migrations, incident access and other clients when sizing PostgreSQL. All DB-using processes currently run migrations on startup. Schema changes must remain compatible with overlapping versions.
 
 The Kubernetes smoke workflow builds the image, starts disposable dependencies on kind, deploys the base, removes one API pod, and checks readiness and metrics through the Service. The dependency deployments in that workflow are ephemeral test fixtures.
 
@@ -33,7 +33,7 @@ On the development laptop the drill recovered one acknowledged booking and its t
 
 ## Local observability
 
-Run the API on port 8080. On Linux, `podman-compose --profile observe up -d prometheus grafana` makes the configured Prometheus instance available on loopback port 19090 and the Railway API Grafana dashboard on port 13000. The dashboard shows request rate, response p99, load shedding and server errors by route. Histograms measure response headers, so long-lived SSE connections require a separate connection test.
+Run the API on port 8080. On Linux, `podman-compose --profile observe up -d prometheus grafana` makes the configured Prometheus instance available on loopback port 19090 and the Railway API Grafana dashboard on port 13000. The dashboard shows request rate, response p99, load shedding and server errors by route. Histograms measure response headers. The `railway_queue_streams_active` gauge reports occupied SSE slots per API process. Before raising the stream cap, verify the file-descriptor budget and memory under realistic reconnect traffic.
 
 Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` to export spans to a local OTLP/HTTP receiver. Request spans use route templates. Allocation, checkout, reconciliation and outbox publication have operation spans. Without an exporter endpoint the application keeps local JSON logs and Prometheus metrics. A local OTLP receiver captured protobuf spans for a station-search request. The local Grafana dashboard uses a provisioned Prometheus data source.
 

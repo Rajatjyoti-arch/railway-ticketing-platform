@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -12,12 +13,15 @@ pub async fn issue(pool: &PgPool, owner: Uuid) -> Result<String, sqlx::Error> {
     Ok(token)
 }
 
-pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Option<Uuid>, sqlx::Error> {
+pub async fn authenticate(
+    pool: &PgPool,
+    token: &str,
+) -> Result<Option<(Uuid, DateTime<Utc>)>, sqlx::Error> {
     if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
-    sqlx::query_scalar(
-        "SELECT owner_id FROM api_sessions WHERE token_hash=$1 AND expires_at > clock_timestamp()",
+    sqlx::query_as(
+        "SELECT owner_id, expires_at FROM api_sessions WHERE token_hash=$1 AND expires_at > clock_timestamp()",
     )
     .bind(Sha256::digest(token.as_bytes()).to_vec())
     .fetch_optional(pool)

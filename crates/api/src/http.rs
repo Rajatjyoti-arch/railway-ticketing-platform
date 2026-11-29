@@ -25,17 +25,20 @@ pub fn router(
     service: Reservations,
     webhook_key: Option<Vec<u8>>,
     streams: crate::queue_stream::QueueStreams,
+    queue_pool: sqlx::PgPool,
 ) -> Router {
-    let auth = middleware::from_fn_with_state(service.clone(), authenticate);
+    let auth = middleware::from_fn_with_state(service.pool().clone(), authenticate);
     let queue = Router::new()
         .route("/v1/runs/{id}/queue/challenge", get(challenge))
         .route("/v1/runs/{id}/queue", post(join_queue).get(queue_status))
-        .route(
-            "/v1/runs/{id}/queue/events",
-            get(queue_events).layer(Extension(Arc::new(Semaphore::new(128)))),
-        )
+        .route("/v1/runs/{id}/queue/events", get(queue_events))
         .layer(Extension(streams))
-        .route_layer(auth.clone())
+        .layer(Extension(queue_pool.clone()))
+        .route_layer(middleware::from_fn_with_state(queue_pool, authenticate))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Semaphore::new(8)),
+            limit,
+        ))
         .layer(middleware::from_fn_with_state(
             Arc::new(crate::traffic::PeerLimits::default()),
             crate::traffic::limit_peer,
@@ -48,8 +51,7 @@ pub fn router(
         .route("/v1/bookings/{id}", get(booking))
         .route("/v1/bookings/{id}/cancel", post(cancel))
         .route("/v1/bookings/{id}/checkout", post(checkout))
-        .route_layer(auth)
-        .merge(queue);
+        .route_layer(auth);
     let mut writes = protected;
     if let Some(key) = webhook_key {
         writes = writes.route(
@@ -63,6 +65,7 @@ pub fn router(
     ));
     Router::new()
         .merge(writes)
+        .merge(queue)
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
         .with_state(service)
@@ -84,7 +87,7 @@ async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next
 }
 
 async fn authenticate(
-    State(service): State<Reservations>,
+    State(pool): State<sqlx::PgPool>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
@@ -94,13 +97,14 @@ async fn authenticate(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .unwrap_or("");
-    let Some(owner) = sessions::authenticate(service.pool(), token)
+    let Some((owner, expires_at)) = sessions::authenticate(&pool, token)
         .await
         .map_err(Error::from)?
     else {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     request.extensions_mut().insert(owner);
+    request.extensions_mut().insert(expires_at);
     Ok(next.run(request).await)
 }
 
@@ -240,72 +244,91 @@ impl IntoResponse for ApiError {
 }
 
 async fn challenge(
-    State(service): State<Reservations>,
+    Extension(pool): Extension<sqlx::PgPool>,
     Extension(owner): Extension<Uuid>,
     Path(run): Path<Uuid>,
 ) -> Result<Json<crate::admission::Challenge>, ApiError> {
-    Ok(Json(
-        crate::admission::challenge(service.pool(), run, owner).await?,
-    ))
+    Ok(Json(crate::admission::challenge(&pool, run, owner).await?))
 }
 async fn join_queue(
-    State(service): State<Reservations>,
+    Extension(pool): Extension<sqlx::PgPool>,
     Extension(owner): Extension<Uuid>,
     Path(run): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<crate::admission::Status>, ApiError> {
     let proof = headers.get("x-queue-proof").and_then(|h| h.to_str().ok());
     Ok(Json(
-        crate::admission::join_with_proof(service.pool(), run, owner, proof).await?,
+        crate::admission::join_with_proof(&pool, run, owner, proof).await?,
     ))
 }
 async fn queue_status(
-    State(service): State<Reservations>,
+    Extension(pool): Extension<sqlx::PgPool>,
     Extension(owner): Extension<Uuid>,
     Path(run): Path<Uuid>,
 ) -> Result<Json<crate::admission::Status>, ApiError> {
-    Ok(Json(
-        crate::admission::status(service.pool(), run, owner).await?,
-    ))
+    Ok(Json(crate::admission::status(&pool, run, owner).await?))
 }
 async fn queue_events(
-    State(service): State<Reservations>,
+    Extension(pool): Extension<sqlx::PgPool>,
     Extension(owner): Extension<Uuid>,
-    Extension(slots): Extension<Arc<Semaphore>>,
+    Extension(expires_at): Extension<chrono::DateTime<chrono::Utc>>,
     Extension(streams): Extension<crate::queue_stream::QueueStreams>,
     Path(run): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use std::{convert::Infallible, time::Duration};
-    let Ok(permit) = slots.try_acquire_owned() else {
-        return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
+    let Some(mut updates) = streams.subscribe(run, owner) else {
+        return Ok((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response());
     };
     let token = headers
         .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_owned();
-    let mut updates = streams.subscribe(run, owner);
-    let mut current = crate::admission::status(service.pool(), run, owner).await?;
+    let mut shutdown = streams.shutdown();
+    let mut current = crate::admission::status(&pool, run, owner).await?;
+    let session_remaining = (expires_at - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    let deadline = tokio::time::Instant::now() + streams.max_age().min(session_remaining);
     let stream = async_stream::stream! {
-        let _permit=permit;
-        let mut previous=None;
-        let deadline=tokio::time::Instant::now()+Duration::from_secs(30);
+        let mut previous = None;
+        let timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(timeout);
         loop {
-            let done=current.state!="WAITING";
-            if previous.as_ref()!=Some(&current) {
-                let event=Event::default().event("queue").json_data(&current).expect("serializable queue state");
-                yield Ok::<_,Infallible>(event);
-                previous=Some(current);
+            if *shutdown.borrow() || tokio::time::Instant::now() >= deadline {
+                break;
             }
-            if done {break;}
-            if !matches!(tokio::time::timeout_at(deadline,updates.changed()).await,Ok(Ok(()))){break;}
-            if tokio::time::Instant::now()>=deadline || !matches!(sessions::authenticate(service.pool(),&token).await,Ok(Some(id)) if id==owner){break;}
-            match crate::admission::status(service.pool(),run,owner).await {
-                Ok(status)=>current=status,
-                Err(_)=>break,
+            let done = current.state != "WAITING";
+            if previous.as_ref() != Some(&current) {
+                let event = Event::default().event("queue")
+                    .json_data(&current).expect("serializable queue state");
+                yield Ok::<_, Infallible>(event);
+                previous = Some(current);
+            }
+            if done {
+                break;
+            }
+            let refresh = async {
+                updates.changed().await.ok()?;
+                // Bound concurrent lookups when a listener reconnects and wakes
+                // every client. Leave pool capacity for joins and initial snapshots.
+                let _slot = streams.refresh_slot().await;
+                if !matches!(sessions::authenticate(&pool, &token).await, Ok(Some((id, _))) if id == owner) {
+                    return None;
+                }
+                crate::admission::status(&pool, run, owner).await.ok()
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => break,
+                _ = &mut timeout => break,
+                next = refresh => {
+                    let Some(next) = next else { break; };
+                    current = next;
+                }
             }
         }
     };

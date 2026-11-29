@@ -31,22 +31,7 @@ async fn main() -> Result<(), WorkerError> {
         return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
     }
     let database_url = std::env::var("DATABASE_URL")?;
-    let pool = PgPoolOptions::new()
-        .max_connections(12)
-        .acquire_timeout(Duration::from_secs(3))
-        .after_connect(|connection, _| {
-            Box::pin(async move {
-                sqlx::query("SET statement_timeout = '5s'")
-                    .execute(&mut *connection)
-                    .await?;
-                sqlx::query("SET lock_timeout = '2s'")
-                    .execute(connection)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(&database_url)
-        .await?;
+    let pool = database_pool(12).connect(&database_url).await?;
     MIGRATOR.run(&pool).await?;
     if args == ["publish-outbox"] {
         let relay = Relay::new(pool, &std::env::var("KAFKA_BROKERS")?, topic)?;
@@ -102,6 +87,15 @@ async fn main() -> Result<(), WorkerError> {
         Ok("capture") | Err(std::env::VarError::NotPresent) => false,
         _ => return Err("MOCK_PAYMENT_OUTCOME must be capture or decline".into()),
     };
+    let max_streams = std::env::var("QUEUE_MAX_STREAMS")
+        .unwrap_or_else(|_| "128".into())
+        .parse()?;
+    let max_age = std::env::var("QUEUE_STREAM_MAX_AGE_SECONDS")
+        .unwrap_or_else(|_| "30".into())
+        .parse()?;
+    let streams =
+        railway_api::queue_stream::QueueStreams::new(max_streams, Duration::from_secs(max_age))?;
+    let queue_pool = database_pool(5).connect(&database_url).await?;
     let service = Reservations::new(pool.clone(), 120).expect("valid configured hold lifetime");
     let sweeper = service.clone();
     let expiry = tokio::spawn(async move {
@@ -146,13 +140,12 @@ async fn main() -> Result<(), WorkerError> {
         .ok()
         .map(|url| AvailabilityCache::new(&url))
         .transpose()?;
-    let streams = railway_api::queue_stream::QueueStreams::default();
-    let listener_pool = pool.clone();
+    let listener_pool = queue_pool.clone();
     let worker_streams = streams.clone();
     let notifications = tokio::spawn(async move {
         worker_streams.listen(&listener_pool).await;
     });
-    let app = http::router(service, webhook_key, streams)
+    let app = http::router(service, webhook_key, streams.clone(), queue_pool.clone())
         .merge(availability::router(pool.clone(), cache));
     let app =
         railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
@@ -160,7 +153,10 @@ async fn main() -> Result<(), WorkerError> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        streams.stop();
+    })
     .await;
     notifications.abort();
     let _ = notifications.await;
@@ -170,9 +166,27 @@ async fn main() -> Result<(), WorkerError> {
     let _ = worker.await;
     expiry.abort();
     let _ = expiry.await;
+    queue_pool.close().await;
     pool.close().await;
     result?;
     Ok(())
+}
+
+fn database_pool(max_connections: u32) -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(3))
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = '5s'")
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query("SET lock_timeout = '2s'")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
 }
 
 async fn shutdown() {

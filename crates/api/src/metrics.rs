@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use prometheus::{Encoder, HistogramOpts, HistogramVec, Registry, TextEncoder};
+use prometheus::{Encoder, HistogramOpts, HistogramVec, IntGauge, Registry, TextEncoder};
 use std::sync::LazyLock;
 
 static HTTP: LazyLock<HistogramVec> = LazyLock::new(|| {
@@ -21,9 +21,18 @@ static HTTP: LazyLock<HistogramVec> = LazyLock::new(|| {
     )
     .unwrap()
 });
+pub(crate) static QUEUE_STREAMS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "railway_queue_streams_active",
+        "Waiting-room SSE slots currently in use",
+    )
+    .expect("valid queue stream metric")
+});
+
 static METRICS: LazyLock<Registry> = LazyLock::new(|| {
     let registry = Registry::new();
     registry.register(Box::new(HTTP.clone())).unwrap();
+    registry.register(Box::new(QUEUE_STREAMS.clone())).unwrap();
     registry
 });
 pub fn instrument(app: Router) -> Router {
