@@ -36,3 +36,19 @@ On the development laptop the drill recovered one acknowledged booking and its t
 Run the API on port 8080. On Linux, `podman-compose --profile observe up -d prometheus grafana` makes the configured Prometheus instance available on loopback port 19090 and the Railway API Grafana dashboard on port 13000. The dashboard shows request rate, response p99, load shedding and server errors by route. Histograms measure response headers, so long-lived SSE connections require a separate connection test.
 
 Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` to export spans to a local OTLP/HTTP receiver. Request spans use route templates. Allocation, checkout, reconciliation and outbox publication have operation spans. Without an exporter endpoint the application keeps local JSON logs and Prometheus metrics. A local OTLP receiver captured protobuf spans for a station-search request. The local Grafana dashboard uses a provisioned Prometheus data source.
+
+## Native loopback services
+
+The API and workers can run against native PostgreSQL, Redis or Valkey, and Apache Kafka with the same environment variables as Compose. For example, when a container namespace is unavailable, start a disposable PostgreSQL cluster with the installed server binaries on PATH.
+
+```sh
+rail_lab=$(mktemp -d /tmp/railway-db.XXXXXX)
+initdb -A trust -D "$rail_lab/data"
+pg_ctl -D "$rail_lab/data" -l "$rail_lab/postgres.log" -o "-k $rail_lab -h '' -p 55439" start
+export DATABASE_URL="postgres://$(id -un)@localhost:55439/postgres?host=$rail_lab"
+cargo run -p railway-api
+```
+
+The example uses a private Unix socket and a disposable cluster owned by the current user. When the API is stopped, run `pg_ctl -D "$rail_lab/data" -m fast stop`. Redis and Kafka are optional for testing checkout, the waiting room and the reservation core.
+
+A separate local broker-stop drill confirmed a paid booking with Kafka offline. PostgreSQL retained both outbox rows. Restarting the single broker allowed the relay to publish both within 14.8 seconds of restart initiation. The original booking retained its two claims. The time covers a single development broker and its retry lease.

@@ -1,0 +1,12 @@
+{
+  "queued_rows": 1000000,
+  "replicas": 2,
+  "windows_verified": 8,
+  "grants_in_verified_windows": 256,
+  "max_grants_per_run_window": 8,
+  "fifo_violations": 0,
+  "seed_and_analyze_seconds": 11.94,
+  "queue_table_and_indexes_bytes": 207642624,
+  "sampled_reconnects": 100,
+  "reconnect_p99_ms": 18.776
+}

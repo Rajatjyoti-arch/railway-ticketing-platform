@@ -1,0 +1,8 @@
+{
+  "streams": 128,
+  "overflow_http": 429,
+  "unique_grants": 128,
+  "seconds_to_deliver": 2.859,
+  "idle_rss_kib": 10188,
+  "connected_rss_kib": 12904
+}
