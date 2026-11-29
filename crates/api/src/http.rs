@@ -205,6 +205,11 @@ impl IntoResponse for ApiError {
                 "queue_proof_required",
                 "fetch the account-scoped queue challenge",
             ),
+            Error::BookingClosed => (
+                StatusCode::CONFLICT,
+                "booking_closed",
+                "Booking has closed at the boarding stop",
+            ),
             Error::QuotaClosed => (
                 StatusCode::CONFLICT,
                 "quota_closed",
@@ -279,10 +284,11 @@ async fn join_queue(
     Extension(owner): Extension<Uuid>,
     Path(run): Path<Uuid>,
     headers: HeaderMap,
+    axum::extract::Query(scope): axum::extract::Query<crate::admission::Scope>,
 ) -> Result<Json<crate::admission::Status>, ApiError> {
     let proof = headers.get("x-queue-proof").and_then(|h| h.to_str().ok());
     Ok(Json(
-        crate::admission::join_with_proof(&pool, run, owner, proof).await?,
+        crate::admission::join_in_scope(&pool, run, owner, proof, scope).await?,
     ))
 }
 async fn queue_status(

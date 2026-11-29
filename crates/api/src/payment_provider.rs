@@ -43,6 +43,15 @@ pub trait PaymentProvider: Send + Sync {
         &self,
         attempt: Uuid,
     ) -> impl Future<Output = Result<Option<Observation>, ProviderError>> + Send;
+    // Return a definitive outcome only if the provider can fence all later
+    // captures on this order. An empty lookup alone is insufficient.
+    fn close_unsubmitted(
+        &self,
+        _order: PaymentOrder,
+    ) -> impl Future<Output = Result<Option<Observation>, ProviderError>> + Send {
+        async { Ok(None) }
+    }
+
     fn refund(&self, order: PaymentOrder)
     -> impl Future<Output = Result<(), ProviderError>> + Send;
 }
@@ -94,6 +103,22 @@ impl PaymentProvider for MockProvider {
             currency: CURRENCY,
             outcome,
         }))
+    }
+
+    async fn close_unsubmitted(
+        &self,
+        order: PaymentOrder,
+    ) -> Result<Option<Observation>, ProviderError> {
+        sqlx::query(
+            "INSERT INTO mock_charges(attempt_id,amount_minor,outcome)
+             VALUES($1,$2,'DECLINED') ON CONFLICT DO NOTHING",
+        )
+        .bind(order.attempt_id)
+        .bind(order.amount_minor)
+        .execute(&self.pool)
+        .await
+        .map_err(ProviderError::Ledger)?;
+        self.observe(order.attempt_id).await
     }
 
     async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {

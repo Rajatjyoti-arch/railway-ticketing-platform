@@ -1,7 +1,10 @@
-use crate::reservation::Error;
+use crate::{
+    quota::{Quota, TravelClass},
+    reservation::{Error, HoldRequest},
+};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -44,6 +47,20 @@ pub async fn configure(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Scope {
+    #[serde(default, rename = "class")]
+    pub travel_class: Option<TravelClass>,
+    #[serde(default)]
+    pub quota: Option<Quota>,
+}
+
+impl Scope {
+    fn specified(self) -> bool {
+        self.travel_class.is_some() || self.quota.is_some()
+    }
+}
+
 #[derive(FromRow)]
 struct Entry {
     ticket: i64,
@@ -52,6 +69,9 @@ struct Entry {
     expired: bool,
     signing_key: Vec<u8>,
     opens_at: Option<DateTime<Utc>>,
+    travel_class: TravelClass,
+    quota: Quota,
+    closed: bool,
 }
 
 #[derive(Serialize, PartialEq, Eq)]
@@ -60,6 +80,9 @@ pub struct Status {
     pub state: &'static str,
     pub expires_at: Option<DateTime<Utc>>,
     pub opens_at: Option<DateTime<Utc>>,
+    #[serde(rename = "class")]
+    pub travel_class: TravelClass,
+    pub quota: Quota,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
 }
@@ -78,8 +101,11 @@ pub async fn status(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Err
     let row: Entry = sqlx::query_as(
         "SELECT q.ticket,q.expires_at,q.used,
         coalesce(q.expires_at<=clock_timestamp(),false) AS expired,s.signing_key,
-        nullif(s.opens_at,'-infinity') AS opens_at
-        FROM queue_entries q JOIN sales s USING(run_id) WHERE q.run_id=$1 AND q.owner_id=$2",
+        nullif(greatest(s.opens_at,p.opens_at),'-infinity') AS opens_at,
+        q.travel_class,q.quota,(q.quota='TATKAL' AND (p.run_id IS NULL OR p.released_at IS NOT NULL)) AS closed
+        FROM queue_entries q JOIN sales s USING(run_id)
+        LEFT JOIN tatkal_pools p ON q.quota='TATKAL' AND p.run_id=q.run_id AND p.travel_class=q.travel_class
+        WHERE q.run_id=$1 AND q.owner_id=$2",
     )
     .bind(run)
     .bind(owner)
@@ -88,6 +114,7 @@ pub async fn status(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Err
     .ok_or(Error::NotFound)?;
     let (state, grant) = match row.expires_at {
         _ if row.used => ("USED", None),
+        _ if row.closed => ("CLOSED", None),
         _ if row.expired => ("EXPIRED", None),
         None => ("WAITING", None),
         Some(deadline) => (
@@ -104,6 +131,8 @@ pub async fn status(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Err
         state,
         expires_at: row.expires_at,
         opens_at: row.opens_at,
+        travel_class: row.travel_class,
+        quota: row.quota,
         grant,
     })
 }
@@ -117,10 +146,25 @@ pub async fn join_with_proof(
     owner: Uuid,
     proof: Option<&str>,
 ) -> Result<Status, Error> {
+    join_in_scope(pool, run, owner, proof, Scope::default()).await
+}
+
+pub async fn join_in_scope(
+    pool: &PgPool,
+    run: Uuid,
+    owner: Uuid,
+    proof: Option<&str>,
+    scope: Scope,
+) -> Result<Status, Error> {
+    let class = scope.travel_class.unwrap_or_default();
+    let quota = scope.quota.unwrap_or_default();
+    let selected = |current: &Status| {
+        !scope.specified() || (current.travel_class == class && current.quota == quota)
+    };
     // Reconnects are read-only. New joins and requeues obtain FIFO tickets while
     // holding the sale row, so a later join on this run cannot commit ahead.
     match status(pool, run, owner).await {
-        Ok(current) if current.state != "EXPIRED" => return Ok(current),
+        Ok(current) if current.state != "EXPIRED" && selected(&current) => return Ok(current),
         Err(Error::NotFound) | Ok(_) => {}
         Err(error) => return Err(error),
     }
@@ -131,6 +175,24 @@ pub async fn join_with_proof(
     if !valid_proof(&key, run, owner, bits, window, proof) {
         return Err(Error::ProofRequired);
     }
+    if quota == Quota::Tatkal {
+        let (open_pool, eligible): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM tatkal_pools WHERE run_id=$1 AND travel_class=$2
+                 AND released_at IS NULL),
+                    EXISTS(SELECT 1 FROM tatkal_eligible_accounts WHERE owner_id=$3)",
+        )
+        .bind(run)
+        .bind(class.code())
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !open_pool {
+            return Err(Error::QuotaClosed);
+        }
+        if !eligible {
+            return Err(Error::QuotaIneligible);
+        }
+    }
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM queue_entries WHERE run_id=$1 AND owner_id=$2)",
     )
@@ -138,22 +200,46 @@ pub async fn join_with_proof(
     .bind(owner)
     .fetch_one(&mut *tx)
     .await?;
-    if !exists && participants >= cap {
-        return Err(Error::QueueFull);
-    }
     if !exists {
-        sqlx::query("INSERT INTO queue_entries(run_id,owner_id) VALUES($1,$2)")
-            .bind(run)
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
+        if participants >= cap {
+            return Err(Error::QueueFull);
+        }
+        sqlx::query(
+            "INSERT INTO queue_entries(run_id,owner_id,travel_class,quota) VALUES($1,$2,$3,$4)",
+        )
+        .bind(run)
+        .bind(owner)
+        .bind(class.code())
+        .bind(quota.code())
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE sales SET participants=participants+1 WHERE run_id=$1")
             .bind(run)
             .execute(&mut *tx)
             .await?;
     } else {
-        sqlx::query("UPDATE queue_entries SET ticket=DEFAULT, expires_at=NULL, issued_window=NULL WHERE run_id=$1 AND owner_id=$2 AND NOT used AND expires_at<=clock_timestamp()")
-            .bind(run).bind(owner).execute(&mut *tx).await?;
+        if scope.specified() {
+            let changed = sqlx::query(
+                "UPDATE queue_entries SET travel_class=$3, quota=$4,
+                       ticket=CASE WHEN expires_at IS NULL THEN ticket ELSE nextval(pg_get_serial_sequence('queue_entries','ticket')) END,
+                       expires_at=NULL, issued_window=NULL
+                 WHERE run_id=$1 AND owner_id=$2 AND NOT used
+                   AND (expires_at IS NULL OR expires_at<=clock_timestamp())",
+            ).bind(run).bind(owner).bind(class.code()).bind(quota.code())
+                .execute(&mut *tx).await?.rows_affected();
+            if changed == 0 {
+                tx.rollback().await?;
+                let current = status(pool, run, owner).await?;
+                return if selected(&current) {
+                    Ok(current)
+                } else {
+                    Err(Error::TransitionConflict)
+                };
+            }
+        } else {
+            sqlx::query("UPDATE queue_entries SET ticket=DEFAULT, expires_at=NULL, issued_window=NULL WHERE run_id=$1 AND owner_id=$2 AND NOT used AND expires_at<=clock_timestamp()")
+                .bind(run).bind(owner).execute(&mut *tx).await?;
+        }
     }
     tx.commit().await?;
     status(pool, run, owner).await
@@ -166,14 +252,26 @@ pub async fn admit(pool: &PgPool) -> Result<u64, Error> {
         .fetch_optional(&mut *tx).await?;
     let Some(limit) = limit else { return Ok(0) };
     let n=sqlx::query("WITH selected AS (
-        SELECT s.run_id,c.owner_id FROM sales s CROSS JOIN LATERAL
-          (SELECT owner_id,ticket FROM queue_entries q WHERE q.run_id=s.run_id AND q.expires_at IS NULL
-           ORDER BY ticket LIMIT s.grants_per_second) c
+        SELECT s.run_id,c.owner_id,c.travel_class,c.quota FROM sales s CROSS JOIN LATERAL
+          (SELECT owner_id,ticket,travel_class,quota FROM (
+              (SELECT owner_id,ticket,travel_class,quota FROM queue_entries
+               WHERE run_id=s.run_id AND expires_at IS NULL AND quota='GENERAL'
+               ORDER BY ticket LIMIT s.grants_per_second)
+              UNION ALL
+              SELECT candidates.* FROM tatkal_pools p CROSS JOIN LATERAL (
+                  SELECT owner_id,ticket,travel_class,quota FROM queue_entries
+                  WHERE run_id=p.run_id AND travel_class=p.travel_class
+                    AND expires_at IS NULL AND quota='TATKAL'
+                  ORDER BY ticket LIMIT s.grants_per_second
+              ) candidates
+              WHERE p.run_id=s.run_id AND p.released_at IS NULL AND p.opens_at<=statement_timestamp()
+          ) eligible ORDER BY ticket LIMIT s.grants_per_second) c
         WHERE s.opens_at <= statement_timestamp()
         ORDER BY c.ticket LIMIT $1
     ) UPDATE queue_entries q SET expires_at=clock_timestamp()+interval '30 seconds',
       issued_window=(SELECT grant_window FROM admission_clock WHERE singleton)
-      FROM selected s WHERE q.run_id=s.run_id AND q.owner_id=s.owner_id AND q.expires_at IS NULL")
+      FROM selected s WHERE q.run_id=s.run_id AND q.owner_id=s.owner_id AND q.expires_at IS NULL
+        AND q.travel_class=s.travel_class AND q.quota=s.quota")
         .bind(limit).execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;
     Ok(n)
@@ -181,10 +279,11 @@ pub async fn admit(pool: &PgPool) -> Result<u64, Error> {
 
 pub(crate) async fn redeem(
     tx: &mut Transaction<'_, Postgres>,
-    run: Uuid,
+    request: &HoldRequest,
     owner: Uuid,
     grant: Option<&str>,
 ) -> Result<(), Error> {
+    let run = request.run_id;
     let key: Option<Vec<u8>> = sqlx::query_scalar("SELECT signing_key FROM sales WHERE run_id=$1")
         .bind(run)
         .fetch_optional(&mut **tx)
@@ -194,8 +293,8 @@ pub(crate) async fn redeem(
         .filter(|s| s.len() == 64)
         .and_then(|s| hex::decode(s).ok())
         .ok_or(Error::AdmissionRequired)?;
-    let (ticket,expiry):(i64,DateTime<Utc>)=sqlx::query_as("SELECT ticket,expires_at FROM queue_entries WHERE run_id=$1 AND owner_id=$2 AND NOT used AND expires_at>clock_timestamp() FOR UPDATE")
-        .bind(run).bind(owner).fetch_optional(&mut **tx).await?.ok_or(Error::AdmissionRequired)?;
+    let (ticket,expiry):(i64,DateTime<Utc>)=sqlx::query_as("SELECT ticket,expires_at FROM queue_entries WHERE run_id=$1 AND owner_id=$2 AND NOT used AND expires_at>clock_timestamp() AND travel_class=$3 AND quota=$4 FOR UPDATE")
+        .bind(run).bind(owner).bind(request.travel_class.code()).bind(request.quota.code()).fetch_optional(&mut **tx).await?.ok_or(Error::AdmissionRequired)?;
     mac(&key, run, owner, ticket, expiry)
         .verify_slice(&raw)
         .map_err(|_| Error::AdmissionRequired)?;

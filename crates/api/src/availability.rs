@@ -162,6 +162,7 @@ async fn read(
     let result: Result<Option<(i32, i64, chrono::DateTime<chrono::Utc>)>, _> = sqlx::query_as(
         "SELECT r.stop_count, (
              SELECT count(*) FROM quota_inventory s WHERE s.run_id=r.id AND s.rac_berth IS NULL
+               AND booking_cutoff(r.id,$2)>statement_timestamp()
                AND s.travel_class=$4 AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,
                    s.quota_from,s.quota_to,$5,$2,$3)
                AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id

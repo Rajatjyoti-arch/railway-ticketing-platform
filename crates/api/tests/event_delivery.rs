@@ -108,6 +108,10 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
         )
         .await
         .unwrap();
+    sqlx::query("UPDATE outbox_events SET payload=payload-'class'-'quota' WHERE booking_id=$1")
+        .bind(booking.id)
+        .execute(&pool)
+        .await?;
     assert_eq!(read(&app, run, 0, 3).await, warm);
 
     // Pause ONLY the acknowledgement in this fixture. The relay has already received
@@ -203,6 +207,55 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
         }
     })
     .await??;
+    // Pass both a historical event and a real Tatkal hold through Kafka.
+    assert_eq!(
+        first_event.payload.travel_class,
+        railway_api::quota::TravelClass::SL
+    );
+    assert_eq!(
+        first_event.payload.quota,
+        railway_api::quota::Quota::General
+    );
+    let tatkal = Uuid::new_v4();
+    sqlx::query("INSERT INTO train_runs VALUES($1,'TATKAL',CURRENT_DATE,4)")
+        .bind(tatkal)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO seats(run_id,seat_no,travel_class) VALUES($1,1,'3A')")
+        .bind(tatkal)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at)
+                 VALUES($1,0,'START',now()+interval '1 hour')",
+    )
+    .bind(tatkal)
+    .execute(&pool)
+    .await?;
+    use railway_api::quota::{self, Quota, TravelClass};
+    quota::allow(&pool, owner).await.unwrap();
+    quota::configure(&pool, tatkal, TravelClass::ThreeTierAc, 0, 3, &[1])
+        .await
+        .unwrap();
+    let tatkal_booking = service
+        .hold(
+            owner,
+            "tatkal",
+            HoldRequest {
+                run_id: tatkal,
+                from_stop: 0,
+                to_stop: 3,
+                passengers: 1,
+                travel_class: TravelClass::ThreeTierAc,
+                quota: Quota::Tatkal,
+            },
+        )
+        .await
+        .unwrap();
+    let event = timeout(Duration::from_secs(15), projector.project_one()).await??;
+    assert_eq!(event.booking_id, tatkal_booking.id);
+    assert_eq!(event.payload.travel_class, TravelClass::ThreeTierAc);
+    assert_eq!(event.payload.quota, Quota::Tatkal);
     drop(restarted);
     drop(projector);
     pool.close().await;

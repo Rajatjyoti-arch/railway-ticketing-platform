@@ -14,6 +14,8 @@ The worker checks the provider's terminal outcome, amount and currency before se
 
 Before connecting a real sandbox, choose a provider with a hosted checkout and verify how it handles payment-method collection, user approval, idempotency retention, signed notifications, terminal lookup and full refunds. Binding a live attempt to its original provider account and storing external payment references must precede provider changes. For the first sandbox, use an isolated database and verify delayed, duplicate and out-of-order events alongside capture and refund timeouts.
 
+An unresolved capture moves to `REVIEW_REQUIRED` when its hold has ended and the payment attempt is at least five minutes old. Checkout status surfaces that state, and the worker logs its attempt ID and continues checking once per minute. A verified late capture starts a refund. A provider can report a definitive failure when it can prevent every subsequent capture for that order. The mock provider does this by atomically closing the ledger entry under the same idempotency key used for capture.
+
 ## Inventory policy
 
 The [General and Tatkal reservation contract](TATKAL_QUOTA.md) describes configured inventory, origin-based opening times, the local eligibility rule and chart release.

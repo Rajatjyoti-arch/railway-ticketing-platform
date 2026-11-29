@@ -31,6 +31,12 @@ cargo run -p railway-api -- chart-tatkal "$RUN_ID" 3A
 
 The operator triggers charting after the configured opening. Repeating the chart command succeeds without changing the release time. The train-run lock serializes the chart with allocations and waitlist joins. The database's unique physical seat-and-segment key protects ownership across both quotas and every API replica. Redis availability can lag charting or opening by up to the existing 15-second cache lifetime.
 
+## Boarding cutoff and waiting room
+
+Populate `run_stops.departure_at` with a timestamp for each boardable stop, including the second day of overnight services. New holds, waitlist joins and promotions close at that stop's departure timestamp. A legacy stop without a departure timestamp closes at the start of the train's origin date in India. Existing holds expire no later than their cutoff. A completed request can still be replayed to retrieve its booking.
+
+When a waiting room is enabled, join with `POST /v1/runs/{run_id}/queue?class=3A&quota=TATKAL`. A join can happen before opening. The queue waits for both the run's sale opening and the selected Tatkal pool opening. Reconnect to the same ticket, and redeem the grant for the class and quota it was issued for. A newly joined unscoped request selects Sleeper General. Each account continues to have one ticket per run.
+
 ## Local scope
 
 The sale waiting room still shares one admission budget per train run. This model reserves whole seats before charting and limits each Tatkal pool to one configured route interval. The operator supplies allocations, eligibility and the charting trigger. Aadhaar and OTP, station-specific pools, Premium Tatkal and its dynamic pricing, Ladies and other quotas, and railway fare and refund policies are outside this implementation.

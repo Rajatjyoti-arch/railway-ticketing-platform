@@ -10,7 +10,9 @@ const {runs, pool} = JSON.parse(open(__ENV.FIXTURE));
 const endpoints = __ENV.BASE_URL.split(',');
 const waits = new Trend('queue_wait_ms', true);
 const holds = new Trend('hold_ms', true);
-const ends = new Counter('journeys');
+const checkouts = new Counter('checkout_accepted');
+const soldOut = new Counter('inventory_unavailable');
+const failures = new Counter('journey_failed');
 const shed = new Counter('shed_requests');
 const arrival = (rate, duration, vus, startTime) => ({
   executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration, startTime,
@@ -32,12 +34,17 @@ export default function () {
     if(response.status===429) shed.add(1);
     return response;
   }
-  const finish = outcome => ends.add(1,{outcome});
+  const finish = outcome => {
+    if(outcome==='checkout_accepted') checkouts.add(1);
+    else if(outcome==='inventory_unavailable') soldOut.add(1);
+    else failures.add(1,{outcome});
+  };
   const start=Date.now();
   const queue='/v1/runs/'+run+'/queue';
+  const join=pool.quota ? queue+'?class='+pool.class+'&quota='+pool.quota : queue;
   let joined=false,grant;
   for(let poll=0;poll<50;poll++){
-    const r=call(joined?'GET':'POST',queue,joined?'queue_status':'queue_join');
+    const r=call(joined?'GET':'POST',joined?queue:join,joined?'queue_status':'queue_join');
     if(r.status===200){
       joined=true;
       const state=r.json();
@@ -52,7 +59,7 @@ export default function () {
   const payload={run_id:run,from_stop:0,to_stop:3,passengers:1,...pool};
   const hold=call('POST','/v1/holds','hold',payload);
   holds.add(hold.timings.duration);
-  if(hold.status===409){finish('inventory_conflict');return;}
+  if(hold.status===409 && hold.json('code')==='inventory_unavailable'){finish('inventory_unavailable');return;}
   if(hold.status!==200){finish('hold_error');return;}
   const id=hold.json('id');
   const replay=call('POST','/v1/holds','hold_replay',payload);

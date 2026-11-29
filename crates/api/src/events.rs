@@ -30,6 +30,10 @@ pub struct BookingSnapshot {
     pub seats: Vec<i32>,
     #[serde(default)]
     pub shared_berth: bool,
+    #[serde(default, rename = "class")]
+    pub travel_class: crate::quota::TravelClass,
+    #[serde(default)]
+    pub quota: crate::quota::Quota,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 

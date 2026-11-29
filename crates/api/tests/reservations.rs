@@ -1246,6 +1246,16 @@ async fn unknown_charge_survives_expiry_and_lost_refund_response() {
         f.service.checkout(f.owner, initial.id).await.unwrap().state,
         "PENDING"
     );
+    sqlx::query("UPDATE payments SET created_at=now()-interval '6 minutes' WHERE attempt_id=$1")
+        .bind(attempt.attempt_id)
+        .execute(f.service.pool())
+        .await
+        .unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, initial.id).await.unwrap().state,
+        "REVIEW_REQUIRED"
+    );
     provider.currency_valid.store(true, Ordering::Relaxed);
     retry().await.unwrap();
     f.service.payment_tick(&provider).await.unwrap();
@@ -1456,5 +1466,257 @@ async fn tatkal_opening_class_and_chart_release_preserve_claims_and_general_fifo
             .await
             .unwrap();
     assert_eq!(count, 2);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn boarding_stop_cutoff_covers_holds_waitlists_and_existing_checkout() {
+    let f = Fixture::new(3, 120).await;
+    let pool = f.service.pool();
+    let legacy = Uuid::new_v4();
+    sqlx::query("INSERT INTO train_runs VALUES($1,'OLD',CURRENT_DATE-7,4)")
+        .bind(legacy)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO seats(run_id,seat_no) VALUES($1,1)")
+        .bind(legacy)
+        .execute(pool)
+        .await
+        .unwrap();
+    let past = HoldRequest {
+        run_id: legacy,
+        ..f.request(0, 3, 1)
+    };
+    assert!(matches!(
+        f.service.hold(f.owner, "past-legacy", past).await,
+        Err(Error::BookingClosed)
+    ));
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at) VALUES
+        ($1,0,'START',now()-interval '1 day'),($1,1,'NIGHT',now()+interval '1 minute')",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        f.service
+            .hold(f.owner, "departed", f.request(0, 3, 1))
+            .await,
+        Err(Error::BookingClosed)
+    ));
+    assert!(matches!(
+        f.service
+            .join_waitlist(f.owner, "departed", f.request(0, 3, 1), None, false)
+            .await,
+        Err(Error::BookingClosed)
+    ));
+    let held = f
+        .service
+        .hold(f.owner, "overnight", f.request(1, 3, 1))
+        .await
+        .unwrap();
+    let deadline: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT departure_at FROM run_stops WHERE run_id=$1 AND stop_index=1")
+            .bind(f.run)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(held.expires_at, deadline);
+    sqlx::query(
+        "UPDATE run_stops SET departure_at=clock_timestamp() WHERE run_id=$1 AND stop_index=1",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        f.service.checkout(f.owner, held.id).await,
+        Err(Error::TransitionConflict)
+    ));
+    assert_eq!(
+        f.service
+            .hold(f.owner, "overnight", f.request(1, 3, 1))
+            .await
+            .unwrap()
+            .id,
+        held.id
+    );
+    assert_eq!(f.service.expire_due().await.unwrap(), 1);
+    assert_eq!(f.count("seat_segment_claims").await, 0);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn dispatch_respects_tatkal_scope_and_preserves_the_later_class_ticket() {
+    use railway_api::{
+        admission,
+        quota::{self, Quota, TravelClass},
+    };
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let ac_owner = Uuid::new_v4();
+    sqlx::query("INSERT INTO seats(run_id,seat_no,travel_class) VALUES($1,2,'3A')")
+        .bind(f.run)
+        .execute(pool)
+        .await
+        .unwrap();
+    quota::configure(pool, f.run, TravelClass::SL, 0, 3, &[1])
+        .await
+        .unwrap();
+    quota::configure(pool, f.run, TravelClass::ThreeTierAc, 0, 3, &[2])
+        .await
+        .unwrap();
+    for owner in [f.owner, ac_owner] {
+        quota::allow(pool, owner).await.unwrap();
+    }
+    sqlx::query(
+        "UPDATE tatkal_pools SET opens_at=CASE WHEN travel_class='3A'
+                    THEN now()-interval '1 minute' ELSE now()+interval '1 minute' END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    admission::enable(pool, f.run, 1, 10).await.unwrap();
+
+    let token = railway_api::sessions::issue(pool, f.owner).await.unwrap();
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        pool.clone(),
+        None,
+    );
+    let response = app
+        .oneshot(
+            Request::post(format!("/v1/runs/{}/queue?class=SL&quota=TATKAL", f.run))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let original: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(original["state"], "WAITING");
+    assert_eq!(original["quota"], "TATKAL");
+    let ac = admission::Scope {
+        travel_class: Some(TravelClass::ThreeTierAc),
+        quota: Some(Quota::Tatkal),
+    };
+    let ac_ticket = admission::join_in_scope(pool, f.run, ac_owner, None, ac)
+        .await
+        .unwrap();
+    assert!(original["ticket"].as_i64().unwrap() < ac_ticket.ticket);
+    assert_eq!(admission::admit(pool).await.unwrap(), 1);
+    let ac_grant = admission::status(pool, f.run, ac_owner).await.unwrap();
+    assert_eq!(ac_grant.state, "ADMITTED");
+    assert!(matches!(
+        f.service
+            .hold_with_grant(
+                ac_owner,
+                "wrong-scope",
+                f.request(0, 3, 1),
+                ac_grant.grant.as_deref()
+            )
+            .await,
+        Err(Error::AdmissionRequired)
+    ));
+    assert_eq!(
+        admission::status(pool, f.run, f.owner).await.unwrap().state,
+        "WAITING"
+    );
+
+    sqlx::query(
+        "UPDATE tatkal_pools SET opens_at=now()-interval '1 minute' WHERE travel_class='SL'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE admission_clock SET grant_window=0")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(admission::admit(pool).await.unwrap(), 1);
+    let sleeper = admission::status(pool, f.run, f.owner).await.unwrap();
+    assert_eq!(sleeper.state, "ADMITTED");
+    assert_eq!(sleeper.ticket, original["ticket"].as_i64().unwrap());
+    let request = HoldRequest {
+        quota: Quota::Tatkal,
+        ..f.request(0, 3, 1)
+    };
+    assert!(
+        f.service
+            .hold_with_grant(f.owner, "sleeper", request, sleeper.grant.as_deref())
+            .await
+            .is_ok()
+    );
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn overdue_payment_enters_review_and_definitive_mock_closure_fences_capture() {
+    use railway_api::payment_provider::{Observation, Outcome, ProviderError};
+
+    struct Uncertain;
+    impl PaymentProvider for Uncertain {
+        async fn observe(&self, _: Uuid) -> Result<Option<Observation>, ProviderError> {
+            Ok(None)
+        }
+        async fn capture(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+            panic!("expired hold")
+        }
+        async fn refund(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+            panic!("no capture")
+        }
+    }
+
+    let f = Fixture::new(1, 120).await;
+    let booking = f
+        .service
+        .hold(f.owner, "crash", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let payment = f.service.checkout(f.owner, booking.id).await.unwrap();
+    let order = PaymentOrder {
+        attempt_id: payment.attempt_id,
+        amount_minor: payment.amount_minor,
+        currency: CURRENCY,
+    };
+    sqlx::query("UPDATE payments SET created_at=now()-interval '6 minutes',charge_started_at=now()-interval '6 minutes'")
+        .execute(f.service.pool()).await.unwrap();
+    f.force_due(booking.id).await;
+    f.service.expire_due().await.unwrap();
+    f.service.payment_tick(&Uncertain).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, booking.id).await.unwrap().state,
+        "REVIEW_REQUIRED"
+    );
+
+    sqlx::query("UPDATE payments SET retry_after=now()")
+        .execute(f.service.pool())
+        .await
+        .unwrap();
+    let provider = f.payments(false);
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, booking.id).await.unwrap().state,
+        "FAILED"
+    );
+    provider.capture(order).await.unwrap();
+    assert!(
+        provider
+            .observe(order.attempt_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .outcome
+            == Outcome::Declined
+    );
     f.clean().await;
 }

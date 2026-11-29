@@ -23,7 +23,7 @@ API = Path(os.environ.get("RAILWAY_BIN","target/debug/railway-api")).resolve()
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, **kwargs).stdout.strip()
 
-def vm_standby(root, primary_url, guests):
+def vm_standby(root, primary_url, guests, disk):
     standby = Guest(root, "rail-pg-standby")
     for program in ("pg_basebackup", "postgres"):
         standby.program(Path(shutil.which(program)))
@@ -35,22 +35,31 @@ def vm_standby(root, primary_url, guests):
     port = free_port()
     conninfo = guest_url(primary_url) + "?application_name=rail_standby&connect_timeout=5"
     workload = (
-        "mkdir -m 700 /pgdata\n"
-        "chown railway:railway /pgdata\n"
+        "mkdir /pgdisk\n"
+        "mount -t ext4 /dev/vda /pgdisk\n"
         f"export RAIL_PRIMARY={shlex.quote(conninfo)}\n"
-        """su -s /bin/sh railway -c 'pg_basebackup -D /pgdata -R -X stream -d "$RAIL_PRIMARY"'
-printf '\\nhost postgres all 10.0.2.2/32 scram-sha-256\\n' >> /pgdata/pg_hba.conf
-exec su -s /bin/sh railway -c "exec postgres -D /pgdata -h 0.0.0.0 -k /pgdata -p 5432"
+        """if [ ! -f /pgdisk/data/PG_VERSION ]; then
+    mkdir -m 700 /pgdisk/data
+    chown railway:railway /pgdisk/data
+    su -s /bin/sh railway -c 'pg_basebackup -D /pgdisk/data -R -X stream -d "$RAIL_PRIMARY"'
+    printf '\nhost postgres all 10.0.2.2/32 scram-sha-256\n' >> /pgdisk/data/pg_hba.conf
+fi
+exec su -s /bin/sh railway -c "exec postgres -D /pgdisk/data -h 0.0.0.0 -k /pgdisk/data -p 5432"
 """
     )
-    process = guests.enter_context(standby.run(workload, forward=f",hostfwd=tcp:127.0.0.1:{port}-:5432", memory=768))
     parsed = urlsplit(primary_url)
     credentials = parsed.netloc.rsplit("@", 1)[0]
     endpoint = urlunsplit(parsed._replace(netloc=f"{credentials}@127.0.0.1:{port}"))
-    standby.wait(process, lambda: subprocess.run(
-        ["pg_isready", "-q", "-d", endpoint, "-t", "1"], stderr=subprocess.DEVNULL
-    ).returncode == 0, timeout=60)
-    return endpoint
+
+    def boot():
+        process = guests.enter_context(standby.run(
+            workload, forward=f",hostfwd=tcp:127.0.0.1:{port}-:5432", memory=768, disk=disk))
+        standby.wait(process, lambda: subprocess.run(
+            ["pg_isready", "-q", "-d", endpoint, "-t", "1"], stderr=subprocess.DEVNULL
+        ).returncode == 0, timeout=60)
+
+    boot()
+    return endpoint, boot
 
 def recovery_config(data, **settings):
     with (data / "postgresql.auto.conf").open("a") as config:
@@ -113,7 +122,15 @@ def main():
                     env=dict(os.environ, TZ="UTC"))
                 start_db(primary, ps, "127.0.0.1")
                 tcp_url = f"postgres://{quote(account,safe='')}:{password}@127.0.0.1:{pg_port}/postgres"
-                standby_url = vm_standby(root, tcp_url, guests)
+                cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+                cache.mkdir(parents=True, exist_ok=True)
+                disk_dir = Path(guests.enter_context(tempfile.TemporaryDirectory(prefix="rail-standby-", dir=cache)))
+                disk = disk_dir / "postgres.raw"
+                with disk.open("wb") as image:
+                    image.truncate(512 * 1024 * 1024)
+                run("mkfs.ext4", "-q", "-F", disk)
+                vm = guests.enter_context(ExitStack())
+                standby_url, boot_standby = vm_standby(root, tcp_url, vm, disk)
             else:
                 run("initdb", *init_args, "--auth-host=reject")
                 if args.pitr:
@@ -142,6 +159,8 @@ def main():
             other_run=str(uuid.uuid4())
             sql(primary_url,f"INSERT INTO train_runs VALUES('{run_id}','HA',CURRENT_DATE,3),('{other_run}','HA2',CURRENT_DATE,3)")
             sql(primary_url,f"INSERT INTO seats(run_id,seat_no,travel_class) VALUES('{run_id}',1,'3A'),('{other_run}',1,'SL')")
+            sql(primary_url,f"INSERT INTO run_stops(run_id, stop_index, station_code, departure_at) "
+                f"VALUES ('{run_id}',0,'START',now()+interval '1 hour'),('{other_run}',0,'START',now()+interval '1 hour')")
             env=dict(os.environ,DATABASE_URL=primary_url)
             run(API, "configure-tatkal", run_id, "3A", "0", "2", "1", env=env)
             owner_id, rival_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -225,6 +244,22 @@ def main():
                           old_primary_stopped=True, new_hold_accepted=True, quota="TATKAL",
                           chart_release_after_recovery=True,
                           elapsed_to_verified_recovery_seconds=recovery_elapsed)
+            if args.vm_standby:
+                postmaster_started = sql(standby_url, "SELECT pg_postmaster_start_time()")
+                reboot_started = time.monotonic()
+                vm.close()
+                boot_standby()
+                assert sql(standby_url, "SELECT pg_postmaster_start_time()") != postmaster_started
+                assert sql(standby_url, "SELECT pg_is_in_recovery()") == "f"
+                recovered_after_reboot = request(booking, owner)
+                new_hold_after_reboot = request("/v1/bookings/" + new_hold["id"], rival)
+                assert recovered_after_reboot["state"] == "CONFIRMED"
+                assert new_hold_after_reboot["state"] == "HELD"
+                assert sql(standby_url, "SELECT count(*) FROM seat_segment_claims") == "4"
+                assert sql(standby_url, "SELECT count(*) FROM payments WHERE state='PAID'") == "1"
+                assert sql(standby_url, "SELECT count(*) FROM tatkal_pools WHERE released_at IS NOT NULL") == "1"
+                result["persistent_disk_reboot_verified"] = True
+                result["elapsed_to_verified_reboot_seconds"] = round(time.monotonic() - reboot_started, 3)
             if args.pitr:
                 result["recovery"] = "archived-wal-to-before_operator_error"
             if args.output:

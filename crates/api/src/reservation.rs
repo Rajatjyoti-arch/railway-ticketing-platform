@@ -66,6 +66,7 @@ pub enum Error {
     QueueFull,
     QuotaWaitlistFull,
     QuotaClosed,
+    BookingClosed,
     QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
@@ -195,10 +196,11 @@ impl Reservations {
                 tx.commit().await?;
                 return self.get(owner, existing_id).await;
             }
+            require_bookable(&mut tx, &request).await?;
             quota::check(&mut tx, owner, &request).await?;
             crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
             if waiter.is_none() {
-                crate::admission::redeem(&mut tx, request.run_id, owner, grant).await?;
+                crate::admission::redeem(&mut tx, &request, owner, grant).await?;
             }
             if !claim_group(&mut tx, id, &request, shared).await? {
                 tx.rollback().await?;
@@ -206,14 +208,18 @@ impl Reservations {
                 continue;
             }
             // Set the deadline after claims are acquired, not before contention waits.
-            sqlx::query(
-                "UPDATE bookings SET expires_at = clock_timestamp() +
-                         make_interval(secs => $2::double precision) WHERE id = $1",
+            let updated = sqlx::query(
+                "UPDATE bookings SET expires_at = least(booking_cutoff(run_id,from_stop),
+                    clock_timestamp() + make_interval(secs => $2::double precision))
+                 WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()",
             )
             .bind(id)
             .bind(f64::from(self.hold_seconds))
             .execute(&mut *tx)
             .await?;
+            if updated.rows_affected() == 0 {
+                return Err(Error::BookingClosed);
+            }
             if let Some(waiter) = waiter {
                 sqlx::query(
                     "UPDATE waitlist_entries SET state='OFFERED',booking_id=$2 WHERE id=$1",
@@ -254,7 +260,7 @@ impl Reservations {
         let state = state.ok_or(Error::NotFound)?;
         if state == "HELD" || state == "CONFIRMED" {
             let expired: bool = sqlx::query_scalar(
-                "SELECT state = 'HELD' AND expires_at <= clock_timestamp() FROM bookings WHERE id = $1"
+                "SELECT state = 'HELD' AND least(expires_at, booking_cutoff(run_id,from_stop)) <= clock_timestamp() FROM bookings WHERE id = $1"
             ).bind(id).fetch_one(&mut *tx).await?;
             let (next, event) = if expired {
                 ("EXPIRED", "BookingExpired")
@@ -289,7 +295,7 @@ impl Reservations {
             Some("CONFIRMED") => {}
             Some("HELD") => {
                 let valid: bool = sqlx::query_scalar(
-                    "SELECT expires_at > clock_timestamp() FROM bookings WHERE id = $1",
+                    "SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() FROM bookings WHERE id = $1",
                 )
                 .bind(id)
                 .fetch_one(&mut *tx)
@@ -320,7 +326,7 @@ impl Reservations {
     pub async fn expire_due(&self) -> Result<usize, Error> {
         let mut tx = self.pool.begin().await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM bookings WHERE state = 'HELD' AND expires_at <= clock_timestamp()
+            "SELECT id FROM bookings WHERE state = 'HELD' AND least(expires_at, booking_cutoff(run_id,from_stop)) <= clock_timestamp()
              ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
         )
         .fetch_all(&mut *tx)
@@ -331,6 +337,21 @@ impl Reservations {
         tx.commit().await?;
         Ok(ids.len())
     }
+}
+
+pub(crate) async fn require_bookable(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &HoldRequest,
+) -> Result<(), Error> {
+    let open: bool = sqlx::query_scalar("SELECT booking_cutoff($1,$2)>clock_timestamp()")
+        .bind(request.run_id)
+        .bind(request.from_stop)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !open {
+        return Err(Error::BookingClosed);
+    }
+    Ok(())
 }
 
 pub(crate) async fn claim_group(

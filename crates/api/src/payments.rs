@@ -35,7 +35,7 @@ impl Reservations {
             return Ok(payment);
         }
         let valid: bool =
-            sqlx::query_scalar("SELECT expires_at > clock_timestamp() FROM bookings WHERE id=$1")
+            sqlx::query_scalar("SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() FROM bookings WHERE id=$1")
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -94,7 +94,7 @@ impl Reservations {
         }
         let next = match (payment.state.as_str(), observation.outcome) {
             ("PENDING", Outcome::Captured) => {
-                let eligible: bool = sqlx::query_scalar("SELECT expires_at > clock_timestamp() AND
+                let eligible: bool = sqlx::query_scalar("SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() AND
                     passengers*(to_stop-from_stop)=(SELECT count(*) FROM seat_segment_claims WHERE booking_id=$1)
                     FROM bookings WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
                 if state == "HELD" && eligible {
@@ -107,7 +107,9 @@ impl Reservations {
                     "REFUND_PENDING"
                 }
             }
-            ("PENDING", Outcome::Declined) => {
+            ("REVIEW_REQUIRED", Outcome::Captured) => "REFUND_PENDING",
+            ("REVIEW_REQUIRED", Outcome::Refunded) => "REFUNDED",
+            ("PENDING" | "REVIEW_REQUIRED", Outcome::Declined) => {
                 if state == "HELD" {
                     transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
                 }
@@ -128,10 +130,22 @@ impl Reservations {
     }
 
     pub async fn payment_tick(&self, provider: &impl PaymentProvider) -> Result<(), Error> {
+        let overdue: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE payments p SET state='REVIEW_REQUIRED', retry_after=clock_timestamp()
+             FROM bookings b
+             WHERE p.booking_id=b.id AND p.state='PENDING'
+               AND p.charge_started_at IS NOT NULL
+               AND p.created_at<=statement_timestamp()-interval '5 minutes'
+               AND (b.state<>'HELD' OR least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))<=statement_timestamp())
+             RETURNING p.attempt_id",
+        ).fetch_all(self.pool()).await?;
+        for attempt in overdue {
+            tracing::warn!(%attempt, "payment outcome requires review");
+        }
         let attempts: Vec<(Uuid, i64, String)> = sqlx::query_as(
             "WITH work AS (
                 SELECT attempt_id FROM payments
-                WHERE state IN ('PENDING','REFUND_PENDING') AND retry_after <= statement_timestamp()
+                WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED') AND retry_after <= statement_timestamp()
                 UNION
                 SELECT attempt_id FROM payment_inbox WHERE processed_at IS NULL
              )
@@ -160,8 +174,11 @@ impl Reservations {
                 }
                 Err(_) => tracing::warn!(%attempt, "payment reconciliation timed out"),
             }
-            sqlx::query("UPDATE payments SET retry_after=clock_timestamp()+interval '5 seconds' WHERE attempt_id=$1")
-                .bind(attempt).execute(self.pool()).await?;
+            sqlx::query(
+                "UPDATE payments SET retry_after=clock_timestamp()+CASE WHEN state='REVIEW_REQUIRED'
+                     THEN interval '1 minute' ELSE interval '5 seconds' END
+                 WHERE attempt_id=$1 AND state=$2",
+            ).bind(attempt).bind(state).execute(self.pool()).await?;
         }
         Ok(())
     }
@@ -185,13 +202,16 @@ impl Reservations {
                         "UPDATE payments p SET state='FAILED' FROM bookings b
                          WHERE p.attempt_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
                            AND p.charge_started_at IS NULL
-                           AND (b.state<>'HELD' OR b.expires_at<=clock_timestamp())",
+                           AND (b.state<>'HELD' OR least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))<=clock_timestamp())",
                     )
                     .bind(order.attempt_id)
                     .execute(self.pool())
                     .await?;
                     return Ok(result.rows_affected() == 1);
                 }
+            }
+            ("REVIEW_REQUIRED", None) => {
+                observation = provider.close_unsubmitted(order).await?;
             }
             ("REFUND_PENDING", Some(found)) if found.outcome == Outcome::Captured => {
                 if found.amount_minor != order.amount_minor || found.currency != order.currency {
@@ -218,7 +238,7 @@ impl Reservations {
         let eligible = sqlx::query(
             "UPDATE payments p SET charge_started_at=coalesce(p.charge_started_at,clock_timestamp())
              FROM bookings b WHERE p.attempt_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
-               AND b.state='HELD' AND b.expires_at>clock_timestamp()",
+               AND b.state='HELD' AND least(b.expires_at,booking_cutoff(b.run_id,b.from_stop))>clock_timestamp()",
         )
         .bind(attempt)
         .execute(self.pool())

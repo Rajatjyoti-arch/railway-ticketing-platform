@@ -1,0 +1,17 @@
+{
+  "topology": "host-and-linux-guest",
+  "physical_hosts": 1,
+  "confirmed_before": 1,
+  "confirmed_recovered": 1,
+  "claims_recovered": 2,
+  "paid_recovered": 1,
+  "outbox_recovered": 2,
+  "acknowledged_flush_lsn": "0/313AC90",
+  "old_primary_stopped": true,
+  "new_hold_accepted": true,
+  "quota": "TATKAL",
+  "chart_release_after_recovery": true,
+  "elapsed_to_verified_recovery_seconds": 0.485,
+  "persistent_disk_reboot_verified": true,
+  "elapsed_to_verified_reboot_seconds": 4.059
+}

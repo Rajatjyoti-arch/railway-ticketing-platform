@@ -96,7 +96,7 @@ class Guest:
                 self.put(library, "/usr/lib/" + library.name)
 
     @contextlib.contextmanager
-    def run(self, workload, *, forward="", memory=384):
+    def run(self, workload, *, forward="", memory=384, disk=None):
         init = self.root / "init"
         init.write_text(BOOT + "hostname " + self.name + "\n" + workload)
         init.chmod(0o755)
@@ -111,6 +111,8 @@ class Guest:
                    "-serial", "stdio", "-no-reboot", "-kernel", kernel, "-initrd", str(self.image),
                    "-append", "console=ttyS0 rdinit=/init loglevel=3 net.ifnames=0 panic=1",
                    "-nic", "user,model=e1000" + forward]
+        if disk is not None:
+            command.extend(["-drive", f"file={disk},format=raw,if=virtio,cache=none"])
         with self.log.open("wb") as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
             try:

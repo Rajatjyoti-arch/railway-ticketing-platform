@@ -128,7 +128,9 @@ def main():
             for i, run in enumerate(runs):
                 sql(f"INSERT INTO train_runs VALUES ('{run}','BENCH{i}',CURRENT_DATE,4);"
                     "INSERT INTO seats(run_id,seat_no,travel_class) "
-                    f"SELECT '{run}',generate_series(1,{args.seats}),'{travel_class}';")
+                    f"SELECT '{run}',generate_series(1,{args.seats}),'{travel_class}';"
+                    f"INSERT INTO run_stops(run_id,stop_index,station_code,departure_at) "
+                    f"VALUES ('{run}',0,'START',now()+interval '1 hour');")
                 if args.tatkal:
                     subprocess.run([api, "configure-tatkal", run, travel_class, "0", "3",
                                     *map(str, range(1, args.seats + 1))], env=env, check=True)
@@ -174,6 +176,19 @@ def main():
             assert counts["claims"]==3*counts["bookings"] and counts["outbox"]==2*counts["bookings"],counts
             if args.tatkal:
                 assert int(sql("SELECT count(*) FROM bookings WHERE travel_class='3A' AND quota='TATKAL'")) == counts["bookings"], counts
+            loaders = metrics.values() if args.vm else [metrics]
+
+            def total(metric):
+                return sum(loader.get(metric, {}).get("count", 0) for loader in loaders)
+
+            outcomes = dict(iterations=total("iterations"), checkout_accepted=total("checkout_accepted"),
+                            inventory_unavailable=total("inventory_unavailable"), failed=total("journey_failed"))
+            expected = int(sql(f"""SELECT coalesce(sum(least(registered,{args.seats})),0)
+                FROM (SELECT count(*) registered FROM queue_entries GROUP BY run_id) per_run"""))
+            assert outcomes["iterations"] == counts["registered"] > 0, (outcomes, counts)
+            assert outcomes["failed"] == 0, outcomes
+            assert outcomes["checkout_accepted"] == counts["confirmed_tickets"] == expected, (outcomes, counts, expected)
+            assert outcomes["inventory_unavailable"] == outcomes["iterations"] - expected, (outcomes, expected)
             replica_successful_hold_responses = []
             for endpoint in urls:
                 with urllib.request.urlopen(endpoint+"/metrics",timeout=3) as response:
@@ -189,14 +204,13 @@ def main():
                 process.terminate()
                 process.wait(timeout=10)
             report=dict(runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
-                        audited=counts,metrics=metrics)
+                        audited=counts,outcomes=outcomes,expected_confirmations=expected,metrics=metrics)
             if args.tatkal:
                 report["class"] = travel_class
                 report["quota"] = "TATKAL"
             if args.vm:
                 report["topology"] = {"api_guests": 2, "k6_guests": 2, "postgres_hosts": 1, "physical_hosts": 1}
                 report["successful_hold_responses_by_replica"] = replica_successful_hold_responses
-                assert sum(loader["iterations"]["count"] for loader in metrics.values()) == counts["registered"]
             if args.restore:
                 dump=work/"fixture.dump"
                 subprocess.run(["pg_dump",base,"-Fc","--schema",schema,"-f",dump],check=True)

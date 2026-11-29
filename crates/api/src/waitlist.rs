@@ -81,6 +81,7 @@ impl Reservations {
             return Err(Error::KeyConflict);
         }
         if inserted == 1 {
+            crate::reservation::require_bookable(&mut tx, &request).await?;
             quota::check(&mut tx, owner, &request).await?;
             let capacity: i64 = sqlx::query_scalar(
                 "SELECT greatest(count(*) FILTER(WHERE rac_berth IS NULL),
@@ -113,7 +114,7 @@ impl Reservations {
                     return Err(Error::QuotaWaitlistFull);
                 }
             }
-            admission::redeem(&mut tx, request.run_id, owner, grant).await?;
+            admission::redeem(&mut tx, &request, owner, grant).await?;
         }
         tx.commit().await?;
         Ok(entry)
@@ -177,6 +178,7 @@ impl Reservations {
                 | Err(
                     Error::Unavailable
                     | Error::TransitionConflict
+                    | Error::BookingClosed
                     | Error::QuotaClosed
                     | Error::QuotaIneligible,
                 ) => {}
@@ -253,13 +255,15 @@ impl Reservations {
         if valid != Some(true) {
             return Err(Error::TransitionConflict);
         }
+        crate::reservation::require_bookable(&mut tx, request).await?;
         priority(&mut tx, request, Some(waiter), false).await?;
         if !crate::reservation::claim_group(&mut tx, id, request, false).await? {
             return Err(Error::Unavailable);
         }
         let upgraded = sqlx::query(
             "UPDATE bookings SET shared_berth=false,version=version+1
-             WHERE id=$1 AND (state='CONFIRMED' OR expires_at>clock_timestamp())",
+             WHERE id=$1 AND (state='CONFIRMED' OR expires_at>clock_timestamp())
+               AND booking_cutoff(run_id,from_stop)>clock_timestamp()",
         )
         .bind(id)
         .execute(&mut *tx)
