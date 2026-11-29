@@ -1,11 +1,17 @@
 """Run the k6 spike in a fresh schema, audit each booking and optionally drill a restore."""
 import argparse
+import base64
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shlex
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlencode
@@ -14,11 +20,72 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def ready(url):
+    try:
+        with urllib.request.urlopen(url + "/health/ready", timeout=1):
+            return True
+    except OSError:
+        return False
+
+def vm_apis(work, api, db_url, guests):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import vm_lab
+
+    urls = []
+    for index in range(2):
+        vm = vm_lab.Guest(work, f"rail-api-{index + 1}")
+        vm.program(api)
+        port = vm_lab.free_port()
+        url = f"http://127.0.0.1:{port}"
+        workload = (
+            f"export DATABASE_URL={shlex.quote(vm_lab.guest_url(db_url))}\n"
+            "export BIND_ADDR=0.0.0.0:8080 RUST_LOG=warn MOCK_PAYMENT_OUTCOME=capture\n"
+            f"exec /usr/bin/{shlex.quote(api.name)}\n"
+        )
+        process = guests.enter_context(vm.run(workload, forward=f",hostfwd=tcp:127.0.0.1:{port}-:8080"))
+        vm.wait(process, lambda: ready(url))
+        urls.append(url)
+    return urls
+
+def vm_k6(work, urls, fixture, guests):
+    import vm_lab
+
+    loaders = []
+    k6 = Path(shutil.which("k6"))
+    for index in range(2):
+        vm = vm_lab.Guest(work, f"rail-load-{index + 1}")
+        vm.program(k6)
+        vm.put(ROOT / "bench/spike.js", "/spike.js")
+        users = fixture["users"][256*index:256*(index+1)]
+        (vm.root / "fixture.json").write_text(json.dumps(dict(fixture, users=users)))
+        loaders.append(vm)
+    # The guests have independent networking. Each generator alternates between both API replicas.
+    endpoints = shlex.quote(",".join(vm_lab.guest_url(url) for url in urls))
+    workload = (
+        f"export BASE_URL={endpoints} FIXTURE=/fixture.json SUMMARY=/summary.json\n"
+        "k6 run --no-usage-report --quiet /spike.js\n"
+        "printf 'RAIL_SUMMARY='; base64 -w 0 /summary.json; printf '\\n'\n"
+        "poweroff -f\n"
+    )
+    processes = [guests.enter_context(vm.run(workload)) for vm in loaders]
+    result = {}
+    for vm, process in zip(loaders, processes):
+        process.wait(timeout=110)
+        log = vm.log.read_text(errors="replace")
+        records = [line.removeprefix("RAIL_SUMMARY=") for line in log.splitlines()
+                   if line.startswith("RAIL_SUMMARY=")]
+        if process.returncode or len(records) != 1:
+            raise RuntimeError(f"{vm.name} did not finish successfully:\n{log[-3500:]}")
+        result[vm.name] = json.loads(base64.b64decode(records[0], validate=True))
+    return result
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, choices=[1, 4], default=1)
     parser.add_argument("--seats", type=int, default=256)
     parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--vm", action="store_true", help="Run two API and two k6 Linux guests")
+    parser.add_argument("--tatkal", action="store_true", help="Book configured 3A Tatkal inventory")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.seats < 1:
@@ -33,7 +100,7 @@ def main():
         return subprocess.check_output(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", base], input=statement,
                                        text=True, env=env).strip()
     sql("CREATE SCHEMA " + schema, False)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as guests:
         work = Path(tmp)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -44,28 +111,45 @@ def main():
         env.pop("REDIS_URL", None)
         process = None
         try:
-            process = subprocess.Popen([api], env=env)
-            for _ in range(100):
-                if process.poll() is not None:
-                    raise RuntimeError("API exited before readiness")
-                try:
-                    with urllib.request.urlopen(url+"/health/ready",timeout=1): break
-                except OSError: time.sleep(.1)
-            else: raise TimeoutError("API readiness")
+            if args.vm:
+                urls = vm_apis(work, api, db_url, guests)
+            else:
+                urls = [url]
+                process = subprocess.Popen([api], env=env)
+                for _ in range(100):
+                    if process.poll() is not None:
+                        raise RuntimeError("API exited before readiness")
+                    if ready(url):
+                        break
+                    time.sleep(.1)
+                else: raise TimeoutError("API readiness")
             runs = [str(uuid.uuid4()) for _ in range(args.runs)]
+            travel_class = "3A" if args.tatkal else "SL"
             for i, run in enumerate(runs):
-                sql(f"INSERT INTO train_runs VALUES ('{run}','BENCH{i}','2030-01-01',4);"
-                    f"INSERT INTO seats SELECT '{run}',generate_series(1,{args.seats});")
+                sql(f"INSERT INTO train_runs VALUES ('{run}','BENCH{i}',CURRENT_DATE,4);"
+                    "INSERT INTO seats(run_id,seat_no,travel_class) "
+                    f"SELECT '{run}',generate_series(1,{args.seats}),'{travel_class}';")
+                if args.tatkal:
+                    subprocess.run([api, "configure-tatkal", run, travel_class, "0", "3",
+                                    *map(str, range(1, args.seats + 1))], env=env, check=True)
                 subprocess.run([api,"enable-sale",run,"8","1000"],env=env,check=True)
-            users = [secrets.token_hex(32) for _ in range(256)]
+            users = [secrets.token_hex(32) for _ in range(512 if args.vm else 256)]
             rows = ",".join(f"(sha256(convert_to('{token}','UTF8')),gen_random_uuid(),now()+interval '1 hour')" for token in users)
             sql("INSERT INTO api_sessions VALUES "+rows)
-            fixture = work/"fixture.json"
-            fixture.write_text(json.dumps(dict(runs=runs,users=users)))
-            metrics = work/"summary.json"
-            start=time.monotonic()
-            subprocess.run(["k6","run","--no-usage-report","--quiet",str(ROOT/"bench/spike.js")],
-                           env=dict(os.environ,FIXTURE=str(fixture),SUMMARY=str(metrics),BASE_URL=url),check=True)
+            if args.tatkal:
+                sql("INSERT INTO tatkal_eligible_accounts SELECT owner_id FROM api_sessions")
+            fixture = dict(runs=runs, users=users,
+                           pool={"class": travel_class, "quota": "TATKAL"} if args.tatkal else {})
+            start = time.monotonic()
+            if args.vm:
+                metrics = vm_k6(work, urls, fixture, guests)
+            else:
+                fixture_path = work/"fixture.json"
+                fixture_path.write_text(json.dumps(fixture))
+                summary = work/"summary.json"
+                subprocess.run(["k6","run","--no-usage-report","--quiet",str(ROOT/"bench/spike.js")],
+                               env=dict(os.environ,FIXTURE=str(fixture_path),SUMMARY=str(summary),BASE_URL=url),check=True)
+                metrics = json.loads(summary.read_text())
             for _ in range(100):
                 if sql("SELECT count(*) FROM payments WHERE state='PENDING'") == "0": break
                 time.sleep(.1)
@@ -88,12 +172,31 @@ def main():
             assert counts["confirmed_tickets"]>0 and counts["paid"]==counts["confirmed_tickets"]==counts["bookings"]==counts["redeemed"], counts
             assert counts["incomplete_confirmations"]==counts["conflicting_histories"]==0,counts
             assert counts["claims"]==3*counts["bookings"] and counts["outbox"]==2*counts["bookings"],counts
-            with urllib.request.urlopen(url+"/metrics",timeout=3) as response:
-                assert b'railway_http_duration_seconds_bucket' in response.read()
-            process.terminate()
-            process.wait(timeout=10)
+            if args.tatkal:
+                assert int(sql("SELECT count(*) FROM bookings WHERE travel_class='3A' AND quota='TATKAL'")) == counts["bookings"], counts
+            replica_successful_hold_responses = []
+            for endpoint in urls:
+                with urllib.request.urlopen(endpoint+"/metrics",timeout=3) as response:
+                    scrape = response.read().decode()
+                match = re.search(
+                    r'^railway_http_duration_seconds_count\{route="/v1/holds",status="200"\} (\d+)$',
+                    scrape, re.MULTILINE)
+                assert match, f"{endpoint} did not serve a successful hold"
+                replica_successful_hold_responses.append(int(match[1]))
+            assert sum(replica_successful_hold_responses) == 2 * counts["bookings"]
+            guests.close()
+            if process:
+                process.terminate()
+                process.wait(timeout=10)
             report=dict(runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
-                        audited=counts,metrics=json.loads(metrics.read_text()))
+                        audited=counts,metrics=metrics)
+            if args.tatkal:
+                report["class"] = travel_class
+                report["quota"] = "TATKAL"
+            if args.vm:
+                report["topology"] = {"api_guests": 2, "k6_guests": 2, "postgres_hosts": 1, "physical_hosts": 1}
+                report["successful_hold_responses_by_replica"] = replica_successful_hold_responses
+                assert sum(loader["iterations"]["count"] for loader in metrics.values()) == counts["registered"]
             if args.restore:
                 dump=work/"fixture.dump"
                 subprocess.run(["pg_dump",base,"-Fc","--schema",schema,"-f",dump],check=True)
@@ -109,6 +212,7 @@ def main():
             args.output.write_text(json.dumps(report,indent=2)+"\n")
             print(json.dumps(counts),f"elapsed={elapsed:.2f}s",args.output)
         finally:
+            guests.close()
             if process and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)

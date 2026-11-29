@@ -48,6 +48,29 @@ At `d5bb8c9`, NGINX terminated TLS and split HTTP/1.1 streams evenly across two 
 
 The limiter uses the socket address by default. That puts all NGINX traffic in one bucket per API replica. For the trusted-proxy runs, NGINX overwrote the client address header and the API read it only from the configured socket peer. The generator used 200 Linux loopback source addresses. These tests used a single host and measured replica loss at the application tier. See the [TLS failover results](benchmarks/tls-replica-failover.json) and [reproduction instructions](OPERATIONS.md#tls-edge-failover-drill).
 
+## Linux guest capacity
+
+Two k6 guests sent TCP traffic to two release-mode API guests. Both API replicas handled every train's traffic and used one PostgreSQL 18.7 primary on the host. Each guest had two vCPUs and 384 MiB of RAM. Each k6 guest brought its own synthetic accounts and attempted 3 warm-up bookings/s followed by 18/s at the spike. Each run had four trains with 256 seats each, eight grants/s per train and 32 grants/s globally. The p99 figures come from each loader's own sample.
+
+| Pool | Confirmed | Confirmed/min¹ | Hold p99 by loader | Queue wait p99 by loader | Conflicting seat/segment assignments |
+|---|---:|---:|---:|---:|---:|
+| Sleeper General | 466 | 1,111 | 67.9 / 101.6 ms | 2.79 / 2.81 s | 0 |
+| 3A Tatkal | 464 | 1,074 | 86.6 / 67.3 ms | 3.00 / 2.92 s | 0 |
+
+¹ Normalized by guest launch through payment drain, including guest startup. Each sample took about 25 seconds. Each run had zero dropped k6 iterations and incomplete confirmations. Both API replicas served successful holds and replays. A logical dump of each fixture passed the same audit after restore. Results contain per-loader metrics and per-replica hold responses. [General run](benchmarks/vm-checkout.json) · [Tatkal run](benchmarks/vm-tatkal.json)
+
+The guests provided separate kernels and network stacks on one i7-1360P laptop. Workloads used synthetic sessions and mock payments. Kafka, Redis availability, TLS, inter-machine bandwidth, longer-duration saturation and physical-host failure were outside this checkout spike. For hardware capacity, repeat with at least two physical load generators on separate LAN hosts, a separate edge, and PostgreSQL on its intended network. Measure generator saturation, API and database CPU, pool and lock wait, WAL and storage latency, dropped arrivals, p99 by route, and confirmed throughput. Hold each offered rate long enough to see whether the queue continues growing. Repeat the steady-rate test after removing an API replica.
+
+To reproduce the guest topology, use an x86-64 Linux host with QEMU, KVM, `cpio`, `modinfo`, the matching kernel image and e1000 module, and a static BusyBox with networking and mount applets. Arch Linux's e1000 module also requires `zstd` for unpacking. Provide matching local PostgreSQL tools, k6, and an isolated PostgreSQL TCP instance bound to loopback. The VM standby drill also needs an installed PostgreSQL server and `pg_config`. Set `RAIL_VM_KERNEL` if the running kernel's image lives outside `/usr/lib/modules/$(uname -r)/vmlinuz`.
+
+```sh
+export RAIL_VM_BUSYBOX=/path/to/static/busybox
+export DATABASE_URL=postgres://railway:local-development-only@127.0.0.1:55432/railway
+cargo build --release --locked -p railway-api
+python3 bench/run.py --vm --runs 4 --restore --output /tmp/general-vm.json
+python3 bench/run.py --vm --runs 4 --tatkal --restore --output /tmp/tatkal-vm.json
+```
+
 ## Capacity model
 
 Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. At the tested 16,000 streams per instance, one million simultaneous streams would require at least 63 equally loaded instances before accounting for failure headroom or traffic skew. The local test used HTTP/1.1 over loopback. At 16,000 connections, API RSS alone reached 315 MiB, above the Kubernetes base’s 256 MiB memory limit. TLS, intermediary timeouts, kernel socket memory, shared database capacity and reconnect bursts across hosts need their own measurements. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.

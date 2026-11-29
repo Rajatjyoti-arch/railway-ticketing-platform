@@ -27,9 +27,28 @@ The load runner can exercise a logical backup and restore on a disposable databa
 
 ## Exercise primary loss
 
-Run `python3 scripts/failover-drill.py` as a non-root user with matching PostgreSQL server/client binaries on PATH and a built debug API binary (or `RAILWAY_BIN`). The drill creates isolated clusters with private Unix sockets, enables synchronous remote apply and confirms a paid booking. It stops the old primary immediately, kills the original API, promotes the verified standby and starts the API against it. A replay must return the same confirmed booking, and a rival must receive an inventory conflict.
+Run as a non-root user with matching PostgreSQL server/client binaries on PATH and a built debug API binary or `RAILWAY_BIN`.
 
-On the development laptop the drill recovered one acknowledged booking and its two claims and verified the rival was rejected in 0.341 seconds from initiating the stop. This small, single-host exercise measures manual-sequence primitives. Network partitions, stale client routing, cross-zone latency, quorum selection and remote fencing still require a distributed environment. Entrust failover to a tested cluster manager or managed database before exposing a public sale.
+```sh
+python3 scripts/failover-drill.py
+python3 scripts/failover-drill.py --vm-standby --output /tmp/railway-vm-failover.json
+python3 scripts/failover-drill.py --pitr --output /tmp/railway-pitr.json
+```
+
+The default uses two PostgreSQL processes on private Unix sockets. `--vm-standby` streams WAL over TCP into a Linux guest using the [QEMU prerequisites](CAPACITY.md#linux-guest-capacity). Both wait for a synchronous `remote_apply` standby before confirming a paid booking. The drill stops the old primary immediately, checks that it has stopped, and verifies the standby reached the recorded WAL position before promotion. It restarts the API against the new primary. Replaying the original request returns the same confirmed booking, a rival receives an inventory conflict, and a new request on another train can commit. The audit checks the seat claims, payment and outbox. Operators can then chart the recovered Tatkal pool, close it to fresh Tatkal claims, and retain the original booking.
+
+`--pitr` takes and verifies a physical base backup before creating the booking, archives WAL through a named restore point, deletes the seat claims in the source, then archives that deletion too. It stops the original cluster and brings up the backup at the named point, before the deletion. The same API audit verifies recovery of the booking and its claims.
+
+The [TCP standby drill](benchmarks/vm-failover.json) recovered the acknowledged booking in 0.481 seconds. The [point-in-time recovery drill](benchmarks/pitr.json) restored it in 0.547 seconds. These are fixture timings from initiating the stop to a verified new write. Both exclude detection and intervention time. The PITR archive and the guest were on the development laptop. The two runs establish recovery for the checked booking and restore point.
+
+## Recover on separate infrastructure
+
+For an infrastructure drill, put the writer and standby in distinct failure domains. Keep base backups and a continuous WAL archive in independently recoverable storage and verify WAL coverage and backup integrity. Maintain an incident path that can reach the cluster manager and backup storage during an application outage. Decide the acceptable write pause and recovery targets before changing commit settings. [PostgreSQL standby and failover](https://www.postgresql.org/docs/current/warm-standby-failover.html) · [PostgreSQL continuous archiving](https://www.postgresql.org/docs/current/continuous-archiving.html)
+
+1. Record confirmed booking IDs and the writer timeline and WAL position. Stop admission if the writer's ownership is uncertain. Fence the old writer through the deployment's cluster manager or infrastructure control plane before promoting.
+2. Select the standby on the correct timeline with the required WAL. Promote and move writer traffic. Reconnect workers and pools. Check that the old writer remains isolated and rebuild it from the new timeline before it serves traffic.
+3. For data corruption, choose a WAL restore target before the damaging write and restore into a fresh cluster. Verify quota configuration, a sample of acknowledged bookings and payments, seat claims, and unpublished outbox records. Compare the restored state with reconciliation inputs before resuming checkout and publication.
+4. Attempt booking replay, an overlapping allocation and a fresh booking. Record outage detection, fencing, promotion or restoration, rerouting, and the first successful write. Compare lost acknowledged operations against the recovery target. Repeat with the primary unreachable, the standby unavailable, and the original site inaccessible.
 
 ## Local observability
 

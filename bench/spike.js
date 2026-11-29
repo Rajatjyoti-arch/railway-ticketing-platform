@@ -6,8 +6,8 @@ import {SharedArray} from 'k6/data';
 import {Counter, Trend} from 'k6/metrics';
 
 const users = new SharedArray('accounts', () => JSON.parse(open(__ENV.FIXTURE)).users);
-const runs = JSON.parse(open(__ENV.FIXTURE)).runs;
-const base = __ENV.BASE_URL;
+const {runs, pool} = JSON.parse(open(__ENV.FIXTURE));
+const endpoints = __ENV.BASE_URL.split(',');
 const waits = new Trend('queue_wait_ms', true);
 const holds = new Trend('hold_ms', true);
 const ends = new Counter('journeys');
@@ -25,6 +25,7 @@ export const options = {
 export default function () {
   const index = exec.scenario.iterationInTest + (exec.scenario.name === 'warm' ? 0 : 20);
   const run = runs[index % runs.length];
+  const base = endpoints[Math.floor(index / runs.length) % endpoints.length];
   const headers = {Authorization:'Bearer '+users[index], 'Content-Type':'application/json', 'Idempotency-Key':'spike-'+index};
   function call(method,path,name,body) {
     const response=http.request(method,base+path,body===undefined ? null : JSON.stringify(body),{headers,tags:{name},timeout:'5s'});
@@ -48,7 +49,7 @@ export default function () {
   if(!grant){finish('queue_timeout');return;}
   waits.add(Date.now()-start);
   headers['X-Admission-Grant']=grant;
-  const payload={run_id:run,from_stop:0,to_stop:3,passengers:1};
+  const payload={run_id:run,from_stop:0,to_stop:3,passengers:1,...pool};
   const hold=call('POST','/v1/holds','hold',payload);
   holds.add(hold.timings.duration);
   if(hold.status===409){finish('inventory_conflict');return;}
