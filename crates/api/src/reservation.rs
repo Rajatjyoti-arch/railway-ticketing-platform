@@ -52,6 +52,7 @@ pub enum Error {
     KeyConflict,
     TransitionConflict,
     Database(sqlx::Error),
+    PaymentProvider(crate::payment_provider::ProviderError),
 }
 
 impl From<sqlx::Error> for Error {

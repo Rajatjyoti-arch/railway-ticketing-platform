@@ -14,10 +14,11 @@ import uuid
 
 
 class Stream:
-    def __init__(self, reader, writer, first):
+    def __init__(self, reader, writer, first, upstream):
         self.reader = reader
         self.writer = writer
         self.first = first
+        self.upstream = upstream
 
     async def close(self):
         self.writer.close()
@@ -39,12 +40,12 @@ async def snapshot(reader):
                     return json.loads(line[6:])
 
 
-async def open_stream(port, run, token, index):
+async def open_stream(port, run, token, index, *, tls=None):
     # Spread connections across loopback peers to exercise the stream cap
     # while leaving the ordinary per-IP limiter enabled.
     peer = f"127.0.{1 + index % 200}.1"
     reader, writer = await asyncio.open_connection(
-        "127.0.0.1", port, local_addr=(peer, 0)
+        "127.0.0.1", port, local_addr=(peer, 0), ssl=tls
     )
     try:
         writer.write(
@@ -57,7 +58,12 @@ async def open_stream(port, run, token, index):
         status = int(headers.split(b" ", 2)[1])
         if status == 200:
             assert b"transfer-encoding: chunked" in headers.lower()
-            return status, Stream(reader, writer, await snapshot(reader))
+            upstream = next(
+                (line.split(b":", 1)[1].split(b",")[-1].strip().decode() for line in headers.splitlines()
+                 if line.lower().startswith(b"x-lab-upstream:")),
+                None,
+            )
+            return status, Stream(reader, writer, await snapshot(reader), upstream)
         writer.close()
         await writer.wait_closed()
         return status, None

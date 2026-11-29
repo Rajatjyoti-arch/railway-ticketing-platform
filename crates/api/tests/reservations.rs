@@ -5,6 +5,7 @@ use axum::{
 };
 use railway_api::{
     MIGRATOR, http,
+    payment_provider::{CURRENCY, MockProvider, PaymentOrder, PaymentProvider},
     reservation::{Booking, Error, HoldRequest, Reservations},
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -80,6 +81,10 @@ impl Fixture {
             to_stop: to,
             passengers,
         }
+    }
+
+    fn payments(&self, decline: bool) -> MockProvider {
+        MockProvider::new(self.service.pool().clone(), decline)
     }
 
     async fn count(&self, table: &str) -> i64 {
@@ -420,6 +425,7 @@ async fn http_hold_replay_and_owner_scoping() {
         None,
         Default::default(),
         f.service.pool().clone(),
+        None,
     );
     let token = railway_api::sessions::issue(f.service.pool(), f.owner)
         .await
@@ -479,10 +485,17 @@ async fn checkout_recovers_after_capture_and_refunds_cancelled_ticket_once() {
         f.service.checkout(Uuid::new_v4(), b.id).await,
         Err(Error::NotFound)
     ));
-    f.service.mock_charge(a.attempt_id, false).await.unwrap();
+    f.payments(false)
+        .capture(PaymentOrder {
+            attempt_id: a.attempt_id,
+            amount_minor: a.amount_minor,
+            currency: CURRENCY,
+        })
+        .await
+        .unwrap();
     // Lost response after provider commit. New worker has only durable storage.
     let recovered = Reservations::new(f.service.pool().clone(), 120).unwrap();
-    recovered.payment_tick(true).await.unwrap();
+    recovered.payment_tick(&f.payments(true)).await.unwrap();
     assert_eq!(
         recovered.get(f.owner, b.id).await.unwrap().state,
         "CONFIRMED"
@@ -496,8 +509,8 @@ async fn checkout_recovers_after_capture_and_refunds_cancelled_ticket_once() {
         recovered.checkout(f.owner, b.id).await.unwrap().state,
         "REFUND_PENDING"
     );
-    recovered.payment_tick(false).await.unwrap();
-    recovered.payment_tick(false).await.unwrap();
+    recovered.payment_tick(&f.payments(false)).await.unwrap();
+    recovered.payment_tick(&f.payments(false)).await.unwrap();
     assert_eq!(
         recovered.checkout(f.owner, b.id).await.unwrap().state,
         "REFUNDED"
@@ -518,7 +531,14 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         .await
         .unwrap();
     let a = f.service.checkout(f.owner, b.id).await.unwrap();
-    f.service.mock_charge(a.attempt_id, false).await.unwrap();
+    f.payments(false)
+        .capture(PaymentOrder {
+            attempt_id: a.attempt_id,
+            amount_minor: a.amount_minor,
+            currency: CURRENCY,
+        })
+        .await
+        .unwrap();
     f.force_due(b.id).await;
     f.service.expire_due().await.unwrap();
     let other = f
@@ -532,6 +552,7 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         Some(key.to_vec()),
         Default::default(),
         f.service.pool().clone(),
+        None,
     );
     let payload =
         serde_json::json!({"event_id":Uuid::new_v4(),"attempt_id":a.attempt_id}).to_string();
@@ -550,12 +571,12 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
     }
     assert_eq!(f.count("payment_inbox").await, 1);
-    f.service.payment_tick(false).await.unwrap();
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
     assert_eq!(
         f.service.checkout(f.owner, b.id).await.unwrap().state,
         "REFUND_PENDING"
     );
-    f.service.payment_tick(false).await.unwrap();
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
     assert_eq!(
         f.service.checkout(f.owner, b.id).await.unwrap().state,
         "REFUNDED"
@@ -579,7 +600,7 @@ async fn decline_releases_claims_and_expired_sessions_cannot_book() {
         .await
         .unwrap();
     f.service.checkout(f.owner, b.id).await.unwrap();
-    f.service.payment_tick(true).await.unwrap();
+    f.service.payment_tick(&f.payments(true)).await.unwrap();
     assert_eq!(
         f.service.checkout(f.owner, b.id).await.unwrap().state,
         "FAILED"
@@ -597,6 +618,7 @@ async fn decline_releases_claims_and_expired_sessions_cannot_book() {
         None,
         Default::default(),
         f.service.pool().clone(),
+        None,
     );
     let req = Request::get(format!("/v1/bookings/{}", b.id))
         .header("authorization", format!("Bearer {token}"))
@@ -790,6 +812,7 @@ async fn queue_streams_reconcile_after_listener_restart() {
         None,
         streams.clone(),
         f.service.pool().clone(),
+        None,
     );
     let mut streams_to_read = JoinSet::new();
     for _ in 0..64 {
@@ -963,11 +986,7 @@ async fn two_rac_places_per_berth_upgrade_paid_booking_once() {
         assert!(booking.shared_berth);
         assert_eq!(booking.rac_places[0]["berth"], 1);
         let attempt = f.service.checkout(*owner, id).await.unwrap();
-        f.service
-            .mock_charge(attempt.attempt_id, false)
-            .await
-            .unwrap();
-        f.service.reconcile(attempt.attempt_id).await.unwrap();
+        f.service.payment_tick(&f.payments(false)).await.unwrap();
         ids.push((id, attempt.attempt_id, booking.seat_numbers[0]));
     }
     assert_ne!(ids[0].2, ids[1].2);
@@ -1013,7 +1032,7 @@ async fn two_rac_places_per_berth_upgrade_paid_booking_once() {
             .is_some()
     );
     f.service.cancel(entries[0].0, upgraded.id).await.unwrap();
-    f.service.payment_tick(false).await.unwrap();
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
     assert_eq!(
         f.service
             .checkout(entries[0].0, upgraded.id)
@@ -1075,7 +1094,13 @@ async fn closing_queue_pool_preserves_booking_reads() {
         .connect_lazy(&std::env::var("DATABASE_URL").unwrap())
         .unwrap();
     queue_pool.close().await;
-    let app = http::router(f.service.clone(), None, Default::default(), queue_pool);
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        queue_pool,
+        None,
+    );
     let get = |path: String| {
         Request::get(path)
             .header("authorization", format!("Bearer {token}"))
@@ -1096,5 +1121,147 @@ async fn closing_queue_pool_preserves_booking_reads() {
         .unwrap()
         .status();
     assert_eq!(status, StatusCode::OK);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn verified_identity_issues_sessions_for_one_stable_owner() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let issuer_a = "https://issuer-a.example";
+    let issuer_b = "https://issuer-b.example";
+    let login = railway_api::sessions::issue_for_external_identity;
+    let (first, same, other) = tokio::join!(
+        login(pool, issuer_a, "account"),
+        login(pool, issuer_a, "account"),
+        login(pool, issuer_b, "account"),
+    );
+    let (owner, session) = first.unwrap();
+    let (same_owner, same_session) = same.unwrap();
+    let (other_owner, _) = other.unwrap();
+    assert_eq!(owner, same_owner);
+    assert_ne!(owner, other_owner);
+    assert_ne!(session, same_session);
+    for token in [session, same_session] {
+        assert_eq!(
+            railway_api::sessions::authenticate(pool, &token)
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            owner
+        );
+    }
+    assert_eq!(f.count("external_identities").await, 2);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn unknown_charge_survives_expiry_and_lost_refund_response() {
+    use railway_api::payment_provider::{Observation, ProviderError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct LostResponses {
+        ledger: MockProvider,
+        recovery_visible: AtomicBool,
+        currency_valid: AtomicBool,
+    }
+
+    impl PaymentProvider for LostResponses {
+        async fn capture(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+            self.ledger.capture(order).await?;
+            Err(ProviderError::Unavailable)
+        }
+
+        async fn observe(&self, attempt: Uuid) -> Result<Option<Observation>, ProviderError> {
+            if self.recovery_visible.load(Ordering::Relaxed) {
+                let mut observation = self.ledger.observe(attempt).await?;
+                if let Some(found) = &mut observation
+                    && !self.currency_valid.load(Ordering::Relaxed)
+                {
+                    found.currency = *b"USD";
+                }
+                Ok(observation)
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+            self.ledger.refund(order).await?;
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let f = Fixture::new(1, 120).await;
+    let provider = LostResponses {
+        ledger: f.payments(false),
+        recovery_visible: false.into(),
+        currency_valid: false.into(),
+    };
+    let initial = f
+        .service
+        .hold(f.owner, "before", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let attempt = f.service.checkout(f.owner, initial.id).await.unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT charge_started_at IS NOT NULL AND retry_after>clock_timestamp()
+         FROM payments WHERE attempt_id=$1",
+    )
+    .bind(attempt.attempt_id)
+    .fetch_one(f.service.pool())
+    .await
+    .unwrap();
+    assert!(recorded);
+
+    f.force_due(initial.id).await;
+    f.service.expire_due().await.unwrap();
+    let rival = f
+        .service
+        .hold(f.owner, "after", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let retry = || {
+        sqlx::query("UPDATE payments SET retry_after=now() WHERE attempt_id=$1")
+            .bind(attempt.attempt_id)
+            .execute(f.service.pool())
+    };
+
+    retry().await.unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, initial.id).await.unwrap().state,
+        "PENDING"
+    );
+    provider.recovery_visible.store(true, Ordering::Relaxed);
+    retry().await.unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, initial.id).await.unwrap().state,
+        "PENDING"
+    );
+    provider.currency_valid.store(true, Ordering::Relaxed);
+    retry().await.unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, initial.id).await.unwrap().state,
+        "REFUND_PENDING"
+    );
+    f.service.payment_tick(&provider).await.unwrap();
+    retry().await.unwrap();
+    f.service.payment_tick(&provider).await.unwrap();
+    assert_eq!(
+        f.service.checkout(f.owner, initial.id).await.unwrap().state,
+        "REFUNDED"
+    );
+    assert_eq!(
+        f.service.get(f.owner, rival.id).await.unwrap().state,
+        "HELD"
+    );
+    assert_eq!(f.count("mock_charges").await, 1);
     f.clean().await;
 }

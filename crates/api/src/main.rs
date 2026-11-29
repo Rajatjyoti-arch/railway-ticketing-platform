@@ -95,6 +95,10 @@ async fn main() -> Result<(), WorkerError> {
         .parse()?;
     let streams =
         railway_api::queue_stream::QueueStreams::new(max_streams, Duration::from_secs(max_age))?;
+    let trusted_proxy = std::env::var("TRUSTED_PROXY_IP")
+        .ok()
+        .map(|address| address.parse())
+        .transpose()?;
     let queue_pool = database_pool(5).connect(&database_url).await?;
     let service = Reservations::new(pool.clone(), 120).expect("valid configured hold lifetime");
     let sweeper = service.clone();
@@ -114,9 +118,10 @@ async fn main() -> Result<(), WorkerError> {
         }
     });
     let payments = service.clone();
+    let payment_provider = railway_api::payment_provider::MockProvider::new(pool.clone(), decline);
     let worker = tokio::spawn(async move {
         loop {
-            if let Err(error) = payments.payment_tick(decline).await {
+            if let Err(error) = payments.payment_tick(&payment_provider).await {
                 tracing::error!(?error, "payment reconciliation failed");
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -145,8 +150,14 @@ async fn main() -> Result<(), WorkerError> {
     let notifications = tokio::spawn(async move {
         worker_streams.listen(&listener_pool).await;
     });
-    let app = http::router(service, webhook_key, streams.clone(), queue_pool.clone())
-        .merge(availability::router(pool.clone(), cache));
+    let app = http::router(
+        service,
+        webhook_key,
+        streams.clone(),
+        queue_pool.clone(),
+        trusted_proxy,
+    )
+    .merge(availability::router(pool.clone(), cache));
     let app =
         railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
     let result = axum::serve(

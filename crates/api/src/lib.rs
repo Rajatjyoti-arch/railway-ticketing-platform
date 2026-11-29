@@ -6,6 +6,7 @@ pub mod admission;
 pub mod availability;
 pub mod events;
 pub mod metrics;
+pub mod payment_provider;
 pub mod payments;
 pub mod queue_stream;
 pub mod search;

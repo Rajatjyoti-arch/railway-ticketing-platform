@@ -26,6 +26,7 @@ pub fn router(
     webhook_key: Option<Vec<u8>>,
     streams: crate::queue_stream::QueueStreams,
     queue_pool: sqlx::PgPool,
+    trusted_proxy: Option<std::net::IpAddr>,
 ) -> Router {
     let auth = middleware::from_fn_with_state(service.pool().clone(), authenticate);
     let queue = Router::new()
@@ -40,7 +41,7 @@ pub fn router(
             limit,
         ))
         .layer(middleware::from_fn_with_state(
-            Arc::new(crate::traffic::PeerLimits::default()),
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy)),
             crate::traffic::limit_peer,
         ));
     let protected = Router::new()
@@ -230,6 +231,14 @@ impl IntoResponse for ApiError {
                 "state_conflict",
                 "booking can no longer transition",
             ),
+            Error::PaymentProvider(error) => {
+                tracing::error!(?error, "payment provider unavailable");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "payment_unavailable",
+                    "Retry the original checkout",
+                )
+            }
             Error::Database(error) => {
                 tracing::error!(error = %error, "database operation failed");
                 (

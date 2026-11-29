@@ -52,3 +52,10 @@ cargo run -p railway-api
 The example uses a private Unix socket and a disposable cluster owned by the current user. When the API is stopped, run `pg_ctl -D "$rail_lab/data" -m fast stop`. Redis and Kafka are optional for testing checkout, the waiting room and the reservation core.
 
 A separate local broker-stop drill confirmed a paid booking with Kafka offline. PostgreSQL retained both outbox rows. Restarting the single broker allowed the relay to publish both within 14.8 seconds of restart initiation. The original booking retained its two claims. The time covers a single development broker and its retry lease.
+
+
+## TLS edge failover drill
+
+Run `python3 bench/tls_edge.py --connections 1024` with PostgreSQL, NGINX, OpenSSL and the release binary available locally. Set `NGINX_BIN` to pass a specific binary. The harness starts two API processes and an NGINX TLS listener bound to loopback, trusts a temporary certificate in its clients, and creates a disposable PostgreSQL schema. It holds streams open through the proxy timeout, kills one API replica, and checks queue tickets, grant uniqueness and paid booking completion on the surviving replica. Use `--socket-peer-only` to measure aggregation under the default per-socket-peer rate limit.
+
+`TRUSTED_PROXY_IP` enables the waiting-room limiter to read a single `X-Real-IP` value from one configured socket peer. The proxy must overwrite that header with its observed client address. Keep the API listener behind that trusted peer and use network isolation to protect the trust boundary. Direct traffic from any other peer uses its transport address. An invalid, missing or repeated address from the configured proxy receives HTTP 400.
