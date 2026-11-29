@@ -1,0 +1,55 @@
+{
+  "socket": {
+    "tls_streams": 1024,
+    "streams_per_replica_before_failure": [
+      512,
+      512
+    ],
+    "idle_seconds": 15,
+    "proxy_read_timeout_seconds": 12,
+    "same_ticket_after_replica_loss": 512,
+    "seconds_to_reconnect": 4.577,
+    "bookings_confirmed_during_replica_outage": 16,
+    "seconds_to_confirm_booking_batch": 3.387,
+    "unique_grants": 1024,
+    "seconds_to_deliver_grants": 1.296,
+    "handshake_retries": {
+      "429": 102
+    },
+    "trust_proxy_client_ip": false
+  },
+  "trusted": {
+    "tls_streams": 1024,
+    "streams_per_replica_before_failure": [
+      512,
+      512
+    ],
+    "idle_seconds": 15,
+    "proxy_read_timeout_seconds": 12,
+    "same_ticket_after_replica_loss": 512,
+    "seconds_to_reconnect": 1.52,
+    "bookings_confirmed_during_replica_outage": 16,
+    "seconds_to_confirm_booking_batch": 3.473,
+    "unique_grants": 1024,
+    "seconds_to_deliver_grants": 0.812,
+    "handshake_retries": {},
+    "trust_proxy_client_ip": true
+  },
+  "2048": {
+    "tls_streams": 2048,
+    "streams_per_replica_before_failure": [
+      1024,
+      1024
+    ],
+    "idle_seconds": 15,
+    "proxy_read_timeout_seconds": 12,
+    "same_ticket_after_replica_loss": 1024,
+    "seconds_to_reconnect": 2.668,
+    "bookings_confirmed_during_replica_outage": 16,
+    "seconds_to_confirm_booking_batch": 3.74,
+    "unique_grants": 2048,
+    "seconds_to_deliver_grants": 1.905,
+    "handshake_retries": {},
+    "trust_proxy_client_ip": true
+  }
+}

@@ -36,6 +36,18 @@ Raw data is available for the [8,192-stream run](benchmarks/streams-8192.json) a
 
 The tests used Linux loopback. The sustained generator bound to 200 loopback source addresses and allowed eight concurrent handshakes to exercise the configured stream cap with per-peer enforcement enabled. RSS includes caches and excludes the client, kernel socket buffers and PostgreSQL. The reservation regression suite verifies reconciliation after missed notifications and booking reads with the queue pool closed. See the [queue-depth result](benchmarks/backlog.json).
 
+## Local TLS edge and replica loss
+
+At `d5bb8c9`, NGINX terminated TLS and split HTTP/1.1 streams evenly across two local API processes sharing PostgreSQL. Each cohort stayed open for 15 seconds with a 12-second proxy read timeout, using the API's eight-second heartbeats. The harness then killed one API and started reconnecting its clients while 16 simulated passengers booked an ungated train through the proxy. Reconnected clients kept their original tickets and all waiting clients received distinct grants.
+
+| Live TLS streams | Clients reconnected | Reconnect time | HTTP 429 retries | Confirmed bookings during outage |
+|---:|---:|---:|---:|---:|
+| 1,024 (socket peer) | 512 | 4.577 s | 102 | 16 |
+| 1,024 (trusted proxy) | 512 | 1.520 s | 0 | 16 |
+| 2,048 (trusted proxy) | 1,024 | 2.668 s | 0 | 16 |
+
+The limiter uses the socket address by default. That puts all NGINX traffic in one bucket per API replica. For the trusted-proxy runs, NGINX overwrote the client address header and the API read it only from the configured socket peer. The generator used 200 Linux loopback source addresses. These tests used a single host and measured replica loss at the application tier. See the [TLS failover results](benchmarks/tls-replica-failover.json) and [reproduction instructions](OPERATIONS.md#tls-edge-failover-drill).
+
 ## Capacity model
 
 Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. At the tested 16,000 streams per instance, one million simultaneous streams would require at least 63 equally loaded instances before accounting for failure headroom or traffic skew. The local test used HTTP/1.1 over loopback. At 16,000 connections, API RSS alone reached 315 MiB, above the Kubernetes base’s 256 MiB memory limit. TLS, intermediary timeouts, kernel socket memory, shared database capacity and reconnect bursts across hosts need their own measurements. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.
