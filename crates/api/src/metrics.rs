@@ -37,7 +37,10 @@ async fn record(request: Request, next: Next) -> Response {
         .map(|p| p.as_str().to_owned())
         .unwrap_or_else(|| "unmatched".into());
     let start = std::time::Instant::now();
-    let response = next.run(request).await;
+    let span = tracing::info_span!("http.request",http.route=%route,http.response.status_code=tracing::field::Empty);
+    let response = tracing::Instrument::instrument(next.run(request), span.clone()).await;
+    span.record("http.response.status_code", response.status().as_u16());
+
     HTTP.with_label_values(&[&route, response.status().as_str()])
         .observe(start.elapsed().as_secs_f64());
     response

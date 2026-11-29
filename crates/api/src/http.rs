@@ -21,27 +21,35 @@ use sha2::Sha256;
 use std::{sync::Arc, time::Instant};
 use tokio::sync::Semaphore;
 
-pub fn router(service: Reservations, webhook_key: Option<Vec<u8>>) -> Router {
+pub fn router(
+    service: Reservations,
+    webhook_key: Option<Vec<u8>>,
+    streams: crate::queue_stream::QueueStreams,
+) -> Router {
+    let auth = middleware::from_fn_with_state(service.clone(), authenticate);
     let queue = Router::new()
+        .route("/v1/runs/{id}/queue/challenge", get(challenge))
         .route("/v1/runs/{id}/queue", post(join_queue).get(queue_status))
         .route(
             "/v1/runs/{id}/queue/events",
             get(queue_events).layer(Extension(Arc::new(Semaphore::new(128)))),
         )
+        .layer(Extension(streams))
+        .route_layer(auth.clone())
         .layer(middleware::from_fn_with_state(
             Arc::new(crate::traffic::PeerLimits::default()),
             crate::traffic::limit_peer,
         ));
     let protected = Router::new()
-        .merge(queue)
         .route("/v1/holds", post(hold))
+        .route("/v1/waitlist", post(join_waitlist))
+        .route("/v1/waitlist/{id}", get(waitlist))
+        .route("/v1/waitlist/{id}/cancel", post(withdraw))
         .route("/v1/bookings/{id}", get(booking))
         .route("/v1/bookings/{id}/cancel", post(cancel))
         .route("/v1/bookings/{id}/checkout", post(checkout))
-        .route_layer(middleware::from_fn_with_state(
-            service.clone(),
-            authenticate,
-        ));
+        .route_layer(auth)
+        .merge(queue);
     let mut writes = protected;
     if let Some(key) = webhook_key {
         writes = writes.route(
@@ -187,6 +195,11 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self.0 {
             Error::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid_request", message),
+            Error::ProofRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                "queue_proof_required",
+                "fetch the account-scoped queue challenge",
+            ),
             Error::QueueFull => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",
@@ -226,13 +239,24 @@ impl IntoResponse for ApiError {
     }
 }
 
+async fn challenge(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Path(run): Path<Uuid>,
+) -> Result<Json<crate::admission::Challenge>, ApiError> {
+    Ok(Json(
+        crate::admission::challenge(service.pool(), run, owner).await?,
+    ))
+}
 async fn join_queue(
     State(service): State<Reservations>,
     Extension(owner): Extension<Uuid>,
     Path(run): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<crate::admission::Status>, ApiError> {
+    let proof = headers.get("x-queue-proof").and_then(|h| h.to_str().ok());
     Ok(Json(
-        crate::admission::join(service.pool(), run, owner).await?,
+        crate::admission::join_with_proof(service.pool(), run, owner, proof).await?,
     ))
 }
 async fn queue_status(
@@ -248,6 +272,7 @@ async fn queue_events(
     State(service): State<Reservations>,
     Extension(owner): Extension<Uuid>,
     Extension(slots): Extension<Arc<Semaphore>>,
+    Extension(streams): Extension<crate::queue_stream::QueueStreams>,
     Path(run): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -262,6 +287,7 @@ async fn queue_events(
         .and_then(|h| h.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_owned();
+    let mut updates = streams.subscribe(run, owner);
     let mut current = crate::admission::status(service.pool(), run, owner).await?;
     let stream = async_stream::stream! {
         let _permit=permit;
@@ -275,7 +301,7 @@ async fn queue_events(
                 previous=Some(current);
             }
             if done {break;}
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            if !matches!(tokio::time::timeout_at(deadline,updates.changed()).await,Ok(Ok(()))){break;}
             if tokio::time::Instant::now()>=deadline || !matches!(sessions::authenticate(service.pool(),&token).await,Ok(Some(id)) if id==owner){break;}
             match crate::admission::status(service.pool(),run,owner).await {
                 Ok(status)=>current=status,
@@ -290,4 +316,45 @@ async fn queue_events(
         .headers_mut()
         .insert("cache-control", "no-store".parse().unwrap());
     Ok(response)
+}
+
+async fn join_waitlist(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    axum::extract::Query(options): axum::extract::Query<WaitOptions>,
+    headers: HeaderMap,
+    Json(request): Json<HoldRequest>,
+) -> Result<Json<crate::waitlist::Entry>, ApiError> {
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|h| h.to_str().ok())
+        .ok_or(Error::Invalid("idempotency-key header is required"))?;
+    let grant = headers
+        .get("x-admission-grant")
+        .and_then(|h| h.to_str().ok());
+    Ok(Json(
+        service
+            .join_waitlist(owner, key, request, grant, options.accept_rac)
+            .await?,
+    ))
+}
+async fn waitlist(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<crate::waitlist::Entry>, ApiError> {
+    Ok(Json(service.waitlist_status(owner, id).await?))
+}
+async fn withdraw(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<crate::waitlist::Entry>, ApiError> {
+    Ok(Json(service.withdraw(owner, id).await?))
+}
+
+#[derive(serde::Deserialize)]
+struct WaitOptions {
+    #[serde(default)]
+    accept_rac: bool,
 }

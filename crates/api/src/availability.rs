@@ -150,7 +150,7 @@ async fn read(
     };
     let result: Result<Option<(i32, i64, chrono::DateTime<chrono::Utc>)>, _> = sqlx::query_as(
         "SELECT r.stop_count, (
-             SELECT count(*) FROM seats s WHERE s.run_id=r.id
+             SELECT count(*) FROM seats s WHERE s.run_id=r.id AND s.rac_berth IS NULL
                AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id
                    AND c.seat_no=s.seat_no AND c.segment >= $2 AND c.segment < $3)
          ), statement_timestamp() FROM train_runs r WHERE r.id=$1",

@@ -10,14 +10,7 @@ use std::{net::SocketAddr, time::Duration};
 
 #[tokio::main]
 async fn main() -> Result<(), WorkerError> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "railway_api=info".into()),
-        )
-        .with_writer(std::io::stderr)
-        .json()
-        .init();
+    let _telemetry = railway_api::telemetry::Telemetry::init()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let topic = std::env::var("KAFKA_TOPIC").unwrap_or_else(|_| "railway.booking.v1".into());
     if args == ["project-availability"] {
@@ -76,17 +69,25 @@ async fn main() -> Result<(), WorkerError> {
         );
         return Ok(());
     }
-    if let [command, run, rate, capacity] = &args[..]
+    if let [command, run, rate, capacity, opening @ ..] = &args[..]
         && command == "enable-sale"
+        && opening.len() <= 1
     {
-        railway_api::admission::enable(&pool, run.parse()?, rate.parse()?, capacity.parse()?)
-            .await
-            .map_err(|e| format!("sale configuration failed: {e:?}"))?;
+        let opens_at = opening.first().map(|time| time.parse()).transpose()?;
+        railway_api::admission::configure(
+            &pool,
+            run.parse()?,
+            rate.parse()?,
+            capacity.parse()?,
+            opens_at,
+        )
+        .await
+        .map_err(|e| format!("sale configuration failed: {e:?}"))?;
         return Ok(());
     }
     if !args.is_empty() {
         return Err(
-            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY | publish-outbox | project-availability]"
+            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -108,6 +109,9 @@ async fn main() -> Result<(), WorkerError> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            if let Err(error) = sweeper.promote_waiters().await {
+                tracing::error!(?error, "waitlist promotion failed");
+            }
             match sweeper.expire_due().await {
                 Ok(count) if count > 0 => tracing::info!(count, "holds expired"),
                 Err(error) => tracing::error!(?error, "expiry pass failed"),
@@ -142,14 +146,24 @@ async fn main() -> Result<(), WorkerError> {
         .ok()
         .map(|url| AvailabilityCache::new(&url))
         .transpose()?;
-    let app = http::router(service, webhook_key).merge(availability::router(pool.clone(), cache));
-    let app = railway_api::metrics::instrument(app);
+    let streams = railway_api::queue_stream::QueueStreams::default();
+    let listener_pool = pool.clone();
+    let worker_streams = streams.clone();
+    let notifications = tokio::spawn(async move {
+        worker_streams.listen(&listener_pool).await;
+    });
+    let app = http::router(service, webhook_key, streams)
+        .merge(availability::router(pool.clone(), cache));
+    let app =
+        railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown())
     .await;
+    notifications.abort();
+    let _ = notifications.await;
     admission_worker.abort();
     let _ = admission_worker.await;
     worker.abort();

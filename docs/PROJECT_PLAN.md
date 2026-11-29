@@ -44,13 +44,18 @@ External payment, real passenger data, regulatory compliance, and production ope
 
 Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.
 
-### Progress — 2026-11-28
+### Progress — 2026-11-29
 
 - Foundation: local tooling, GitHub repository, CI, dependency containers and the Rust workspace are operational.
 - PostgreSQL enforces seat ownership per train run and route segment. Group holds, idempotent requests, owner-scoped reads, cancellation, expiry and outbox writes are implemented. See the [reservation contract](RESERVATION_CORE.md).
 - The API authenticates local bearer sessions and bounds concurrent business requests. Each booking has one mock payment attempt. Signed callbacks and background reconciliation can settle an attempt. A captured payment for a released seat creates a refund obligation.
 - The reservation suite covers contention, route overlap, checkout and ownership against PostgreSQL. A separate HTTP test kills the API after checkout, restarts it, retries checkout and verifies confirmation, cancellation and refund.
-- The outbox relay now publishes committed booking versions to Kafka. Availability reads use a Redis cache per train and itinerary, with invalidation on delivery and lazy rebuild from PostgreSQL. The recovery test kills a relay after broker acknowledgement, observes duplicate delivery and removes the fixture’s cached data while the booking remains active. Operational metrics and traces, catalog mutation rules, external identity, provider network faults, replicated storage, waiting-room fairness and measured capacity remain open.
+- The outbox relay now publishes committed booking versions to Kafka. Availability reads use a Redis cache per train and itinerary, with invalidation on delivery and lazy rebuild from PostgreSQL. The recovery test kills a relay after broker acknowledgement, observes duplicate delivery and removes the fixture’s cached data while the booking remains active.
+
+- Gated train runs enforce durable FIFO admission, expiring account-scoped grants, a shared global rate and a per-run rate. Queue events use a shared listener with durable refresh on reconnect. Optional per-sale proof-of-work adds friction to new joins.
+- The local product supports station search, ordinary group bookings, waitlist offers, optional RAC shared berths and transactional upgrades with the original payment. RAC inventory occupies a dedicated coach in this simulation.
+- Local k6 spike results, a logical restore audit and a synchronous standby promotion drill are recorded in the [capacity report](CAPACITY.md) and [operations guide](OPERATIONS.md). A disposable kind rollout passed. Further deployments are deferred by owner request.
+- Open production decisions include identity and payment providers, actual railway quota policy, an external SLO, independent load generators and a target failure domain. The public release is a tested local prototype.
 
 ### 0. Foundation and specification
 

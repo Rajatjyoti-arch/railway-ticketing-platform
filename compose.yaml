@@ -42,6 +42,28 @@ services:
     volumes:
       - redpanda_data:/var/lib/redpanda/data
 
+  prometheus:
+    profiles: ["observe"]
+    image: docker.io/prom/prometheus:v3.5.0
+    network_mode: host
+    command: ["--config.file=/etc/prometheus/railway.yaml", "--web.listen-address=127.0.0.1:19090"]
+    volumes:
+      - ./ops/observability/prometheus.yaml:/etc/prometheus/railway.yaml:ro
+
+  grafana:
+    profiles: ["observe"]
+    image: docker.io/grafana/grafana:12.4.3
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: "127.0.0.1"
+      GF_SERVER_HTTP_PORT: "13000"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+    volumes:
+      - ./ops/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/observability/grafana/dashboards:/var/lib/grafana/railway-dashboards:ro
+
 volumes:
   postgres_data:
   redis_data:

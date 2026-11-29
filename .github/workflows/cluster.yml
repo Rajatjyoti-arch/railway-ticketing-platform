@@ -1,7 +1,5 @@
 name: Kubernetes smoke
 on:
-  push:
-    paths: ['Dockerfile', 'ops/k8s/**', '.github/workflows/cluster.yml', 'crates/**', 'Cargo.*']
   workflow_dispatch:
 permissions:
   contents: read

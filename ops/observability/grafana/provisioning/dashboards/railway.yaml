@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: Railway
+    type: file
+    options:
+      path: /var/lib/grafana/railway-dashboards

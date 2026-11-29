@@ -28,6 +28,8 @@ pub struct BookingSnapshot {
     pub to_stop: i32,
     pub state: String,
     pub seats: Vec<i32>,
+    #[serde(default)]
+    pub shared_berth: bool,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -70,6 +72,7 @@ impl Relay {
         ).bind(token).fetch_optional(&self.pool).await?)
     }
 
+    #[tracing::instrument(name = "outbox.publish", skip_all)]
     async fn publish(&self, event: &BookingEvent) -> Result<(), WorkerError> {
         let key = event.payload.run_id.to_string();
         let bytes = serde_json::to_vec(event)?;

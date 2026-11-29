@@ -37,6 +37,8 @@ pub struct Booking {
     pub version: i64,
     pub expires_at: DateTime<Utc>,
     pub seat_numbers: Vec<i32>,
+    pub shared_berth: bool,
+    pub rac_places: serde_json::Value,
 }
 
 #[derive(Debug)]
@@ -45,6 +47,7 @@ pub enum Error {
     NotFound,
     Unavailable,
     QueueFull,
+    ProofRequired,
     AdmissionRequired,
     KeyConflict,
     TransitionConflict,
@@ -94,6 +97,22 @@ impl Reservations {
         request: HoldRequest,
         grant: Option<&str>,
     ) -> Result<Booking, Error> {
+        if key.starts_with('\u{1f}') {
+            return Err(Error::Invalid("idempotency key uses a reserved prefix"));
+        }
+        self.allocate(owner, key, request, grant, None, false).await
+    }
+
+    #[tracing::instrument(name = "inventory.allocate", skip_all)]
+    pub(crate) async fn allocate(
+        &self,
+        owner: Uuid,
+        key: &str,
+        request: HoldRequest,
+        grant: Option<&str>,
+        waiter: Option<Uuid>,
+        shared: bool,
+    ) -> Result<Booking, Error> {
         request.validate()?;
         if key.is_empty() || key.len() > 128 || !key.is_ascii() {
             return Err(Error::Invalid(
@@ -121,8 +140,8 @@ impl Reservations {
             let id = Uuid::new_v4();
             let inserted = sqlx::query(
                 "INSERT INTO bookings (id, owner_id, idempotency_key, request, run_id,
-                 from_stop, to_stop, passengers, state, expires_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'HELD',
+                 from_stop, to_stop, passengers, state, shared_berth,expires_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'HELD',$10,
                          clock_timestamp() + make_interval(secs => $9::double precision))
                  ON CONFLICT (owner_id, idempotency_key) DO NOTHING",
             )
@@ -135,6 +154,7 @@ impl Reservations {
             .bind(request.to_stop)
             .bind(request.passengers)
             .bind(f64::from(self.hold_seconds))
+            .bind(shared)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -152,47 +172,11 @@ impl Reservations {
                 tx.commit().await?;
                 return self.get(owner, existing_id).await;
             }
-            crate::admission::redeem(&mut tx, request.run_id, owner, grant).await?;
-            let seats: Vec<i32> = sqlx::query_scalar(
-                "SELECT s.seat_no FROM seats s WHERE s.run_id = $1 AND NOT EXISTS (
-                    SELECT 1 FROM seat_segment_claims c WHERE c.run_id = s.run_id
-                    AND c.seat_no = s.seat_no AND c.segment >= $2 AND c.segment < $3)
-                 ORDER BY s.seat_no LIMIT $4",
-            )
-            .bind(request.run_id)
-            .bind(request.from_stop)
-            .bind(request.to_stop)
-            .bind(i64::from(request.passengers))
-            .fetch_all(&mut *tx)
-            .await?;
-            if seats.len() != request.passengers as usize {
-                return Err(Error::Unavailable);
+            crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
+            if waiter.is_none() {
+                crate::admission::redeem(&mut tx, request.run_id, owner, grant).await?;
             }
-            sqlx::query(
-                "INSERT INTO booking_seats (booking_id, run_id, seat_no)
-                         SELECT $1, $2, unnest($3::integer[])",
-            )
-            .bind(id)
-            .bind(request.run_id)
-            .bind(&seats)
-            .execute(&mut *tx)
-            .await?;
-            let claimed = sqlx::query(
-                "INSERT INTO seat_segment_claims (booking_id, run_id, seat_no, segment)
-                 SELECT $1, $2, s, g FROM unnest($3::integer[]) s,
-                 generate_series($4::integer, $5::integer - 1) g
-                 ORDER BY s, g ON CONFLICT (run_id, seat_no, segment) DO NOTHING",
-            )
-            .bind(id)
-            .bind(request.run_id)
-            .bind(&seats)
-            .bind(request.from_stop)
-            .bind(request.to_stop)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            let required = (request.passengers * (request.to_stop - request.from_stop)) as u64;
-            if claimed != required {
+            if !claim_group(&mut tx, id, &request, shared).await? {
                 tx.rollback().await?;
                 tokio::task::yield_now().await;
                 continue;
@@ -206,6 +190,15 @@ impl Reservations {
             .bind(f64::from(self.hold_seconds))
             .execute(&mut *tx)
             .await?;
+            if let Some(waiter) = waiter {
+                sqlx::query(
+                    "UPDATE waitlist_entries SET state='OFFERED',booking_id=$2 WHERE id=$1",
+                )
+                .bind(waiter)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
             emit(&mut tx, id, "BookingHeld").await?;
             tx.commit().await?;
             return self.get(owner, id).await;
@@ -216,8 +209,11 @@ impl Reservations {
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         sqlx::query_as(
             "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state,
-                    b.version, b.expires_at,
-                    ARRAY(SELECT seat_no FROM booking_seats WHERE booking_id = b.id ORDER BY seat_no) AS seat_numbers
+                    b.version, b.expires_at,b.shared_berth,
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object('seat_no',s.seat_no,'berth',s.rac_berth,'half',s.rac_half) ORDER BY s.seat_no)
+                        FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
+                        WHERE bs.booking_id=b.id AND b.shared_berth AND s.rac_berth IS NOT NULL),'[]'::jsonb) AS rac_places,
+                    ARRAY(SELECT bs.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no) WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth ORDER BY bs.seat_no) AS seat_numbers
              FROM bookings b WHERE b.id = $1 AND b.owner_id = $2"
         ).bind(id).bind(owner).fetch_optional(&self.pool).await?.ok_or(Error::NotFound)
     }
@@ -313,6 +309,55 @@ impl Reservations {
     }
 }
 
+pub(crate) async fn claim_group(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    request: &HoldRequest,
+    shared: bool,
+) -> Result<bool, Error> {
+    let seats: Vec<i32> = sqlx::query_scalar(
+                "SELECT s.seat_no FROM seats s WHERE s.run_id = $1 AND (s.rac_berth IS NOT NULL)=$5 AND NOT EXISTS (
+                    SELECT 1 FROM seat_segment_claims c WHERE c.run_id = s.run_id
+                    AND c.seat_no = s.seat_no AND c.segment >= $2 AND c.segment < $3)
+                 ORDER BY s.seat_no LIMIT $4",
+            )
+            .bind(request.run_id)
+            .bind(request.from_stop)
+            .bind(request.to_stop)
+            .bind(i64::from(request.passengers))
+            .bind(shared)
+            .fetch_all(&mut **tx)
+            .await?;
+    if seats.len() != request.passengers as usize {
+        return Err(Error::Unavailable);
+    }
+    sqlx::query(
+        "INSERT INTO booking_seats (booking_id, run_id, seat_no)
+                         SELECT $1, $2, unnest($3::integer[])",
+    )
+    .bind(id)
+    .bind(request.run_id)
+    .bind(&seats)
+    .execute(&mut **tx)
+    .await?;
+    let claimed = sqlx::query(
+        "INSERT INTO seat_segment_claims (booking_id, run_id, seat_no, segment)
+                 SELECT $1, $2, s, g FROM unnest($3::integer[]) s,
+                 generate_series($4::integer, $5::integer - 1) g
+                 ORDER BY s, g ON CONFLICT (run_id, seat_no, segment) DO NOTHING",
+    )
+    .bind(id)
+    .bind(request.run_id)
+    .bind(&seats)
+    .bind(request.from_stop)
+    .bind(request.to_stop)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let required = (request.passengers * (request.to_stop - request.from_stop)) as u64;
+    Ok(claimed == required)
+}
+
 pub(crate) async fn transition(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -334,14 +379,18 @@ pub(crate) async fn transition(
     emit(tx, id, event).await
 }
 
-async fn emit(tx: &mut Transaction<'_, Postgres>, id: Uuid, event: &str) -> Result<(), Error> {
+pub(crate) async fn emit(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    event: &str,
+) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO outbox_events (event_id, booking_id, aggregate_version, event_type, payload)
          SELECT $1, b.id, b.version, $2,
            jsonb_build_object('booking_id', b.id, 'state', b.state, 'version', b.version,
              'run_id', b.run_id, 'from_stop', b.from_stop, 'to_stop', b.to_stop,
-             'expires_at', b.expires_at,
-             'seats', ARRAY(SELECT seat_no FROM booking_seats WHERE booking_id = b.id ORDER BY seat_no))
+             'expires_at', b.expires_at, 'shared_berth', b.shared_berth,
+             'seats', ARRAY(SELECT bs.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no) WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth ORDER BY bs.seat_no))
          FROM bookings b WHERE b.id = $3"
     ).bind(Uuid::new_v4()).bind(event).bind(id).execute(&mut **tx).await?;
     Ok(())

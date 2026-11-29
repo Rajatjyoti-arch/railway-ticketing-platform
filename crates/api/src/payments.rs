@@ -12,6 +12,7 @@ pub struct Payment {
 }
 
 impl Reservations {
+    #[tracing::instrument(name = "payment.checkout", skip_all)]
     pub async fn checkout(&self, owner: Uuid, id: Uuid) -> Result<Payment, Error> {
         let mut tx = self.pool().begin().await?;
         let (state, passengers): (String, i32) = sqlx::query_as(
@@ -84,6 +85,7 @@ impl Reservations {
         Ok(())
     }
 
+    #[tracing::instrument(name = "payment.reconcile", skip_all)]
     pub async fn reconcile(&self, attempt: Uuid) -> Result<(), Error> {
         let mut tx = self.pool().begin().await?;
         // All paths acquire the booking lock before updating the payment row.

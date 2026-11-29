@@ -142,6 +142,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$R
 curl -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$RUN_ID/queue/events"
 ```
 
+Append an RFC 3339 timestamp such as `2030-01-01T10:00:00+05:30` to the enable command to open admission at a scheduled time. Customers may join before opening. The dispatcher starts issuing grants at or after the configured time. Tickets are ordered by assigned sequence and reconnects preserve that sequence.
+
 The initial POST joins or resumes the owner's ticket. GET on the same URL returns current state. The events endpoint streams snapshots, coalesces unchanged states and sends heartbeats. Reconnect with the same session to read the durable state. When admitted, send the returned `grant` in `X-Admission-Grant` with the hold request. A successful hold consumes the grant in its seat allocation transaction. A retry of the same successful request returns its booking. Unused grants expire after 30 seconds. Rejoining after expiry places the owner at the tail. Each account can create one successful booking per gated run.
 
 The dispatcher chooses the oldest eligible tickets, with a per-run allowance and a global allowance of 32 grants per database-clock second shared by all API replicas. Adjacent windows can admit a burst near their boundary. Queue state and the signing key survive restarts in Postgres. Local abuse controls include per-account registration, a 120 queue request/second transport-peer limit per API instance, 32 concurrent business requests and up to 128 SSE streams per instance. Deployments behind a proxy see the proxy as the peer. Large public sales need edge enforcement and a measured waiting-room tier.
@@ -149,3 +151,17 @@ The dispatcher chooses the oldest eligible tickets, with a per-run allowance and
 `GET /metrics` exports Prometheus request-duration histograms labeled by route template and response status. SSE duration measures the time to send the headers. Keep metrics on an internal route. See the [deployment and recovery guide](docs/OPERATIONS.md).
 
 The [capacity report](docs/CAPACITY.md) gives measured hot-train, distributed and sold-out results with the k6 harness and its audit. The [design evidence](docs/DESIGN_EVIDENCE.md) connects public flash-sale behavior to architecture decisions.
+
+## Search, waitlist and shared berths
+
+Search accepts uppercase station codes and the train's origin date. Results contain the stop indices to use for holds and an opaque run UUID. Follow the returned `next_after` UUID with `after` for another page. For repeated stations on one run, search returns the earliest valid boarding–destination pair.
+
+```sh
+curl 'http://127.0.0.1:8080/v1/search?from=NDLS&to=HWH&origin_date=2030-01-01'
+```
+
+A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service can offer the entire group a normal hold. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
+
+Add `?accept_rac=true` to the waitlist request to accept a shared berth in the demo's dedicated RAC coach. Each RAC berth has two separately claimable places per route segment. `shared_berth` and `rac_places` in the booking identify the accommodation. The demo charges the same fixed fare. An upgrade atomically acquires full seats and releases shared claims, preserves the booking, payment and original deadline, and emits one versioned event. For overlapping journeys, older eligible entries take precedence for their resource type. Disjoint trips may proceed. Head-of-line blocking of smaller groups is an explicit fairness choice.
+
+Operators can set `sales.proof_bits` to a value from 0 to 22. Zero disables the challenge. On HTTP 428, read `GET /v1/runs/{id}/queue/challenge` using the same session. For the advertised window, SHA-256 of the 32 decoded challenge bytes followed by an unsigned big-endian 64-bit nonce must have at least the requested number of leading zero bits. Submit `window.nonce` as decimal integers in `X-Queue-Proof`. Reconnecting to an existing waiting or admitted ticket preserves its place. A public rollout would need an accessible alternative to client computation.

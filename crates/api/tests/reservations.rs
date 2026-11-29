@@ -415,7 +415,7 @@ async fn failed_outbox_write_rolls_back_entire_hold() {
 #[ignore = "requires PostgreSQL"]
 async fn http_hold_replay_and_owner_scoping() {
     let f = Fixture::new(2, 120).await;
-    let app = http::router(f.service.clone(), None);
+    let app = http::router(f.service.clone(), None, Default::default());
     let token = railway_api::sessions::issue(f.service.pool(), f.owner)
         .await
         .unwrap();
@@ -522,7 +522,7 @@ async fn late_capture_and_replayed_webhooks_preserve_new_owner() {
         .await
         .unwrap();
     let key = [9; 32];
-    let app = http::router(f.service.clone(), Some(key.to_vec()));
+    let app = http::router(f.service.clone(), Some(key.to_vec()), Default::default());
     let payload =
         serde_json::json!({"event_id":Uuid::new_v4(),"attempt_id":a.attempt_id}).to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
@@ -582,7 +582,7 @@ async fn decline_releases_claims_and_expired_sessions_cannot_book() {
         .execute(f.service.pool())
         .await
         .unwrap();
-    let app = http::router(f.service.clone(), None);
+    let app = http::router(f.service.clone(), None, Default::default());
     let req = Request::get(format!("/v1/bookings/{}", b.id))
         .header("authorization", format!("Bearer {token}"))
         .header("x-user-id", f.owner.to_string())
@@ -759,5 +759,283 @@ async fn admission_burst_reconnect_fencing_and_retry() {
     let tail = join(pool, second, f.owner).await.unwrap();
     assert_eq!(tail.state, "WAITING");
     assert!(tail.ticket > first.ticket);
+    f.clean().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn queue_streams_reconcile_after_listener_restart() {
+    use railway_api::{admission, queue_stream::QueueStreams};
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    admission::enable(pool, f.run, 32, 64).await.unwrap();
+    let streams = QueueStreams::default();
+    let app = http::router(f.service.clone(), None, streams.clone());
+    let mut streams_to_read = JoinSet::new();
+    for _ in 0..64 {
+        let owner = Uuid::new_v4();
+        let session = railway_api::sessions::issue(pool, owner).await.unwrap();
+        let joined = admission::join(pool, f.run, owner).await.unwrap();
+        let request = Request::get(format!("/v1/runs/{}/queue/events", f.run))
+            .header("authorization", format!("Bearer {session}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        streams_to_read.spawn(async move {
+            let body = to_bytes(response.into_body(), 8192).await.unwrap();
+            let states: String = String::from_utf8(body.to_vec()).unwrap();
+            let messages: Vec<serde_json::Value> = states
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str(data).unwrap())
+                .collect();
+            assert_eq!(messages.first().unwrap()["state"], "WAITING");
+            assert_eq!(messages.last().unwrap()["state"], "ADMITTED");
+            assert_eq!(messages.last().unwrap()["ticket"], joined.ticket);
+        });
+    }
+    // The first committed batch deliberately has no listener. LISTEN startup
+    // reconciliation must recover those notifications solely from durable state.
+    assert_eq!(admission::admit(pool).await.unwrap(), 32);
+    let worker_streams = streams.clone();
+    let listen_pool = pool.clone();
+    let listener = tokio::spawn(async move {
+        worker_streams.listen(&listen_pool).await;
+    });
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(admission::admit(pool).await.unwrap(), 32);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while let Some(done) = streams_to_read.join_next().await {
+            done.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    listener.abort();
+    let _ = listener.await;
+    f.clean().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn released_seats_respect_waitlist_priority_and_group_atomicity() {
+    let f = Fixture::new(2, 120).await;
+    let owner = Uuid::new_v4();
+    let occupied = f
+        .service
+        .hold(owner, "occupied", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let head = f
+        .service
+        .join_waitlist(f.owner, "first", f.request(0, 2, 2), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        head.id,
+        f.service
+            .join_waitlist(f.owner, "first", f.request(0, 2, 2), None, false)
+            .await
+            .unwrap()
+            .id
+    );
+    let tail = f
+        .service
+        .join_waitlist(owner, "second", f.request(1, 2, 1), None, false)
+        .await
+        .unwrap();
+    f.service.promote_waiters().await.unwrap();
+    assert_eq!(
+        f.service
+            .waitlist_status(f.owner, head.id)
+            .await
+            .unwrap()
+            .state,
+        "WAITING"
+    );
+    let disjoint = f
+        .service
+        .hold(owner, "other leg", f.request(2, 3, 1))
+        .await
+        .unwrap();
+    f.service.cancel(owner, occupied.id).await.unwrap();
+    assert!(matches!(
+        f.service.hold(owner, "bypass", f.request(0, 1, 1)).await,
+        Err(Error::Unavailable)
+    ));
+    let (a, b) = tokio::join!(f.service.promote_waiters(), f.service.promote_waiters());
+    a.unwrap();
+    b.unwrap();
+    let offered = f.service.waitlist_status(f.owner, head.id).await.unwrap();
+    let booking_id = offered.booking_id.unwrap();
+    assert_eq!(
+        f.service
+            .get(f.owner, booking_id)
+            .await
+            .unwrap()
+            .seat_numbers
+            .len(),
+        2
+    );
+    assert!(matches!(
+        f.service.withdraw(f.owner, head.id).await,
+        Err(Error::TransitionConflict)
+    ));
+    assert_eq!(
+        f.service.withdraw(owner, tail.id).await.unwrap().state,
+        "CANCELLED"
+    );
+    f.service.cancel(f.owner, booking_id).await.unwrap();
+    f.service.promote_waiters().await.unwrap();
+    assert_eq!(
+        f.service
+            .waitlist_status(owner, tail.id)
+            .await
+            .unwrap()
+            .state,
+        "CANCELLED"
+    );
+    assert_eq!(
+        f.service.get(owner, disjoint.id).await.unwrap().state,
+        "HELD"
+    );
+    f.clean().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn two_rac_places_per_berth_upgrade_paid_booking_once() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    sqlx::query("INSERT INTO seats VALUES ($1,101,1,1),($1,102,1,2)")
+        .bind(f.run)
+        .execute(pool)
+        .await
+        .unwrap();
+    let occupied = f
+        .service
+        .hold(f.owner, "ordinary", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    let mut entries = Vec::new();
+    for _ in 0..3 {
+        let owner = Uuid::new_v4();
+        let entry = f
+            .service
+            .join_waitlist(owner, "queue", f.request(0, 3, 1), None, true)
+            .await
+            .unwrap();
+        entries.push((owner, entry.id));
+    }
+    for _ in 0..3 {
+        f.service.promote_waiters().await.unwrap();
+    }
+    let mut ids = Vec::new();
+    for (index, (owner, entry)) in entries.iter().enumerate() {
+        let current = f.service.waitlist_status(*owner, *entry).await.unwrap();
+        if index == 2 {
+            assert_eq!(current.state, "WAITING");
+            continue;
+        }
+        let id = current.booking_id.unwrap();
+        let booking = f.service.get(*owner, id).await.unwrap();
+        assert!(booking.shared_berth);
+        assert_eq!(booking.rac_places[0]["berth"], 1);
+        let attempt = f.service.checkout(*owner, id).await.unwrap();
+        f.service
+            .mock_charge(attempt.attempt_id, false)
+            .await
+            .unwrap();
+        f.service.reconcile(attempt.attempt_id).await.unwrap();
+        ids.push((id, attempt.attempt_id, booking.seat_numbers[0]));
+    }
+    assert_ne!(ids[0].2, ids[1].2);
+    f.service.cancel(f.owner, occupied.id).await.unwrap();
+    assert!(matches!(
+        f.service.hold(f.owner, "skip", f.request(0, 3, 1)).await,
+        Err(Error::Unavailable)
+    ));
+    let (a, b) = tokio::join!(f.service.promote_waiters(), f.service.promote_waiters());
+    a.unwrap();
+    b.unwrap();
+    let upgraded = f.service.get(entries[0].0, ids[0].0).await.unwrap();
+    assert_eq!(upgraded.state, "CONFIRMED");
+    assert!(!upgraded.shared_berth);
+    assert_eq!(upgraded.seat_numbers, vec![1]);
+    assert_eq!(upgraded.rac_places, serde_json::json!([]));
+    assert!(
+        f.service
+            .get(entries[1].0, ids[1].0)
+            .await
+            .unwrap()
+            .shared_berth
+    );
+    let attempt = f.service.checkout(entries[0].0, upgraded.id).await.unwrap();
+    assert_eq!(attempt.attempt_id, ids[0].1);
+    assert_eq!(attempt.state, "PAID");
+    assert_eq!(f.count("mock_charges").await, 2);
+    let upgrades: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE booking_id=$1 AND event_type='RacUpgraded'",
+    )
+    .bind(upgraded.id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(upgrades, 1);
+    f.service.promote_waiters().await.unwrap();
+    assert!(
+        f.service
+            .waitlist_status(entries[2].0, entries[2].1)
+            .await
+            .unwrap()
+            .booking_id
+            .is_some()
+    );
+    f.service.cancel(entries[0].0, upgraded.id).await.unwrap();
+    f.service.payment_tick(false).await.unwrap();
+    assert_eq!(
+        f.service
+            .checkout(entries[0].0, upgraded.id)
+            .await
+            .unwrap()
+            .state,
+        "REFUNDED"
+    );
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn scheduled_sale_accepts_joins_before_opening_and_grants_afterward() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let later = chrono::Utc::now() + chrono::Duration::minutes(5);
+    railway_api::admission::configure(pool, f.run, 1, 10, Some(later))
+        .await
+        .unwrap();
+    let joined = railway_api::admission::join(pool, f.run, f.owner)
+        .await
+        .unwrap();
+    assert_eq!(joined.state, "WAITING");
+    assert_eq!(
+        joined.opens_at.unwrap().timestamp_millis(),
+        later.timestamp_millis()
+    );
+    assert_eq!(railway_api::admission::admit(pool).await.unwrap(), 0);
+    let earlier = chrono::Utc::now() - chrono::Duration::minutes(1);
+    railway_api::admission::configure(pool, f.run, 1, 10, Some(earlier))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE admission_clock SET grant_window=0")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(railway_api::admission::admit(pool).await.unwrap(), 1);
+    let current = railway_api::admission::status(pool, f.run, f.owner)
+        .await
+        .unwrap();
+    assert_eq!(joined.ticket, current.ticket);
+    assert!(current.grant.is_some());
     f.clean().await;
 }

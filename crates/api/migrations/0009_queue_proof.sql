@@ -1,0 +1,1 @@
+ALTER TABLE sales ADD COLUMN proof_bits integer NOT NULL DEFAULT 0 CHECK(proof_bits BETWEEN 0 AND 22);
