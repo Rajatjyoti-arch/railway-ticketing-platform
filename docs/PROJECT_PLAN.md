@@ -40,6 +40,10 @@ External payment, real passenger data, regulatory compliance, and production ope
 - A successful payment eventually corresponds to valid fulfillment or a durable, reconciled refund obligation.
 - Events can be delivered more than once without repeating the underlying business effect.
 
+## Launch acceptance
+
+The [launch checklist](LAUNCH_CHECKLIST.md) tracks acceptance for the backend, passenger frontend, identity and payments, and hosted deployment. Use its relevant section when each phase starts.
+
 ## Milestones
 
 Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.

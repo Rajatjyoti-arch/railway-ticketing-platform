@@ -2,12 +2,15 @@ use crate::availability::AvailabilityCache;
 use rdkafka::{
     ClientConfig, Message,
     consumer::{CommitMode, Consumer, StreamConsumer},
+    message::{BorrowedMessage, Header, OwnedHeaders},
     producer::{FutureProducer, FutureRecord},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool, types::Json};
 use std::time::Duration;
 use uuid::Uuid;
+
+const KAFKA_DELIVERY_TIMEOUT_MS: &str = "5000";
 
 pub type WorkerError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -45,12 +48,7 @@ pub struct Relay {
 
 impl Relay {
     pub fn new(pool: PgPool, brokers: &str, topic: String) -> Result<Self, WorkerError> {
-        let producer = ClientConfig::new()
-            .set("bootstrap.servers", brokers)
-            .set("enable.idempotence", "true")
-            .set("acks", "all")
-            .set("message.timeout.ms", "5000")
-            .create()?;
+        let producer = producer_config(brokers).create()?;
         Ok(Self {
             pool,
             producer,
@@ -113,9 +111,49 @@ impl Relay {
     }
 }
 
+fn producer_config(brokers: &str) -> ClientConfig {
+    let mut config = ClientConfig::new();
+    config
+        .set("bootstrap.servers", brokers)
+        .set("enable.idempotence", "true")
+        .set("acks", "all")
+        .set("message.timeout.ms", KAFKA_DELIVERY_TIMEOUT_MS);
+    config
+}
+
+struct DeadLetter {
+    topic: String,
+    producer: FutureProducer,
+}
+
+impl DeadLetter {
+    async fn publish(&self, msg: &BorrowedMessage<'_>, reason: &str) -> Result<(), WorkerError> {
+        let locator = format!("{}:{}:{}", msg.topic(), msg.partition(), msg.offset());
+        let headers = OwnedHeaders::new()
+            .insert(Header {
+                key: "railway-source",
+                value: Some(locator.as_bytes()),
+            })
+            .insert(Header {
+                key: "railway-reason",
+                value: Some(reason.as_bytes()),
+            });
+        let mut record = FutureRecord::to(&self.topic).key(&locator).headers(headers);
+        if let Some(payload) = msg.payload() {
+            record = record.payload(payload);
+        }
+        self.producer
+            .send(record, Duration::from_millis(200))
+            .await
+            .map_err(|(error, _)| error)?;
+        Ok(())
+    }
+}
+
 pub struct Projector {
     consumer: StreamConsumer,
     cache: AvailabilityCache,
+    dead_letter: Option<DeadLetter>,
 }
 
 impl Projector {
@@ -124,6 +162,7 @@ impl Projector {
         topic: &str,
         group: &str,
         cache: AvailabilityCache,
+        dead_letter_topic: Option<&str>,
     ) -> Result<Self, WorkerError> {
         let consumer: StreamConsumer = ClientConfig::new()
             .set("bootstrap.servers", brokers)
@@ -133,36 +172,81 @@ impl Projector {
             .set("auto.offset.reset", "earliest")
             .create()?;
         consumer.subscribe(&[topic])?;
-        Ok(Self { consumer, cache })
+        let dead_letter = if let Some(destination) = dead_letter_topic {
+            if destination.is_empty() || destination == topic {
+                return Err("dead-letter topic must be distinct from the input topic".into());
+            }
+            Some(DeadLetter {
+                topic: destination.into(),
+                producer: producer_config(brokers)
+                    .set("allow.auto.create.topics", "false")
+                    .create()?,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            consumer,
+            cache,
+            dead_letter,
+        })
     }
 
     pub async fn project_one(&self) -> Result<BookingEvent, WorkerError> {
-        let msg = self.consumer.recv().await?;
-        let event: BookingEvent = serde_json::from_slice(msg.payload().unwrap_or_default())
-            .map_err(|error| {
-                format!(
-                    "invalid booking event at {}:{}:{}: {error}",
-                    msg.topic(),
-                    msg.partition(),
-                    msg.offset()
-                )
-            })?;
-        if event.schema_version != 1
-            || msg.key() != Some(event.payload.run_id.to_string().as_bytes())
-        {
+        loop {
+            let msg = self.consumer.recv().await?;
+            let payload = msg.payload().unwrap_or_default();
+            let event = match serde_json::from_slice::<BookingEvent>(payload) {
+                Ok(event) => event,
+                Err(_) => {
+                    // Future producers may change the shape as well as the version.
+                    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload)
+                        && let Some(version) = value
+                            .get("schema_version")
+                            .and_then(|version| version.as_i64())
+                        && version != 1
+                    {
+                        return Err(unsupported_schema(&msg, version));
+                    }
+                    self.quarantine(&msg, "invalid_booking_event").await?;
+                    continue;
+                }
+            };
+            if event.schema_version != 1 {
+                return Err(unsupported_schema(&msg, i64::from(event.schema_version)));
+            }
+            if msg.key() != Some(event.payload.run_id.to_string().as_bytes()) {
+                self.quarantine(&msg, "run_key_mismatch").await?;
+                continue;
+            }
+            self.cache
+                .invalidate(event.payload.run_id, event.event_id)
+                .await?;
+            self.consumer.commit_message(&msg, CommitMode::Sync)?;
+            return Ok(event);
+        }
+    }
+
+    async fn quarantine(&self, msg: &BorrowedMessage<'_>, reason: &str) -> Result<(), WorkerError> {
+        let Some(dead_letter) = &self.dead_letter else {
             return Err(format!(
-                "unexpected schema or run key at {}:{}:{}",
+                "{reason} at {}:{}:{} (dead-letter topic disabled)",
                 msg.topic(),
                 msg.partition(),
-                msg.offset()
+                msg.offset(),
             )
             .into());
-        }
-        self.cache
-            .invalidate(event.payload.run_id, event.event_id)
-            .await?;
-        self.consumer.commit_message(&msg, CommitMode::Sync)?;
-        Ok(event)
+        };
+        dead_letter.publish(msg, reason).await?;
+        self.consumer.commit_message(msg, CommitMode::Sync)?;
+        tracing::warn!(
+            reason,
+            topic = msg.topic(),
+            partition = msg.partition(),
+            offset = msg.offset(),
+            "booking event sent to dead-letter topic"
+        );
+        Ok(())
     }
 
     pub async fn run(&self) -> Result<(), WorkerError> {
@@ -170,4 +254,13 @@ impl Projector {
             self.project_one().await?;
         }
     }
+}
+fn unsupported_schema(msg: &BorrowedMessage<'_>, version: i64) -> WorkerError {
+    format!(
+        "unsupported booking schema {version} at {}:{}:{}",
+        msg.topic(),
+        msg.partition(),
+        msg.offset(),
+    )
+    .into()
 }

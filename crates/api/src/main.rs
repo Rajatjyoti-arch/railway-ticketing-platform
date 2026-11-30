@@ -18,9 +18,16 @@ async fn main() -> Result<(), WorkerError> {
         let group =
             std::env::var("KAFKA_GROUP").unwrap_or_else(|_| "railway-availability-v1".into());
         let brokers = std::env::var("KAFKA_BROKERS")?;
+        let dead_letter_topic = std::env::var("KAFKA_DEAD_LETTER_TOPIC").ok();
         let consume = async {
             loop {
-                let projector = Projector::new(&brokers, &topic, &group, cache.clone())?;
+                let projector = Projector::new(
+                    &brokers,
+                    &topic,
+                    &group,
+                    cache.clone(),
+                    dead_letter_topic.as_deref(),
+                )?;
                 if let Err(error) = projector.run().await {
                     tracing::error!(%error, "projection interrupted; resuming from committed offsets");
                 }
@@ -192,6 +199,20 @@ async fn main() -> Result<(), WorkerError> {
     let notifications = tokio::spawn(async move {
         worker_streams.listen(&listener_pool).await;
     });
+    let metrics_pool = pool.clone();
+    let backlog_sampler = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let sample = railway_api::metrics::refresh_work_backlog(&metrics_pool);
+            match tokio::time::timeout(Duration::from_secs(2), sample).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "backlog sample failed"),
+                Err(_) => tracing::warn!("backlog sample timed out"),
+            }
+        }
+    });
     let app = http::router(
         service,
         webhook_key,
@@ -211,6 +232,8 @@ async fn main() -> Result<(), WorkerError> {
         streams.stop();
     })
     .await;
+    backlog_sampler.abort();
+    let _ = backlog_sampler.await;
     notifications.abort();
     let _ = notifications.await;
     admission_worker.abort();

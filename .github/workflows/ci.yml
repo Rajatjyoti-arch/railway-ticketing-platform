@@ -37,6 +37,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Verify Prometheus alert rules
+        run: >-
+          docker run --rm -v "$PWD/ops/observability:/rules:ro" --entrypoint=/bin/promtool
+          prom/prometheus:v3.5.0 test rules /rules/railway-rules.test.yaml
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint

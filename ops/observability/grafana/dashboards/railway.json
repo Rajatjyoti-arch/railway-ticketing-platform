@@ -119,6 +119,62 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 5,
+      "title": "Oldest pending work",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "railway-prom"
+      },
+      "targets": [
+        {
+          "expr": "max by (work) (railway_work_backlog_age_seconds and on (job, instance) (time() - railway_work_backlog_sample_timestamp_seconds <= 60))",
+          "refId": "A",
+          "legendFormat": "{{work}}"
+        }
+      ],
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "API server error ratio",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "railway-prom"
+      },
+      "targets": [
+        {
+          "expr": "railway:api_error_ratio:rate5m",
+          "refId": "A",
+          "legendFormat": "5xx share"
+        }
+      ],
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
     }
   ]
 }

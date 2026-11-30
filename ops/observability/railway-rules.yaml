@@ -1,0 +1,42 @@
+groups:
+  - name: railway-local
+    rules:
+      - record: railway:api_eligible_requests:rate5m
+        expr: sum(rate(railway_http_duration_seconds_count{job="railway-api",route=~"/v1/.*",status=~"2..|3..|5.."}[5m]))
+      - record: railway:api_error_ratio:rate5m
+        expr: |
+          (sum(rate(railway_http_duration_seconds_count{job="railway-api",route=~"/v1/.*",status=~"5.."}[5m]))
+          or (0 * railway:api_eligible_requests:rate5m))
+          / railway:api_eligible_requests:rate5m
+      - alert: RailwayApiUnavailable
+        expr: up{job="railway-api"} == 0 or absent(up{job="railway-api"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A Railway API scrape target is unavailable
+      - alert: RailwayApiErrors
+        expr: railway:api_error_ratio:rate5m > 0.005 and railway:api_eligible_requests:rate5m >= 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: API 5xx exceeds the local availability threshold
+      - alert: RailwayBacklogSampleStale
+        expr: time() - railway_work_backlog_sample_timestamp_seconds{job="railway-api"} > 60
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: PostgreSQL backlog metrics are stale
+      - alert: RailwayWorkBacklogOld
+        expr: |
+          max by (work) (
+            railway_work_backlog_age_seconds{job="railway-api"}
+            and on (job, instance) (time() - railway_work_backlog_sample_timestamp_seconds{job="railway-api"} <= 60)
+          ) > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Old work is accumulating in {{ $labels.work }}

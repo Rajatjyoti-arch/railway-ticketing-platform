@@ -11,9 +11,12 @@ use railway_api::{
     reservation::{HoldRequest, Reservations},
 };
 use rdkafka::{
-    ClientConfig,
+    ClientConfig, Message,
     admin::{AdminClient, AdminOptions, NewTopic, TopicReplication},
     client::DefaultClientContext,
+    consumer::{Consumer, StreamConsumer},
+    message::Headers,
+    producer::{FutureProducer, FutureRecord},
 };
 use sqlx::PgPool;
 use std::{
@@ -56,6 +59,7 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
     let cache_url = std::env::var("REDIS_URL")?;
     let tag = format!("events_{}", Uuid::new_v4().simple());
     let topic = format!("railway.test.{tag}");
+    let dead_letter = format!("{topic}.dead");
     let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
         .set("bootstrap.servers", &brokers)
         .create()?;
@@ -64,11 +68,14 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
         .request_timeout(Some(Duration::from_secs(15)));
     let created = admin
         .create_topics(
-            &[NewTopic::new(&topic, 2, TopicReplication::Fixed(1))],
+            &[
+                NewTopic::new(&topic, 2, TopicReplication::Fixed(1)),
+                NewTopic::new(&dead_letter, 1, TopicReplication::Fixed(1)),
+            ],
             &kafka_options,
         )
         .await?;
-    assert!(created[0].is_ok(), "{created:?}");
+    assert!(created.iter().all(Result::is_ok), "{created:?}");
     let db = PgPool::connect(&base).await?;
     sqlx::query(&format!("CREATE SCHEMA {tag}"))
         .execute(&db)
@@ -90,7 +97,7 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
     let service = Reservations::new(pool.clone(), 600).unwrap();
     let cache = AvailabilityCache::new(&cache_url)?;
     let app = availability::router(pool.clone(), Some(cache.clone()));
-    let projector = Projector::new(&brokers, &topic, &tag, cache)?;
+    let projector = Projector::new(&brokers, &topic, &tag, cache, Some(&dead_letter))?;
     let warm = read(&app, run, 0, 3).await;
     assert_eq!(warm["available_seats"], 2);
     let booking = service
@@ -237,6 +244,19 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
     quota::configure(&pool, tatkal, TravelClass::ThreeTierAc, 0, 3, &[1])
         .await
         .unwrap();
+    let writer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", &brokers)
+        .create()?;
+    let key = tatkal.to_string();
+    let delivery = writer
+        .send(
+            FutureRecord::to(&topic)
+                .key(&key)
+                .payload("bad booking event"),
+            Duration::from_secs(5),
+        )
+        .await
+        .map_err(|(error, _)| error)?;
     let tatkal_booking = service
         .hold(
             owner,
@@ -256,13 +276,32 @@ async fn relay_crash_duplicate_delivery_and_cache_loss() -> Result<(), WorkerErr
     assert_eq!(event.booking_id, tatkal_booking.id);
     assert_eq!(event.payload.travel_class, TravelClass::ThreeTierAc);
     assert_eq!(event.payload.quota, Quota::Tatkal);
+    let rejected: StreamConsumer = ClientConfig::new()
+        .set("bootstrap.servers", &brokers)
+        .set("group.id", format!("{tag}-dead"))
+        .set("auto.offset.reset", "earliest")
+        .create()?;
+    rejected.subscribe(&[&dead_letter])?;
+    {
+        let rejected = timeout(Duration::from_secs(15), rejected.recv()).await??;
+        let locator = format!("{topic}:{}:{}", delivery.partition, delivery.offset);
+        assert_eq!(rejected.payload(), Some("bad booking event".as_bytes()));
+        assert_eq!(rejected.key(), Some(locator.as_bytes()));
+        let headers = rejected.headers().unwrap();
+        assert!(
+            headers.iter().any(|h| h.key == "railway-reason"
+                && h.value == Some("invalid_booking_event".as_bytes()))
+        );
+    }
     drop(restarted);
     drop(projector);
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {tag} CASCADE"))
         .execute(&db)
         .await?;
-    let deleted = admin.delete_topics(&[&topic], &kafka_options).await?;
-    assert!(deleted[0].is_ok(), "{deleted:?}");
+    let deleted = admin
+        .delete_topics(&[&topic, &dead_letter], &kafka_options)
+        .await?;
+    assert!(deleted.iter().all(Result::is_ok), "{deleted:?}");
     Ok(())
 }

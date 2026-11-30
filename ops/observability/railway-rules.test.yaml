@@ -1,0 +1,50 @@
+rule_files:
+  - railway-rules.yaml
+evaluation_interval: 15s
+tests:
+  - name: a fresh replica reports old work and stale samples are excluded
+    interval: 15s
+    input_series:
+      - series: 'railway_work_backlog_sample_timestamp_seconds{job="railway-api",instance="fresh"}'
+        values: '0+15x12'
+      - series: 'railway_work_backlog_age_seconds{job="railway-api",instance="fresh",work="outbox"}'
+        values: '40+0x12'
+      - series: 'railway_work_backlog_sample_timestamp_seconds{job="railway-api",instance="stale"}'
+        values: '1+0x12'
+      - series: 'railway_work_backlog_age_seconds{job="railway-api",instance="stale",work="payment"}'
+        values: '90+0x12'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RailwayWorkBacklogOld
+        exp_alerts:
+          - exp_labels:
+              work: outbox
+              severity: warning
+            exp_annotations:
+              summary: Old work is accumulating in outbox
+      - eval_time: 3m
+        alertname: RailwayBacklogSampleStale
+        exp_alerts:
+          - exp_labels:
+              job: railway-api
+              instance: stale
+              severity: warning
+            exp_annotations:
+              summary: PostgreSQL backlog metrics are stale
+  - name: the HTTP availability indicator excludes load shedding
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="200"}'
+        values: '0+90x40'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="503"}'
+        values: '0+10x40'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="429"}'
+        values: '0+900x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RailwayApiErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: API 5xx exceeds the local availability threshold

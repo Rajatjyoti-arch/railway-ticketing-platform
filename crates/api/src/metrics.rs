@@ -5,7 +5,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use prometheus::{Encoder, HistogramOpts, HistogramVec, IntGauge, Registry, TextEncoder};
+use prometheus::{
+    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntGauge, Opts, Registry, TextEncoder,
+};
+use sqlx::PgPool;
 use std::sync::LazyLock;
 
 static HTTP: LazyLock<HistogramVec> = LazyLock::new(|| {
@@ -29,10 +32,61 @@ pub(crate) static QUEUE_STREAMS: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("valid queue stream metric")
 });
 
+static BACKLOG_AGE: LazyLock<GaugeVec> = LazyLock::new(|| {
+    GaugeVec::new(
+        Opts::new(
+            "railway_work_backlog_age_seconds",
+            "Age of the oldest eligible item, or zero when empty",
+        ),
+        &["work"],
+    )
+    .expect("valid backlog age metric")
+});
+static BACKLOG_SAMPLED_AT: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "railway_work_backlog_sample_timestamp_seconds",
+        "Unix timestamp of the last successful PostgreSQL backlog sample",
+    )
+    .expect("valid backlog sample timestamp")
+});
+
+pub async fn refresh_work_backlog(pool: &PgPool) -> Result<(), sqlx::Error> {
+    // MIN uses the partial work indexes and avoids scanning completed history.
+    let (holds, payments, outbox, sampled_at): (f64, f64, f64, i64) = sqlx::query_as(
+        "SELECT
+            coalesce(extract(epoch FROM statement_timestamp() - (
+                SELECT min(expires_at) FROM bookings WHERE state='HELD' AND expires_at<=statement_timestamp()
+            )), 0)::float8,
+            coalesce(extract(epoch FROM statement_timestamp() - (
+                SELECT min(retry_after) FROM payments WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')
+                    AND retry_after<=statement_timestamp()
+            )), 0)::float8,
+            coalesce(extract(epoch FROM statement_timestamp() - (
+                SELECT min(created_at) FROM outbox_events WHERE published_at IS NULL
+            )), 0)::float8,
+            extract(epoch FROM statement_timestamp())::bigint",
+    )
+    .fetch_one(pool)
+    .await?;
+    for (kind, seconds) in [
+        ("hold_expiry", holds),
+        ("payment", payments),
+        ("outbox", outbox),
+    ] {
+        BACKLOG_AGE.with_label_values(&[kind]).set(seconds.max(0.0));
+    }
+    BACKLOG_SAMPLED_AT.set(sampled_at);
+    Ok(())
+}
+
 static METRICS: LazyLock<Registry> = LazyLock::new(|| {
     let registry = Registry::new();
     registry.register(Box::new(HTTP.clone())).unwrap();
     registry.register(Box::new(QUEUE_STREAMS.clone())).unwrap();
+    registry.register(Box::new(BACKLOG_AGE.clone())).unwrap();
+    registry
+        .register(Box::new(BACKLOG_SAMPLED_AT.clone()))
+        .unwrap();
     registry
 });
 pub fn instrument(app: Router) -> Router {

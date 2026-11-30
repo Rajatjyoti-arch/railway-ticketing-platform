@@ -49,6 +49,7 @@ services:
     command: ["--config.file=/etc/prometheus/railway.yaml", "--web.listen-address=127.0.0.1:19090"]
     volumes:
       - ./ops/observability/prometheus.yaml:/etc/prometheus/railway.yaml:ro
+      - ./ops/observability/railway-rules.yaml:/etc/prometheus/railway-rules.yaml:ro
 
   grafana:
     profiles: ["observe"]

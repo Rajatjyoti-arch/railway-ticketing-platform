@@ -1,5 +1,8 @@
 global:
   scrape_interval: 5s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/railway-rules.yaml
 scrape_configs:
   - job_name: railway-api
     static_configs:

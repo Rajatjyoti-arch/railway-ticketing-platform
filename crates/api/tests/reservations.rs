@@ -2039,3 +2039,58 @@ async fn payment_replicas_lease_distinct_attempts_and_healthy_work_bypasses_slow
     );
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn scrape_reports_durable_backlog_and_clears_after_processing() {
+    let f = Fixture::new(1, 120).await;
+    let booked = f
+        .service
+        .hold(f.owner, "metrics", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    f.service.checkout(f.owner, booked.id).await.unwrap();
+    let pool = f.service.pool();
+    sqlx::raw_sql(
+        "UPDATE bookings SET expires_at=now()-interval '60 seconds';
+         UPDATE payments SET retry_after=now()-interval '60 seconds';
+         UPDATE outbox_events SET created_at=now()-interval '60 seconds';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let scrape = || async {
+        railway_api::metrics::refresh_work_backlog(pool)
+            .await
+            .unwrap();
+        let response = railway_api::metrics::instrument(axum::Router::new())
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 16384).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    };
+    let before = scrape().await;
+    for work in ["hold_expiry", "payment", "outbox"] {
+        let prefix = format!("railway_work_backlog_age_seconds{{work=\"{work}\"}} ");
+        let age: f64 = before
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(age >= 60.0, "{work}: {age}");
+    }
+    assert!(before.contains("railway_work_backlog_sample_timestamp_seconds "));
+    f.service.expire_due().await.unwrap();
+    sqlx::query("UPDATE outbox_events SET published_at=now()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let after = scrape().await;
+    for work in ["hold_expiry", "payment", "outbox"] {
+        let line = format!("railway_work_backlog_age_seconds{{work=\"{work}\"}} 0");
+        assert!(after.lines().any(|sample| sample == line), "{after}");
+    }
+    f.clean().await;
+}

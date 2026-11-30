@@ -64,6 +64,32 @@ Run the API on port 8080. On Linux, `podman-compose --profile observe up -d prom
 
 Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` to export spans to a local OTLP/HTTP receiver. Request spans use route templates. Allocation, checkout, reconciliation and outbox publication have operation spans. Without an exporter endpoint the application keeps local JSON logs and Prometheus metrics. A local OTLP receiver captured protobuf spans for a station-search request. The local Grafana dashboard uses a provisioned Prometheus data source.
 
+Every API samples PostgreSQL backlog ages every 15 seconds. One failed sample leaves the prior values and timestamp intact. The dashboard and rules exclude samples older than 60 seconds. Age is measured since the overdue hold deadline, the due payment's scheduled retry, or the unpublished outbox record's creation. Payment retry age measures scheduling delay. Investigate repeated provider failures and `REVIEW_REQUIRED` transitions in reconciliation logs. The local rules flag old work above 30 seconds, stale samples, unavailable scrape targets and sustained excess 5xx. Inspect their state on the local Prometheus Alerts page.
+
+The local API availability indicator is non-5xx responses divided by eligible responses on `/v1/*`. Its denominator includes 2xx, 3xx and 5xx. Track 429 and customer confirmation separately. The provisional target is 99.5%, with a budget of 0.5% of eligible requests. The warning uses a five-minute window and a floor of one eligible request per second. A live launch needs a review of the target, measurement window, error budget policy and paging destination.
+
+Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, and sustained 5xx with separate load-shedding traffic.
+
+## Quarantine a malformed booking event
+
+Create a distinct Kafka topic, provision publish and inspect permissions, and set `KAFKA_DEAD_LETTER_TOPIC` on the availability projector. For a local single broker use a single replica. Select retention and ACLs for the stored payloads when provisioning production. Give the operator read access and keep the payload out of logs. Use a delete-retention topic so both records and source positions remain inspectable.
+
+```sh
+podman-compose exec redpanda rpk topic create railway.booking.dead.v1 --partitions 1 --replicas 1 --brokers redpanda:9092
+export KAFKA_DEAD_LETTER_TOPIC=railway.booking.dead.v1
+cargo run -p railway-api -- project-availability
+```
+
+The projector commits the source offset after Kafka acknowledges the dead-letter write. A crash between those steps can duplicate a dead-letter record. Group by its source topic, partition and offset when inspecting. Unknown schema versions and temporary Kafka or Redis failures leave offsets available for retry. A malformed record also leaves the offset uncommitted when dead-letter delivery is disabled or unavailable.
+
+1. Locate the run and producer from the source coordinates. Inspect the `railway-reason` header and check the corresponding outbox record.
+2. Fix the producer or restore the compatible consumer first. Replay a repaired event only when it can be verified against PostgreSQL. Use its original event ID and run key when available. Recreate Redis availability from PostgreSQL for any affected run whose event cannot be repaired.
+3. Check consumer lag returns to baseline and record the affected source offsets and recovery action.
+
+## Respond to incidents
+
+Identify one incident lead. Record the first affected sale and the start time, and use the alerts and checks in this guide to locate the failing dependency. Keep a timestamped record of any admission pause, rollback, database fencing or promotion. Verify queue recovery, payment reconciliation and a fresh booking before closing the incident. Record customer impact, the timeline and corrective actions with owners in the postmortem. Set up the actual rotation, paging destination and escalation path when the hosted service has operators.
+
 ## Native loopback services
 
 The API and workers can run against native PostgreSQL, Redis or Valkey, and Apache Kafka with the same environment variables as Compose. For example, when a container namespace is unavailable, start a disposable PostgreSQL cluster with the installed server binaries on PATH.
