@@ -39,7 +39,7 @@ tests:
       - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="503"}'
         values: '0+10x40'
       - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="429"}'
-        values: '0+900x40'
+        values: '0+9900x40'
     alert_rule_test:
       - eval_time: 10m
         alertname: RailwayApiErrors
