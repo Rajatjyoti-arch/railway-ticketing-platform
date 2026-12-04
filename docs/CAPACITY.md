@@ -79,6 +79,27 @@ The sold-out fixture confirmed all 24 available seats. The other 208 arrivals re
 
 A separate PostgreSQL plan check with 20,000 live holds and zero due found an index range condition on `expires_at`. The expiry selection returned in 0.046 ms with two shared buffer hits. The previous computed cutoff filtered all 20,000 rows in 79.8 ms on the same-sized local fixture. This comparison isolates due-work selection from the cost of releasing claims and writing outbox events.
 
+## Sustained local mixed workload
+
+Run 16 offered booking journeys per second for 90 seconds across four train runs and two loopback API processes. Every journey reads search and availability, joins and polls the waiting room, replays the hold request, and attempts checkout. One in ten confirmed passengers cancels. PostgreSQL audit checks matching paid or refunded states, claims, outbox rows and conflicting confirmed assignments. The mixed workload reads availability from PostgreSQL and uses queue status polling. The separate SSE test covers stream reconnects.
+
+```sh
+cargo build --release --locked -p railway-api
+python3 bench/run.py --mixed --runs 4 --seats 400 --output /tmp/rail-mixed.json
+python3 bench/run.py --mixed --degraded --runs 4 --seats 400 --output /tmp/rail-degraded.json
+```
+
+The degraded fixture injects 250 ms of database latency into each mock capture and kills one API process after 45 seconds. The load generator retries a transport failure once through the other endpoint and retries HTTP 429 up to twice with jitter. This tests replica loss and a shared database under slower capture. It uses direct client fallback and does not measure edge rerouting or a separate payment network.
+
+| Run | Confirmations | Refunds | Confirmation p99 | Queue wait p99 | Peak waiting | Peak payment work |
+|---|---:|---:|---:|---:|---:|---:|
+| Two healthy replicas | 1,441 | 145 | 2.22 s | 1.86 s | 16 | 6 |
+| Slow captures and replica loss | 1,441 | 145 | 2.57 s | 1.86 s | 16 | 13 |
+
+Both passing runs completed 2,882 search and availability reads. Neither had dropped arrivals, incomplete confirmations, conflicting confirmed assignments or mismatched payment states. The degraded run took 367 direct client fallbacks. Payment work rose under the combined fault while the peak waiting queue stayed at 16. Queueing still accounted for most of p99. Counters drained after the offered load stopped. This tested one offered rate on one physical host. A longer rate sweep is required to identify the saturation point.
+
+Two preliminary degraded runs missed client confirmation for six and five checkouts respectively. The second run traced all five to confirmation timeouts around the replica kill. Its original observation window of roughly 13 seconds could end before a stranded 15-second payment lease expired. The final degraded run used a 25-second window and observed every confirmation. It had a maximum of 2.82 seconds, so this sample did not measure a full lease-expiry delay. Keep the earlier timeout finding in the capacity assessment. [Healthy run](benchmarks/sustained-local.json) · [Degraded run](benchmarks/sustained-local-degraded.json)
+
 ## Capacity model
 
 Treat waiting sessions, queue updates, grants, successful bookings and passenger tickets as separate rates. At one million HTTP pollers and a two-second interval, demand would reach 500,000 status reads/s before authentication. SSE uses targeted notifications on one PostgreSQL LISTEN connection per API process. At the tested 16,000 streams per instance, one million simultaneous streams would require at least 63 equally loaded instances before accounting for failure headroom or traffic skew. The local test used HTTP/1.1 over loopback. At 16,000 connections, API RSS alone reached 315 MiB, above the Kubernetes base’s 256 MiB memory limit. TLS, intermediary timeouts, kernel socket memory, shared database capacity and reconnect bursts across hosts need their own measurements. A separate edge tier could shard updates by sale and check a particular grant when its ticket reaches the admitted range. Grant redemption would still commit with the durable hold. The stored-depth test exercised neither live client fan-out at that population nor a simultaneous million-account join burst.

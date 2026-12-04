@@ -7,13 +7,14 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-API = "target/debug/railway-api"
+API = os.environ.get("RAILWAY_BIN", "target/debug/railway-api")
+RECOVERY_API = os.environ.get("RAILWAY_ROLLBACK_BIN", API)
 BASE = "http://127.0.0.1:8080"
 OWNER = str(uuid.uuid4())
 
 
-def start():
-    process = subprocess.Popen([API], stdout=subprocess.DEVNULL)
+def start(binary):
+    process = subprocess.Popen([binary], stdout=subprocess.DEVNULL)
     try:
         for _ in range(100):
             if process.poll() is not None:
@@ -44,7 +45,7 @@ def main():
         with urllib.request.urlopen(urllib.request.Request(BASE + path, body, headers), timeout=5) as response:
             return json.load(response)
 
-    process = start()
+    process = start(API)
     try:
         hold = request("/v1/holds", {"run_id": "00000000-0000-4000-8000-000000000001",
                                     "from_stop": 0, "to_stop": 3, "passengers": 2})
@@ -52,7 +53,7 @@ def main():
         first = request(booking + "/checkout", {})
         process.kill()
         process.wait()
-        process = start()
+        process = start(RECOVERY_API)
         for expected in ["PAID", "REFUNDED"]:
             for _ in range(50):
                 result = request(booking + "/checkout", {})

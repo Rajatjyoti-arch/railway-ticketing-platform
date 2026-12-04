@@ -1,0 +1,1 @@
+{"checkout_confirmed_with_redis_stopped": true, "availability_fell_back_to_postgres": true, "availability_correct_after_empty_restart": true}

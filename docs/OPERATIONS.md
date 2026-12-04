@@ -70,6 +70,21 @@ The local API availability indicator is non-5xx responses divided by eligible re
 
 Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, and sustained 5xx with separate load-shedding traffic.
 
+### Rehearse backlog detection and binary rollback locally
+
+Use disposable PostgreSQL and Kafka, a release API binary, and the pinned Prometheus version from Compose on PATH. Create a disposable topic, then run:
+
+```sh
+export DRILL_KAFKA_TOPIC=railway.drill.alert
+python3 scripts/backlog-alert-drill.py
+```
+
+The drill creates its own PostgreSQL schema, confirms a paid booking with publication paused, waits for the actual rule to fire, and starts the relay. It verifies that both events publish, the alert clears, and the original payment and seat remain intact. For a broker outage rehearsal, leave the disposable broker stopped and set `DRILL_KAFKA_START_SCRIPT` to an executable that starts that broker in the foreground. The drill starts the relay before checkout and launches the broker after the alert fires. The topic must exist on the broker when it starts or be eligible for automatic creation.
+
+The checkout restart smoke test also accepts `RAILWAY_BIN` and `RAILWAY_ROLLBACK_BIN`. Use binaries with compatible migration histories on an isolated database. It creates the checkout on the first binary, then restarts on the second and verifies replay of the same attempt, confirmation, cancellation and refund. This checks application rollback on one schema version. Rehearse incompatible schema changes separately.
+
+The single-host broker-outage run saw the outbox alert fire after 113.21 seconds. The existing relay drained its two events after broker startup and the alert cleared within 30.21 seconds. The original booking remained confirmed. A separate process-stop test warmed availability, stopped Redis, confirmed a booking, read the updated count through PostgreSQL and verified the count after an empty Redis restart. The rollback smoke test moved an in-flight checkout from `bb47217` to the schema-compatible `16d6f55`, preserving the attempt identity through payment and refund. [Broker and alert evidence](benchmarks/local-broker-outage-alert.json) · [Redis outage evidence](benchmarks/local-redis-process-outage.json)
+
 ## Quarantine a malformed booking event
 
 Create a distinct Kafka topic, provision publish and inspect permissions, and set `KAFKA_DEAD_LETTER_TOPIC` on the availability projector. For a local single broker use a single replica. Select retention and ACLs for the stored payloads when provisioning production. Give the operator read access and keep the payload out of logs. Use a delete-retention topic so both records and source positions remain inspectable.

@@ -87,7 +87,13 @@ def main():
     parser.add_argument("--vm", action="store_true", help="Run two API and two k6 Linux guests")
     parser.add_argument("--tatkal", action="store_true", help="Book configured 3A Tatkal inventory")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--mixed", action="store_true", help="90-second local workload against two API replicas")
+    parser.add_argument("--degraded", action="store_true", help="Add mock database payment latency and kill one replica midway")
     args = parser.parse_args()
+    if args.mixed and (args.vm or args.restore or args.runs != 4 or args.seats < 400):
+        parser.error("--mixed needs four local runs with at least 400 seats each")
+    if args.degraded and not args.mixed:
+        parser.error("--degraded requires --mixed")
     if args.seats < 1:
         parser.error("seats must be positive")
     base = os.environ["DATABASE_URL"]
@@ -102,27 +108,33 @@ def main():
     sql("CREATE SCHEMA " + schema, False)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as guests:
         work = Path(tmp)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        url = "http://127.0.0.1:" + str(port)
+        def local_endpoint():
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            return f"http://127.0.0.1:{port}", f"127.0.0.1:{port}"
+        url, address = local_endpoint()
         db_url = base + ("&" if "?" in base else "?") + urlencode({"options[search_path]":schema})
-        env = dict(os.environ, DATABASE_URL=db_url, BIND_ADDR=f"127.0.0.1:{port}", RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
+        env = dict(os.environ, DATABASE_URL=db_url, BIND_ADDR=address, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
         env.pop("REDIS_URL", None)
-        process = None
+        processes = []
         try:
             if args.vm:
                 urls = vm_apis(work, api, db_url, guests)
             else:
-                urls = [url]
-                process = subprocess.Popen([api], env=env)
-                for _ in range(100):
-                    if process.poll() is not None:
-                        raise RuntimeError("API exited before readiness")
-                    if ready(url):
-                        break
-                    time.sleep(.1)
-                else: raise TimeoutError("API readiness")
+                urls = []
+                for endpoint, bind in [(url, address)] + ([local_endpoint()] if args.mixed else []):
+                    process = subprocess.Popen([api], env=dict(env, BIND_ADDR=bind))
+                    processes.append(process)
+                    for _ in range(100):
+                        if process.poll() is not None:
+                            raise RuntimeError("API exited before readiness")
+                        if ready(endpoint):
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise TimeoutError("API readiness")
+                    urls.append(endpoint)
             runs = [str(uuid.uuid4()) for _ in range(args.runs)]
             travel_class = "3A" if args.tatkal else "SL"
             for i, run in enumerate(runs):
@@ -130,17 +142,22 @@ def main():
                     "INSERT INTO seats(run_id,seat_no,travel_class) "
                     f"SELECT '{run}',generate_series(1,{args.seats}),'{travel_class}';"
                     f"INSERT INTO run_stops(run_id,stop_index,station_code,departure_at) "
-                    f"VALUES ('{run}',0,'START',now()+interval '1 hour');")
+                    f"VALUES ('{run}',0,'START',now()+interval '1 hour'),('{run}',3,'END',NULL);")
                 if args.tatkal:
                     subprocess.run([api, "configure-tatkal", run, travel_class, "0", "3",
                                     *map(str, range(1, args.seats + 1))], env=env, check=True)
                 subprocess.run([api,"enable-sale",run,"8","1000"],env=env,check=True)
-            users = [secrets.token_hex(32) for _ in range(512 if args.vm else 256)]
+            if args.degraded:
+                sql("""CREATE FUNCTION slow_mock_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_sleep(0.25); RETURN NEW; END $$;
+                    CREATE TRIGGER slow_mock_capture BEFORE INSERT ON mock_charges
+                    FOR EACH ROW EXECUTE FUNCTION slow_mock_capture();""")
+            users = [secrets.token_hex(32) for _ in range(1520 if args.mixed else 512 if args.vm else 256)]
             rows = ",".join(f"(sha256(convert_to('{token}','UTF8')),gen_random_uuid(),now()+interval '1 hour')" for token in users)
             sql("INSERT INTO api_sessions VALUES "+rows)
             if args.tatkal:
                 sql("INSERT INTO tatkal_eligible_accounts SELECT owner_id FROM api_sessions")
-            fixture = dict(runs=runs, users=users,
+            fixture = dict(runs=runs, users=users, origin_date=sql("SELECT CURRENT_DATE"),
                            pool={"class": travel_class, "quota": "TATKAL"} if args.tatkal else {})
             start = time.monotonic()
             if args.vm:
@@ -149,11 +166,30 @@ def main():
                 fixture_path = work/"fixture.json"
                 fixture_path.write_text(json.dumps(fixture))
                 summary = work/"summary.json"
-                subprocess.run(["k6","run","--no-usage-report","--quiet",str(ROOT/"bench/spike.js")],
-                               env=dict(os.environ,FIXTURE=str(fixture_path),SUMMARY=str(summary),BASE_URL=url),check=True)
+                loader_env = dict(os.environ, FIXTURE=str(fixture_path), SUMMARY=str(summary),
+                                  BASE_URL=",".join(urls), MIXED=str(int(args.mixed)))
+                samples = []
+                replica_killed_at = None
+                with subprocess.Popen(["k6", "run", "--no-usage-report", "--quiet", str(ROOT/"bench/spike.js")],
+                                      env=loader_env) as loader:
+                    while loader.poll() is None:
+                        if args.mixed:
+                            age = time.monotonic() - start
+                            if args.degraded and replica_killed_at is None and age >= 45:
+                                processes[0].kill()
+                                processes[0].wait(timeout=5)
+                                replica_killed_at = age
+                            counts = sql("""SELECT
+                                (SELECT count(*) FROM queue_entries WHERE expires_at IS NULL),
+                                (SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING'))""")
+                            waiting, payment_work = map(int, counts.split("|"))
+                            samples.append(dict(elapsed_seconds=round(age, 2), waiting=waiting, payment_work=payment_work))
+                        time.sleep(1)
+                    if loader.returncode:
+                        raise subprocess.CalledProcessError(loader.returncode, loader.args)
                 metrics = json.loads(summary.read_text())
             for _ in range(100):
-                if sql("SELECT count(*) FROM payments WHERE state='PENDING'") == "0": break
+                if sql("SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING')") == "0": break
                 time.sleep(.1)
             else: raise TimeoutError("payment drain")
             elapsed=time.monotonic()-start
@@ -162,6 +198,11 @@ def main():
               'redeemed',(SELECT count(*) FROM queue_entries WHERE used),
               'bookings',(SELECT count(*) FROM bookings),
               'confirmed_tickets',(SELECT coalesce(sum(passengers),0) FROM bookings WHERE state='CONFIRMED'),
+              'cancelled',(SELECT count(*) FROM bookings WHERE state='CANCELLED'),
+              'refunded',(SELECT count(*) FROM payments WHERE state='REFUNDED'),
+              'invalid_booking_payment_pairs',(SELECT count(*) FROM bookings b LEFT JOIN payments p ON p.booking_id=b.id
+                  WHERE NOT coalesce((b.state='CONFIRMED' AND p.state='PAID')
+                      OR (b.state='CANCELLED' AND p.state='REFUNDED'),false)),
               'paid',(SELECT count(*) FROM payments WHERE state='PAID'),
               'claims',(SELECT count(*) FROM seat_segment_claims),
               'outbox',(SELECT count(*) FROM outbox_events),
@@ -169,11 +210,13 @@ def main():
                 AND passengers*(to_stop-from_stop)<>(SELECT count(*) FROM seat_segment_claims c WHERE c.booking_id=b.id)),
               'conflicting_histories',(SELECT count(*) FROM (SELECT b.run_id,s.seat_no,seg FROM bookings b
                 JOIN booking_seats s ON s.booking_id=b.id CROSS JOIN LATERAL generate_series(b.from_stop,b.to_stop-1) seg
-                GROUP BY b.run_id,s.seat_no,seg HAVING count(DISTINCT b.id)>1) collisions))"""
+                WHERE b.state='CONFIRMED' GROUP BY b.run_id,s.seat_no,seg HAVING count(DISTINCT b.id)>1) collisions))"""
             counts=json.loads(sql(counts_query))
-            assert counts["confirmed_tickets"]>0 and counts["paid"]==counts["confirmed_tickets"]==counts["bookings"]==counts["redeemed"], counts
+            assert counts["confirmed_tickets"]>0 and counts["paid"]==counts["confirmed_tickets"], counts
+            assert counts["bookings"]==counts["redeemed"]==counts["confirmed_tickets"]+counts["cancelled"], counts
+            assert counts["invalid_booking_payment_pairs"]==0 and counts["refunded"]==counts["cancelled"], counts
             assert counts["incomplete_confirmations"]==counts["conflicting_histories"]==0,counts
-            assert counts["claims"]==3*counts["bookings"] and counts["outbox"]==2*counts["bookings"],counts
+            assert counts["claims"]==3*counts["confirmed_tickets"] and counts["outbox"]==2*counts["bookings"]+counts["cancelled"],counts
             if args.tatkal:
                 assert int(sql("SELECT count(*) FROM bookings WHERE travel_class='3A' AND quota='TATKAL'")) == counts["bookings"], counts
             loaders = metrics.values() if args.vm else [metrics]
@@ -188,10 +231,14 @@ def main():
                 FROM (SELECT count(*) registered FROM queue_entries GROUP BY run_id) per_run"""))
             assert outcomes["iterations"] == counts["registered"] > 0, (outcomes, counts)
             assert outcomes["failed"] == 0, outcomes
-            assert outcomes["checkout_accepted"] == outcomes["confirmed"] == counts["confirmed_tickets"] == expected, (outcomes, counts, expected)
+            assert outcomes["checkout_accepted"] == outcomes["confirmed"] == counts["bookings"] == expected, (outcomes, counts, expected)
+            if args.mixed:
+                assert metrics["cancelled"]["count"] == counts["cancelled"]
+                assert metrics["mixed_reads_ok"]["count"] > 0
+                assert not args.degraded or metrics["replica_fallback"]["count"] > 0
             assert outcomes["inventory_unavailable"] == outcomes["iterations"] - expected, (outcomes, expected)
             replica_successful_hold_responses = []
-            for endpoint in urls:
+            for endpoint in (urls if not args.degraded else urls[1:]):
                 with urllib.request.urlopen(endpoint+"/metrics",timeout=3) as response:
                     scrape = response.read().decode()
                 match = re.search(
@@ -199,13 +246,20 @@ def main():
                     scrape, re.MULTILINE)
                 assert match, f"{endpoint} did not serve a successful hold"
                 replica_successful_hold_responses.append(int(match[1]))
-            assert sum(replica_successful_hold_responses) == 2 * counts["bookings"]
+            if not args.degraded:
+                assert sum(replica_successful_hold_responses) == 2 * counts["bookings"]
             guests.close()
-            if process:
-                process.terminate()
-                process.wait(timeout=10)
+            for process in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
             report=dict(runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
                         audited=counts,outcomes=outcomes,expected_confirmations=expected,metrics=metrics)
+            if args.mixed:
+                report.update(workload="mixed", arrival_rate=16, duration_seconds=90,
+                              api_replicas=2, physical_hosts=1, queue_samples=samples,
+                              injected_capture_delay_ms=250 if args.degraded else 0,
+                              replica_killed_at_seconds=replica_killed_at)
             if args.tatkal:
                 report["class"] = travel_class
                 report["quota"] = "TATKAL"
@@ -228,9 +282,10 @@ def main():
             print(json.dumps(counts),f"elapsed={elapsed:.2f}s",args.output)
         finally:
             guests.close()
-            if process and process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
+            for process in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
             sql("DROP SCHEMA IF EXISTS "+schema+" CASCADE",False)
 
 if __name__=="__main__":

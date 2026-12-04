@@ -1,0 +1,620 @@
+{
+  "runs": 4,
+  "seats_per_run": 400,
+  "elapsed_seconds": 92.54285581099975,
+  "audited": {
+    "registered": 1441,
+    "redeemed": 1441,
+    "bookings": 1441,
+    "confirmed_tickets": 1296,
+    "cancelled": 145,
+    "refunded": 145,
+    "invalid_booking_payment_pairs": 0,
+    "paid": 1296,
+    "claims": 3888,
+    "outbox": 3027,
+    "incomplete_confirmations": 0,
+    "conflicting_histories": 0
+  },
+  "outcomes": {
+    "iterations": 1441,
+    "checkout_accepted": 1441,
+    "confirmed": 1441,
+    "inventory_unavailable": 0,
+    "failed": 0
+  },
+  "expected_confirmations": 1441,
+  "metrics": {
+    "mixed_reads_ok": {
+      "count": 2882,
+      "rate": 31.333781842636753
+    },
+    "arrival_to_confirmation_ms": {
+      "med": 1561,
+      "p(95)": 2356,
+      "p(99)": 2569.7999999999993,
+      "max": 2817
+    },
+    "cancelled": {
+      "count": 145,
+      "rate": 1.5764741038106624
+    },
+    "http_req_duration{expected_response:true}": {
+      "p(99)": 14.093015479999995,
+      "max": 23.622218,
+      "med": 1.667737,
+      "p(95)": 8.616304199999995
+    },
+    "checkout_accepted": {
+      "rate": 15.666890921318377,
+      "count": 1441
+    },
+    "queue_wait_ms": {
+      "med": 930,
+      "p(95)": 1699,
+      "p(99)": 1861.7999999999993,
+      "max": 1989
+    },
+    "hold_ms": {
+      "med": 5.127222,
+      "p(95)": 8.801046,
+      "p(99)": 12.804153399999997,
+      "max": 23.622218
+    },
+    "http_reqs": {
+      "count": 14944,
+      "rate": 162.47468280928646
+    },
+    "http_req_connecting": {
+      "max": 9.417,
+      "med": 0,
+      "p(95)": 0,
+      "p(99)": 0.3116381799999996
+    },
+    "http_req_failed": {
+      "rate": 0.024558351177730194,
+      "passes": 367,
+      "fails": 14577
+    },
+    "vus": {
+      "max": 30,
+      "value": 2,
+      "min": 2
+    },
+    "replica_fallback": {
+      "count": 367,
+      "rate": 3.99011031792078
+    },
+    "dropped_iterations": {
+      "count": 0,
+      "rate": 0
+    },
+    "http_req_blocked": {
+      "p(99)": 0.44463458999999994,
+      "max": 9.582125,
+      "med": 0.0073005,
+      "p(95)": 0.016402399999999994
+    },
+    "iteration_duration": {
+      "med": 1561.341692,
+      "p(95)": 2355.999378,
+      "p(99)": 2569.6449703999992,
+      "max": 2816.907484
+    },
+    "http_req_receiving": {
+      "p(99)": 0.1713634099999999,
+      "max": 0.900257,
+      "med": 0.071989,
+      "p(95)": 0.1349916499999999
+    },
+    "vus_max": {
+      "max": 128,
+      "value": 128,
+      "min": 128
+    },
+    "confirmed": {
+      "count": 1441,
+      "rate": 15.666890921318377
+    },
+    "http_req_waiting": {
+      "med": 1.5129575,
+      "p(95)": 8.347039649999994,
+      "p(99)": 13.893615229999988,
+      "max": 23.479475
+    },
+    "http_req_tls_handshaking": {
+      "med": 0,
+      "p(95)": 0,
+      "p(99)": 0,
+      "max": 0
+    },
+    "http_req_sending": {
+      "med": 0.0284895,
+      "p(95)": 0.05550229999999997,
+      "p(99)": 0.0877338099999999,
+      "max": 0.299363
+    },
+    "data_sent": {
+      "count": 4959210,
+      "rate": 53917.69751971638
+    },
+    "data_received": {
+      "count": 5284672,
+      "rate": 57456.1969319538
+    },
+    "http_req_duration": {
+      "med": 1.6388395,
+      "p(95)": 8.474460249999982,
+      "p(99)": 14.013558769999994,
+      "max": 23.622218
+    },
+    "iterations": {
+      "count": 1441,
+      "rate": 15.666890921318377
+    }
+  },
+  "workload": "mixed",
+  "arrival_rate": 16,
+  "duration_seconds": 90,
+  "api_replicas": 2,
+  "physical_hosts": 1,
+  "queue_samples": [
+    {
+      "elapsed_seconds": 0.0,
+      "waiting": 0,
+      "payment_work": 0
+    },
+    {
+      "elapsed_seconds": 1.02,
+      "waiting": 9,
+      "payment_work": 2
+    },
+    {
+      "elapsed_seconds": 2.03,
+      "waiting": 8,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 3.05,
+      "waiting": 9,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 4.07,
+      "waiting": 9,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 5.08,
+      "waiting": 9,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 6.1,
+      "waiting": 10,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 7.12,
+      "waiting": 11,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 8.13,
+      "waiting": 11,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 9.15,
+      "waiting": 10,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 10.17,
+      "waiting": 11,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 11.19,
+      "waiting": 11,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 12.21,
+      "waiting": 11,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 13.22,
+      "waiting": 10,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 14.23,
+      "waiting": 11,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 15.25,
+      "waiting": 11,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 16.26,
+      "waiting": 11,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 17.28,
+      "waiting": 11,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 18.3,
+      "waiting": 12,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 19.31,
+      "waiting": 11,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 20.33,
+      "waiting": 11,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 21.35,
+      "waiting": 14,
+      "payment_work": 3
+    },
+    {
+      "elapsed_seconds": 22.36,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 23.37,
+      "waiting": 15,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 24.39,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 25.41,
+      "waiting": 14,
+      "payment_work": 11
+    },
+    {
+      "elapsed_seconds": 26.42,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 27.44,
+      "waiting": 15,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 28.46,
+      "waiting": 15,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 29.48,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 30.49,
+      "waiting": 16,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 31.5,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 32.52,
+      "waiting": 15,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 33.53,
+      "waiting": 15,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 34.55,
+      "waiting": 16,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 35.57,
+      "waiting": 16,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 36.59,
+      "waiting": 16,
+      "payment_work": 3
+    },
+    {
+      "elapsed_seconds": 37.61,
+      "waiting": 15,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 38.62,
+      "waiting": 16,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 39.64,
+      "waiting": 3,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 40.66,
+      "waiting": 3,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 41.67,
+      "waiting": 3,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 42.69,
+      "waiting": 4,
+      "payment_work": 3
+    },
+    {
+      "elapsed_seconds": 43.7,
+      "waiting": 3,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 44.72,
+      "waiting": 3,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 45.74,
+      "waiting": 4,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 46.76,
+      "waiting": 4,
+      "payment_work": 3
+    },
+    {
+      "elapsed_seconds": 47.78,
+      "waiting": 4,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 48.79,
+      "waiting": 4,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 49.81,
+      "waiting": 4,
+      "payment_work": 12
+    },
+    {
+      "elapsed_seconds": 50.82,
+      "waiting": 4,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 51.84,
+      "waiting": 4,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 52.85,
+      "waiting": 4,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 53.87,
+      "waiting": 5,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 54.89,
+      "waiting": 5,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 55.9,
+      "waiting": 4,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 56.92,
+      "waiting": 4,
+      "payment_work": 11
+    },
+    {
+      "elapsed_seconds": 57.94,
+      "waiting": 5,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 58.95,
+      "waiting": 8,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 59.96,
+      "waiting": 8,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 60.98,
+      "waiting": 8,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 62.0,
+      "waiting": 9,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 63.02,
+      "waiting": 8,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 64.03,
+      "waiting": 8,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 65.05,
+      "waiting": 8,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 66.07,
+      "waiting": 9,
+      "payment_work": 7
+    },
+    {
+      "elapsed_seconds": 67.09,
+      "waiting": 9,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 68.1,
+      "waiting": 10,
+      "payment_work": 5
+    },
+    {
+      "elapsed_seconds": 69.12,
+      "waiting": 9,
+      "payment_work": 4
+    },
+    {
+      "elapsed_seconds": 70.14,
+      "waiting": 9,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 71.16,
+      "waiting": 9,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 72.17,
+      "waiting": 10,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 73.19,
+      "waiting": 9,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 74.21,
+      "waiting": 9,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 75.23,
+      "waiting": 10,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 76.24,
+      "waiting": 10,
+      "payment_work": 8
+    },
+    {
+      "elapsed_seconds": 77.27,
+      "waiting": 13,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 78.29,
+      "waiting": 13,
+      "payment_work": 11
+    },
+    {
+      "elapsed_seconds": 79.3,
+      "waiting": 14,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 80.32,
+      "waiting": 13,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 81.34,
+      "waiting": 13,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 82.35,
+      "waiting": 14,
+      "payment_work": 11
+    },
+    {
+      "elapsed_seconds": 83.37,
+      "waiting": 14,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 84.39,
+      "waiting": 14,
+      "payment_work": 9
+    },
+    {
+      "elapsed_seconds": 85.4,
+      "waiting": 14,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 86.42,
+      "waiting": 14,
+      "payment_work": 10
+    },
+    {
+      "elapsed_seconds": 87.44,
+      "waiting": 14,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 88.45,
+      "waiting": 14,
+      "payment_work": 13
+    },
+    {
+      "elapsed_seconds": 89.47,
+      "waiting": 14,
+      "payment_work": 11
+    },
+    {
+      "elapsed_seconds": 90.49,
+      "waiting": 9,
+      "payment_work": 6
+    },
+    {
+      "elapsed_seconds": 91.51,
+      "waiting": 0,
+      "payment_work": 2
+    }
+  ],
+  "injected_capture_delay_ms": 250,
+  "replica_killed_at_seconds": 45.7370993100003
+}

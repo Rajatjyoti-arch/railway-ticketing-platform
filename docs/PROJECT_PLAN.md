@@ -48,6 +48,11 @@ The [launch checklist](LAUNCH_CHECKLIST.md) tracks acceptance for the backend, p
 
 Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.
 
+### Progress — 2026-12-04
+
+- The sustained workload and failure drills cover local API replica loss, slow mock captures, process-level Redis outage, broker recovery with live alerts, and a schema-compatible application rollback. See the [capacity report](CAPACITY.md#sustained-local-mixed-workload) and [operations guide](OPERATIONS.md#rehearse-backlog-detection-and-binary-rollback-locally).
+- Independent physical hosts, the hosted topology, and live identity and payment providers remain outside the local test environment.
+
 ### Progress — 2026-11-29
 
 - Foundation: local tooling, GitHub repository, CI, dependency containers and the Rust workspace are operational.

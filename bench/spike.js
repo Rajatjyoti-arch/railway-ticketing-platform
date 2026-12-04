@@ -6,11 +6,15 @@ import {SharedArray} from 'k6/data';
 import {Counter, Trend} from 'k6/metrics';
 
 const users = new SharedArray('accounts', () => JSON.parse(open(__ENV.FIXTURE)).users);
-const {runs, pool} = JSON.parse(open(__ENV.FIXTURE));
+const {runs, pool, origin_date} = JSON.parse(open(__ENV.FIXTURE));
 const endpoints = __ENV.BASE_URL.split(',');
 const waits = new Trend('queue_wait_ms', true);
 const holds = new Trend('hold_ms', true);
 const confirmation = new Trend('arrival_to_confirmation_ms', true);
+const mixed = __ENV.MIXED === '1';
+const cancelled = new Counter('cancelled');
+const fallback = new Counter('replica_fallback');
+const reads = new Counter('mixed_reads_ok');
 const confirmed = new Counter('confirmed');
 const checkouts = new Counter('checkout_accepted');
 const soldOut = new Counter('inventory_unavailable');
@@ -21,27 +25,49 @@ const arrival = (rate, duration, vus, startTime) => ({
   preAllocatedVUs: vus, gracefulStop: '60s',
 });
 export const options = {
-  scenarios: {warm: arrival(3,'5s',15,'0s'), spike: arrival(18,'12s',160,'5s')},
+  scenarios: mixed ? {mixed: arrival(16,'90s',128,'0s')} : {warm: arrival(3,'5s',15,'0s'), spike: arrival(18,'12s',160,'5s')},
   summaryTrendStats: ['med','p(95)','p(99)','max'],
   systemTags: ['scenario','status','method','name','expected_response'],
   thresholds: {dropped_iterations:['count==0']},
 };
 export default function () {
-  const index = exec.scenario.iterationInTest + (exec.scenario.name === 'warm' ? 0 : 20);
+  const index = exec.scenario.iterationInTest + (mixed || exec.scenario.name === 'warm' ? 0 : 20);
   const run = runs[index % runs.length];
-  const base = endpoints[Math.floor(index / runs.length) % endpoints.length];
+  let replica = Math.floor(index / runs.length) % endpoints.length;
   const headers = {Authorization:'Bearer '+users[index], 'Content-Type':'application/json', 'Idempotency-Key':'spike-'+index};
   function call(method,path,name,body) {
-    const response=http.request(method,base+path,body===undefined ? null : JSON.stringify(body),{headers,tags:{name},timeout:'5s'});
-    if(response.status===429) shed.add(1);
+    const request = () => http.request(method,endpoints[replica]+path,body===undefined ? null : JSON.stringify(body),{headers,tags:{name},timeout:'5s'});
+    let response = request();
+    if(mixed && response.status===0) {
+      fallback.add(1);
+      replica = 1-replica;
+      response = request();
+    }
+    for(let retry=0;response.status===429;retry++){
+      shed.add(1);
+      if(!mixed || retry===2) break;
+      sleep(0.1+Math.random()*0.25);
+      response=request();
+    }
     return response;
   }
   const finish = outcome => {
     if(outcome==='confirmed') confirmed.add(1);
     else if(outcome==='inventory_unavailable') soldOut.add(1);
-    else failures.add(1,{outcome});
+    else {
+      failures.add(1,{outcome});
+      if(mixed) console.warn('Journey '+index+' failed with '+outcome);
+    }
   };
   const start=Date.now();
+  if(mixed){
+    for(const [path,name] of [
+      ['/v1/search?from=START&to=END&origin_date='+origin_date,'search'],
+      ['/v1/runs/'+run+'/availability?from_stop=0&to_stop=3','availability'],
+    ]){
+      if(call('GET',path,name).status===200) reads.add(1,{name});
+    }
+  }
   const queue='/v1/runs/'+run+'/queue';
   const join=pool.quota ? queue+'?class='+pool.class+'&quota='+pool.quota : queue;
   let joined=false,grant;
@@ -70,12 +96,23 @@ export default function () {
   const checkout=call('POST',booking+'/checkout','checkout');
   if(checkout.status!==200){finish('checkout_error');return;}
   checkouts.add(1);
-  for(let poll=0;poll<40;poll++){
+  // A replica can die holding a 15-second payment lease. Keep polling
+  // through lease expiry so the client observes the resulting recovery tail.
+  const confirmationDeadline=Date.now()+25000;
+  for(let poll=0;mixed ? Date.now()<confirmationDeadline : poll<40;poll++){
     const result=call('GET',booking,'confirmation_status');
     if(result.status===200){
       const state=result.json('state');
       if(state==='CONFIRMED'){
         confirmation.add(Date.now()-start);
+        if(mixed && index%10===0) {
+          const cancellation = call('POST',booking+'/cancel','cancel');
+          if(cancellation.status!==200 || cancellation.json('state')!=='CANCELLED'){
+            finish('cancellation_error');
+            return;
+          }
+          cancelled.add(1);
+        }
         finish('confirmed');
         return;
       }
