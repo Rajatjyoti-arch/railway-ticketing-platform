@@ -123,14 +123,14 @@ def main():
         parser.error("--rate, --duration, --cooldown, --accounts, --grants-per-run and --peers require --mixed")
     if args.seats < 1:
         parser.error("seats must be positive")
-    if not 1 <= args.rate <= 128:
-        parser.error("--rate must be between 1 and 128")
+    if not 1 <= args.rate <= 256:
+        parser.error("--rate must be between 1 and 256")
     if not 1 <= args.duration <= 3600:
         parser.error("--duration must be between 1 and 3600 seconds")
     if not 1 <= args.accounts <= 50000:
         parser.error("--accounts must be between 1 and 50000")
-    if not 1 <= args.grants_per_run <= 32:
-        parser.error("--grants-per-run must be between 1 and 32")
+    if not 1 <= args.grants_per_run <= 64:
+        parser.error("--grants-per-run must be between 1 and 64")
     if not 1 <= args.peers <= 1024:
         parser.error("--peers must be between 1 and 1024")
     if args.mixed and args.accounts < args.duration:
@@ -138,7 +138,7 @@ def main():
     if not 0 <= args.cooldown <= 30:
         parser.error("--cooldown must be between 0 and 30 seconds")
     requested_rate = args.rate
-    rate_limit = min(128, args.accounts // args.duration)
+    rate_limit = min(256, args.accounts // args.duration)
     args.rate = min(requested_rate, rate_limit)
     rate_limit_reason = None
     if args.rate < requested_rate:
@@ -269,12 +269,14 @@ def main():
                         metrics=metrics, queue_samples=samples,
                     )
                     args.output.write_text(json.dumps(report, indent=2) + "\n")
-                if loader.returncode:
+                if loader.returncode and not args.mixed:
                     raise subprocess.CalledProcessError(loader.returncode, loader.args)
+            payment_drain_completed = False
             for _ in range(100):
-                if sql("SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING')") == "0": break
+                if sql("SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING')") == "0":
+                    payment_drain_completed = True
+                    break
                 time.sleep(.1)
-            else: raise TimeoutError("payment drain")
             elapsed=time.monotonic()-start
             counts_query = """SELECT json_build_object(
               'registered',(SELECT count(*) FROM queue_entries),
@@ -286,6 +288,10 @@ def main():
               'invalid_booking_payment_pairs',(SELECT count(*) FROM bookings b LEFT JOIN payments p ON p.booking_id=b.id
                   WHERE NOT coalesce((b.state='CONFIRMED' AND p.state='PAID')
                       OR (b.state='CANCELLED' AND p.state='REFUNDED'),false)),
+              'booking_payment_state_pairs',(SELECT coalesce(json_object_agg(pair, entries), '{}'::json)
+                  FROM (SELECT b.state || '/' || coalesce(p.state, 'NO_PAYMENT') AS pair, count(*) AS entries
+                        FROM bookings b LEFT JOIN payments p ON p.booking_id=b.id
+                        GROUP BY 1) state_pairs),
               'paid',(SELECT count(*) FROM payments WHERE state='PAID'),
               'claims',(SELECT count(*) FROM seat_segment_claims),
               'outbox',(SELECT count(*) FROM outbox_events),
@@ -297,7 +303,12 @@ def main():
             counts=json.loads(sql(counts_query))
             if args.mixed:
                 report["audited"] = counts
+                report["payment_drain_completed"] = payment_drain_completed
                 args.output.write_text(json.dumps(report, indent=2) + "\n")
+                if loader.returncode:
+                    raise subprocess.CalledProcessError(loader.returncode, loader.args)
+            if not payment_drain_completed:
+                raise TimeoutError("payment drain")
             assert counts["confirmed_tickets"]>0 and counts["paid"]==counts["confirmed_tickets"], counts
             assert counts["bookings"]==counts["redeemed"]==counts["confirmed_tickets"]+counts["cancelled"], counts
             assert counts["invalid_booking_payment_pairs"]==0 and counts["refunded"]==counts["cancelled"], counts

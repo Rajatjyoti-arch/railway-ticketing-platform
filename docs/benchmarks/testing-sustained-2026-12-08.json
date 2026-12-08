@@ -1,0 +1,559 @@
+{
+  "date_local": "2026-12-08",
+  "source_revision_after_contention_fix": "a232859",
+  "tests": {
+    "postgres_reservations_passed": 39,
+    "github_ci_run": 48032363897,
+    "github_kind_smoke_run": 48031929392,
+    "github_kind_smoke_revision": "101d85d"
+  },
+  "host": {
+    "cpu": "Intel Core i7-1360P",
+    "physical_hosts": 1,
+    "api_replicas": 2,
+    "postgres": "18.7"
+  },
+  "primary_wal": {
+    "private_tmpfs_mib": 128,
+    "postgres_reported_enospc": true,
+    "http_status": 503,
+    "rows_for_failed_key_before_retry": 0,
+    "acknowledged_hold_replayed": true,
+    "same_key_retry_stable": true,
+    "bookings_allocations_claims_events": "3|3|3|3"
+  },
+  "runs": [
+    {
+      "scenario": "rate-28",
+      "outcome_passed": true,
+      "database_storage": "tmpfs",
+      "contention_fix_enabled": false,
+      "arrival_rate": 28,
+      "duration_seconds": 60,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 1,
+      "arrivals_started": 1680,
+      "confirmed": 1680,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 0,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2217.42,
+      "max_waiting": 29,
+      "audit": {
+        "registered": 1680,
+        "redeemed": 1680,
+        "bookings": 1680,
+        "confirmed_tickets": 1512,
+        "cancelled": 168,
+        "refunded": 168,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 1512,
+        "claims": 4536,
+        "outbox": 3528,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 18400,
+      "peak_api_fds": 250,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10744,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10648,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 18076,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 18168,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "rate-44",
+      "outcome_passed": true,
+      "database_storage": "tmpfs",
+      "contention_fix_enabled": false,
+      "arrival_rate": 44,
+      "duration_seconds": 60,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 1,
+      "arrivals_started": 2641,
+      "confirmed": 2641,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 0,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2205.5999999999995,
+      "max_waiting": 43,
+      "audit": {
+        "registered": 2641,
+        "redeemed": 2641,
+        "bookings": 2641,
+        "confirmed_tickets": 2376,
+        "cancelled": 265,
+        "refunded": 265,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 2376,
+        "claims": 7128,
+        "outbox": 5547,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 22120,
+      "peak_api_fds": 379,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10660,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10776,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 21832,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 21432,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "rate-64",
+      "outcome_passed": true,
+      "database_storage": "tmpfs",
+      "contention_fix_enabled": false,
+      "arrival_rate": 64,
+      "duration_seconds": 60,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 1,
+      "arrivals_started": 3840,
+      "confirmed": 3840,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 8,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2213.2200000000003,
+      "max_waiting": 63,
+      "audit": {
+        "registered": 3840,
+        "redeemed": 3840,
+        "bookings": 3840,
+        "confirmed_tickets": 3456,
+        "cancelled": 384,
+        "refunded": 384,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 3456,
+        "claims": 10368,
+        "outbox": 8064,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 25796,
+      "peak_api_fds": 536,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10636,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10724,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 24772,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25064,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "rate-90",
+      "outcome_passed": false,
+      "database_storage": "tmpfs",
+      "contention_fix_enabled": false,
+      "arrival_rate": 90,
+      "duration_seconds": 60,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 1,
+      "arrivals_started": 5400,
+      "confirmed": 5399,
+      "inventory_unavailable": 1,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 1242,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2438.0199999999995,
+      "max_waiting": 124,
+      "audit": {
+        "registered": 5400,
+        "redeemed": 5399,
+        "bookings": 5399,
+        "confirmed_tickets": 4859,
+        "cancelled": 540,
+        "refunded": 540,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 4859,
+        "claims": 14577,
+        "outbox": 11338,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 27232,
+      "peak_api_fds": 538
+    },
+    {
+      "scenario": "soak-44",
+      "outcome_passed": false,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": false,
+      "arrival_rate": 44,
+      "duration_seconds": 300,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 14001,
+      "synthetic_peers": 128,
+      "arrivals_started": 13200,
+      "confirmed": 13199,
+      "inventory_unavailable": 1,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 25,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2241,
+      "max_waiting": 45,
+      "audit": {
+        "registered": 13200,
+        "redeemed": 13199,
+        "bookings": 13199,
+        "confirmed_tickets": 11879,
+        "cancelled": 1320,
+        "refunded": 1320,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 11879,
+        "claims": 35637,
+        "outbox": 27718,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 24292,
+      "peak_api_fds": 379
+    },
+    {
+      "scenario": "soak-28",
+      "outcome_passed": true,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 28,
+      "duration_seconds": 240,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 7001,
+      "synthetic_peers": 128,
+      "arrivals_started": 6721,
+      "confirmed": 6721,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 0,
+      "inventory_busy_retries": 0,
+      "confirmation_p99_ms": 2226.6000000000004,
+      "max_waiting": 29,
+      "audit": {
+        "registered": 6721,
+        "redeemed": 6721,
+        "bookings": 6721,
+        "confirmed_tickets": 6048,
+        "cancelled": 673,
+        "refunded": 673,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 6048,
+        "claims": 18144,
+        "outbox": 14115,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 20068,
+      "peak_api_fds": 251,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10596,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10512,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 19644,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 19236,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "disk-rate-120",
+      "outcome_passed": true,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 120,
+      "duration_seconds": 60,
+      "global_grants_per_second": 128,
+      "synthetic_accounts": 7601,
+      "synthetic_peers": 128,
+      "arrivals_started": 7200,
+      "confirmed": 7200,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 14,
+      "inventory_busy_retries": 54,
+      "confirmation_p99_ms": 2334.040000000001,
+      "max_waiting": 116,
+      "audit": {
+        "registered": 7200,
+        "redeemed": 7200,
+        "bookings": 7200,
+        "confirmed_tickets": 6480,
+        "cancelled": 720,
+        "refunded": 720,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 6480,
+        "claims": 19440,
+        "outbox": 15120,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 27308,
+      "peak_api_fds": 539,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10432,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10404,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 25860,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26168,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "retry-rate-90",
+      "outcome_passed": true,
+      "database_storage": "tmpfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 90,
+      "duration_seconds": 60,
+      "global_grants_per_second": 112,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 1,
+      "arrivals_started": 5401,
+      "confirmed": 5401,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 0,
+      "journey_errors": 0,
+      "shed_requests": 5014,
+      "inventory_busy_retries": 4,
+      "confirmation_p99_ms": 2819,
+      "max_waiting": 92,
+      "audit": {
+        "registered": 5401,
+        "redeemed": 5401,
+        "bookings": 5401,
+        "confirmed_tickets": 4860,
+        "cancelled": 541,
+        "refunded": 541,
+        "invalid_booking_payment_pairs": 0,
+        "paid": 4860,
+        "claims": 14580,
+        "outbox": 11343,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 26752,
+      "peak_api_fds": 538,
+      "api_usage_before": [
+        {
+          "replica": 0,
+          "rss_kib": 10556,
+          "open_fds": 16
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10504,
+          "open_fds": 15
+        }
+      ],
+      "api_usage_after": [
+        {
+          "replica": 0,
+          "rss_kib": 25080,
+          "open_fds": 27
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25848,
+          "open_fds": 27
+        }
+      ]
+    },
+    {
+      "scenario": "disk-rate-180",
+      "outcome_passed": false,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 180,
+      "duration_seconds": 30,
+      "global_grants_per_second": 256,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 256,
+      "arrivals_started": 5275,
+      "confirmed": 5260,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 125,
+      "journey_errors": 15,
+      "shed_requests": 11028,
+      "inventory_busy_retries": 434,
+      "confirmation_p99_ms": 4722.459999999999,
+      "max_waiting": 189,
+      "audit": null,
+      "peak_api_rss_kib": 27560,
+      "peak_api_fds": 539
+    },
+    {
+      "scenario": "disk-rate-180-audited",
+      "outcome_passed": false,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 180,
+      "duration_seconds": 30,
+      "global_grants_per_second": 256,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 256,
+      "arrivals_started": 5303,
+      "confirmed": 5291,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 98,
+      "journey_errors": 12,
+      "shed_requests": 10466,
+      "inventory_busy_retries": 354,
+      "confirmation_p99_ms": 4354.400000000005,
+      "max_waiting": 206,
+      "audit": {
+        "registered": 5303,
+        "redeemed": 5293,
+        "bookings": 5293,
+        "confirmed_tickets": 4763,
+        "cancelled": 528,
+        "refunded": 528,
+        "invalid_booking_payment_pairs": 2,
+        "paid": 4763,
+        "claims": 14295,
+        "outbox": 11112,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 28432,
+      "peak_api_fds": 539
+    },
+    {
+      "scenario": "disk-rate-180-classified",
+      "outcome_passed": false,
+      "database_storage": "btrfs",
+      "contention_fix_enabled": true,
+      "arrival_rate": 180,
+      "duration_seconds": 30,
+      "global_grants_per_second": 256,
+      "synthetic_accounts": 6001,
+      "synthetic_peers": 256,
+      "arrivals_started": 4843,
+      "confirmed": 4768,
+      "inventory_unavailable": 0,
+      "load_generator_drops": 558,
+      "journey_errors": 75,
+      "shed_requests": 15143,
+      "inventory_busy_retries": 377,
+      "confirmation_p99_ms": 5962.65,
+      "max_waiting": 169,
+      "audit": {
+        "registered": 4843,
+        "redeemed": 4773,
+        "bookings": 4773,
+        "confirmed_tickets": 4291,
+        "cancelled": 477,
+        "refunded": 477,
+        "invalid_booking_payment_pairs": 5,
+        "booking_payment_state_pairs": {
+          "CONFIRMED/PAID": 4291,
+          "CANCELLED/REFUNDED": 477,
+          "HELD/NO_PAYMENT": 5
+        },
+        "paid": 4291,
+        "claims": 12888,
+        "outbox": 10018,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "peak_api_rss_kib": 27972,
+      "peak_api_fds": 538
+    }
+  ]
+}

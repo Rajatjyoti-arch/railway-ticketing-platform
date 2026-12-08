@@ -41,14 +41,26 @@ The mixed fixture used two API replicas, four trains, a 32-grant-per-second glob
 
 The audit found zero conflicting or incomplete confirmations and zero invalid booking/payment pairs in all six runs. At 40 arrivals per second the configured admission budget queued work, then the fixture drained. The soak ended with 1,080 paid tickets and 120 refunds. The sampled peak was 106 descriptors on one replica. The two surviving API processes each held 26 descriptors and about 14 MiB resident memory after cooldown. They started near 10 MiB with 15 descriptors each. Two minutes of traffic and a short cooldown provide a resource sample. A longer run with repeated warm-up and cooldown cycles is needed to distinguish pool or allocator retention from long-term growth. [Machine-readable results](benchmarks/testing-local-2026-12-08.json)
 
+## Follow-up verification
+
+The local suite now passes **39 PostgreSQL reservation tests**. Eight generated group sequences preserve FIFO priority across Tatkal chart release. They compare each offer and every live segment claim against an independent model. The additional contention regression forces four consecutive claim collisions, checks the original admission grant remains available, then replays the same key and verifies a single successful hold.
+
+A 128 MiB private volume backed the primary’s WAL. PostgreSQL logged real ENOSPC while the API handled a booking, and that request received 503. After space was freed and the writer restarted, the failed key had zero previous rows. The prior acknowledged hold survived, the same-key retry produced one durable hold, and a new booking succeeded. The final audit found three distinct bookings, three allocations, three claims and three events.
+
+The five-minute pre-fix disk run at 44 arrivals/s observed 13,199 of 13,200 confirmations. One request received `inventory_unavailable` with spare stock. The old 90 arrivals/s run produced the same symptom. Exhausted claim retries now return `inventory_busy` so the client can replay the same key and grant. The runner retries that specific response and retains strict checks for eligible conversion and dropped iterations.
+
+After the fix, a four-minute disk-backed run at 28 arrivals/s confirmed all 6,721 started journeys with 2.23 s confirmation p99. After cooldown, API replicas held 27 descriptors each and roughly 19 MiB resident memory. At 120 arrivals/s for one minute, the disk-backed run confirmed all 7,200 journeys, with 2.33 s p99 and 54 retryable inventory responses. A new single-peer 90 arrivals/s run confirmed all 5,401 started journeys. The 180 arrivals/s overload exceeded this single-host setup’s measured envelope. The instrumented repeat recorded 558 missed starts from the load generator, 75 client errors and zero conflicting or incomplete confirmations. The audit found 5 unpaid holds, which remain subject to normal expiry. These benchmarks share one machine between PostgreSQL, the API and the load generator, so they bracket this fixture’s capacity and include contention in the load generator itself. [Sustained-load and WAL evidence](benchmarks/testing-sustained-2026-12-08.json)
+
+GitHub CI passed on the contention fix, including Kafka and Redis recovery. The Kubernetes smoke workflow passed on the preceding code revision, including API replica replacement and service routing in kind. [GitHub CI](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48032363897) · [Kubernetes smoke](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48031929392)
+
 ## Release checks still open
 
 | Open check | Evidence needed |
 |---|---|
 | Hosted identity and payments | Run key rotation, audience restrictions, account linking, real sandbox settlement, webhook verification and late refund reconciliation. The application currently uses local bearer sessions and a mock payment ledger. |
 | Independent-host failure and hosted edge | Rehearse actual host loss, fencing, off-host WAL recovery and routing to the new writer. Run DNS, certificate renewal, mobile reconnect, CORS and browser credential checks against the intended edge. |
-| Kubernetes, artifact and deployment controls | Run the cluster workflow and then verify the target environment's network policy, service identities, secret rotation and image provenance. The laptop's rootless Podman hit a user-namespace capability error. |
-| Limits and broader testing | Check a full primary WAL volume, longer resource trends, multi-replica cache and broker failure, generated waitlist and quota histories, and load beyond the admission budget with a larger load-generator account fixture. |
+| Kubernetes, artifact and deployment controls | Verify the target environment’s network policy, service identities, secret rotation and image provenance. The GitHub kind smoke exercises the manifests with disposable services. |
+| Limits and broader testing | Measure longer resource trends and run multi-replica cache and broker failure drills. Repeat the overload tests using a load generator on separate hardware to isolate the service ceiling. |
 | Production operations | Verify alert paging and responder access, agree performance and recovery objectives, and measure those objectives under staging conditions. |
 
 For setup and commands, see the [testing guide](BACKEND_TESTING.md). The workspace changes were verified locally.
