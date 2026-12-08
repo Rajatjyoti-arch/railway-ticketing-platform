@@ -63,6 +63,7 @@ pub enum Error {
     Invalid(&'static str),
     NotFound,
     Unavailable,
+    AllocationBusy,
     QueueFull,
     QuotaWaitlistFull,
     QuotaClosed,
@@ -234,7 +235,7 @@ impl Reservations {
             tx.commit().await?;
             return self.get(owner, id).await;
         }
-        Err(Error::Unavailable)
+        Err(Error::AllocationBusy)
     }
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {

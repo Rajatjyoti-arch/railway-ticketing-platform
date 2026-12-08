@@ -23,6 +23,7 @@ const checkouts = new Counter('checkout_accepted');
 const soldOut = new Counter('inventory_unavailable');
 const failures = new Counter('journey_failed');
 const shed = new Counter('shed_requests');
+const inventoryRetries = new Counter('inventory_busy_retries');
 const arrival = (rate, duration, vus, startTime) => ({
   executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration, startTime,
   preAllocatedVUs: vus, maxVUs: vus, gracefulStop: '60s',
@@ -94,7 +95,12 @@ export default function () {
   waits.add(Date.now()-start);
   headers['X-Admission-Grant']=grant;
   const payload={run_id:run,from_stop:0,to_stop:3,passengers:1,...pool};
-  const hold=call('POST','/v1/holds','hold',payload);
+  let hold=call('POST','/v1/holds','hold',payload);
+  for (let retry=0; retry<3 && hold.status===409 && hold.json('code')==='inventory_busy'; retry++) {
+    inventoryRetries.add(1);
+    sleep(1 + Math.random() * 0.25);
+    hold=call('POST','/v1/holds','hold',payload);
+  }
   holds.add(hold.timings.duration);
   if(hold.status===409 && hold.json('code')==='inventory_unavailable'){finish('inventory_unavailable');return;}
   if(hold.status!==200){finish('hold_error');return;}

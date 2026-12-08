@@ -249,7 +249,12 @@ impl IntoResponse for ApiError {
             Error::Unavailable => (
                 StatusCode::CONFLICT,
                 "inventory_unavailable",
-                "no allocation available; contention may be temporary",
+                "no allocation available for this journey",
+            ),
+            Error::AllocationBusy => (
+                StatusCode::CONFLICT,
+                "inventory_busy",
+                "retry the original hold using the same idempotency key and admission grant",
             ),
             Error::KeyConflict => (
                 StatusCode::CONFLICT,
@@ -278,7 +283,15 @@ impl IntoResponse for ApiError {
                 )
             }
         };
-        (status, Json(json!({"code": code, "message": message}))).into_response()
+        let mut response =
+            (status, Json(json!({"code": code, "message": message}))).into_response();
+        if code == "inventory_busy" {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
+        response
     }
 }
 

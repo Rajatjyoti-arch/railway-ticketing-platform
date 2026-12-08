@@ -193,3 +193,94 @@ async fn generated_quota_releases_match_fifo_group_model() {
         f.clean().await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn exhausted_allocation_retries_keep_the_grant_and_return_inventory_busy() {
+    use super::{Body, Request, StatusCode, http, to_bytes};
+    use railway_api::{admission, sessions};
+    use tower::ServiceExt;
+
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    admission::enable(pool, f.run, 8, 16).await.unwrap();
+    admission::join(pool, f.run, f.owner).await.unwrap();
+    assert_eq!(admission::admit(pool).await.unwrap(), 1);
+    let grant = admission::status(pool, f.run, f.owner)
+        .await
+        .unwrap()
+        .grant
+        .unwrap();
+    let token = sessions::issue(pool, f.owner).await.unwrap();
+
+    // Ignore the segment insert as a competing claim would. The sequence
+    // survives transaction rollback so the fifth allocation can succeed.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE claim_attempt;
+         CREATE FUNCTION ignore_first_claims() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('claim_attempt') <= 4 THEN RETURN NULL; END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER ignore_first_claims BEFORE INSERT ON seat_segment_claims
+         FOR EACH ROW EXECUTE FUNCTION ignore_first_claims();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        pool.clone(),
+        None,
+    );
+    let attempt = || {
+        app.clone().oneshot(
+            Request::post("/v1/holds")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .header("idempotency-key", "contended")
+                .header("x-admission-grant", &grant)
+                .body(Body::from(serde_json::to_vec(&f.request(0, 1, 1)).unwrap()))
+                .unwrap(),
+        )
+    };
+    let response = attempt().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers()["retry-after"], "1");
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(body["code"], "inventory_busy");
+    for table in [
+        "bookings",
+        "booking_seats",
+        "seat_segment_claims",
+        "outbox_events",
+    ] {
+        assert_eq!(f.count(table).await, 0);
+    }
+    assert_eq!(
+        admission::status(pool, f.run, f.owner)
+            .await
+            .unwrap()
+            .grant
+            .as_deref(),
+        Some(grant.as_str())
+    );
+
+    let mut receipts = Vec::new();
+    for _ in 0..2 {
+        let response = attempt().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let booking: super::Booking =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        receipts.push(booking.id);
+    }
+    assert_eq!(receipts[0], receipts[1]);
+    assert_eq!(f.count("bookings").await, 1);
+    assert_eq!(f.count("seat_segment_claims").await, 1);
+    assert_eq!(f.count("outbox_events").await, 1);
+    f.clean().await;
+}

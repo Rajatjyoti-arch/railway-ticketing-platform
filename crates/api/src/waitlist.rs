@@ -177,6 +177,7 @@ impl Reservations {
                 Ok(_)
                 | Err(
                     Error::Unavailable
+                    | Error::AllocationBusy
                     | Error::TransitionConflict
                     | Error::BookingClosed
                     | Error::QuotaClosed
