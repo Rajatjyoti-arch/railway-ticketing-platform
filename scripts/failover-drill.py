@@ -9,6 +9,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -16,6 +17,7 @@ import urllib.request
 import uuid
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
+from bounded_volume import enter_mount_namespace, fill_tmpfs, mount_tmpfs
 from vm_lab import Guest, free_port, guest_url
 
 API = Path(os.environ.get("RAILWAY_BIN","target/debug/railway-api")).resolve()
@@ -78,8 +80,14 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--vm-standby", action="store_true", help="Stream WAL over TCP to a QEMU Linux standby")
     modes.add_argument("--pitr", action="store_true", help="Recover from an earlier base backup and archived WAL")
+    parser.add_argument("--archive-full", action="store_true",
+                        help="fill a private WAL archive mount before the restore point (requires --pitr)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.archive_full and not args.pitr:
+        parser.error("--archive-full requires --pitr")
+    if args.archive_full and enter_mount_namespace(__file__, sys.argv[1:]):
+        return
     with tempfile.TemporaryDirectory(prefix="rail-failover-") as directory, ExitStack() as guests:
         root=Path(directory)
         archive = root / "archive"
@@ -134,7 +142,10 @@ def main():
             else:
                 run("initdb", *init_args, "--auth-host=reject")
                 if args.pitr:
-                    archive.mkdir()
+                    if args.archive_full:
+                        mount_tmpfs(guests, archive, 96)
+                    else:
+                        archive.mkdir()
                     destination = shlex.quote(str(archive))
                     recovery_config(primary, archive_mode="on",
                                     archive_command=f"cp '%p' {destination}/'%f'.part && mv {destination}/'%f'.part {destination}/'%f'")
@@ -173,6 +184,8 @@ def main():
                     data=None if data is None else json.dumps(data).encode(),
                     headers={"Authorization":"Bearer "+token,"Idempotency-Key":key,"Content-Type":"application/json"})
                 with urllib.request.urlopen(q,timeout=5) as response:return json.load(response)
+            if args.archive_full:
+                filler = fill_tmpfs(archive, 96)
             journey={"run_id":run_id,"from_stop":0,"to_stop":2,"passengers":1,"class":"3A","quota":"TATKAL"}
             held=request("/v1/holds",owner,journey)
             booking="/v1/bookings/"+held["id"]
@@ -186,6 +199,16 @@ def main():
                 segment = sql(primary_url,
                               "SELECT pg_walfile_name(pg_create_restore_point('before_operator_error'))")
                 sql(primary_url, "SELECT pg_switch_wal()")
+                if args.archive_full:
+                    for _ in range(160):
+                        if sql(primary_url, "SELECT coalesce(last_failed_wal,'') FROM pg_stat_archiver") == segment:
+                            break
+                        time.sleep(.25)
+                    else:
+                        raise TimeoutError(f"full archive did not report WAL failure for {segment}")
+                    assert not (archive / segment).exists()
+                    assert request(booking, owner)["state"] == "CONFIRMED"
+                    filler.unlink()
                 wait_for_archived_segment(archive, segment)
                 sql(primary_url, "DELETE FROM seat_segment_claims")
                 assert sql(primary_url, "SELECT count(*) FROM seat_segment_claims") == "0"
@@ -262,6 +285,10 @@ def main():
                 result["elapsed_to_verified_reboot_seconds"] = round(time.monotonic() - reboot_started, 3)
             if args.pitr:
                 result["recovery"] = "archived-wal-to-before_operator_error"
+            if args.archive_full:
+                result["archive_full_mib"] = 96
+                result["archive_failure_observed"] = True
+                result["confirmed_while_archive_full"] = True
             if args.output:
                 args.output.write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result))

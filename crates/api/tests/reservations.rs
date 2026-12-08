@@ -13,6 +13,10 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet};
 use tower::ServiceExt;
 use uuid::Uuid;
+#[path = "reservations/ownership.rs"]
+mod ownership;
+#[path = "reservations/quota_histories.rs"]
+mod quota_histories;
 
 struct Fixture {
     admin: PgPool,
@@ -865,6 +869,133 @@ async fn queue_streams_reconcile_after_listener_restart() {
     .unwrap();
     listener.abort();
     let _ = listener.await;
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn queue_views_require_the_passengers_own_entry() {
+    use railway_api::{admission, sessions};
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    admission::enable(pool, f.run, 32, 64).await.unwrap();
+    admission::join(pool, f.run, f.owner).await.unwrap();
+    let other = sessions::issue(pool, Uuid::new_v4()).await.unwrap();
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        pool.clone(),
+        None,
+    );
+    for suffix in ["queue", "queue/events"] {
+        let path = format!("/v1/runs/{}/{suffix}", f.run);
+        for (token, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some(&other), StatusCode::NOT_FOUND),
+        ] {
+            let mut req = Request::get(&path);
+            if let Some(token) = token {
+                req = req.header("authorization", format!("Bearer {token}"));
+            }
+            let response = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{suffix}");
+        }
+    }
+    f.clean().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn queue_stream_recovers_after_connected_listener_backend_is_terminated() {
+    use railway_api::{admission, queue_stream::QueueStreams};
+
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    admission::enable(pool, f.run, 32, 64).await.unwrap();
+
+    // This pool only listens for database-wide notifications. Hold the gate
+    // during the simulated outage so the admission commits with no listener.
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let listener_gate = gate.clone();
+    let name = format!("queue-test-{}", Uuid::new_v4().simple());
+    let options = (*pool.connect_options()).clone().application_name(&name);
+    let listener_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |_, _| {
+            let gate = listener_gate.clone();
+            Box::pin(async move {
+                drop(gate.read().await);
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .unwrap();
+    let streams = QueueStreams::default();
+    let app = http::router(f.service.clone(), None, streams.clone(), pool.clone(), None);
+    let worker_streams = streams.clone();
+    let listen_pool = listener_pool.clone();
+    let listener = tokio::spawn(async move { worker_streams.listen(&listen_pool).await });
+    let pid: i32 = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let pid = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE application_name=$1
+                 AND state='idle' AND query LIKE 'LISTEN %railway_queue_admitted_v1%'",
+            )
+            .bind(&name)
+            .fetch_optional(&f.admin)
+            .await
+            .unwrap();
+            if let Some(pid) = pid {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fixture listener must be active");
+    let owner = Uuid::new_v4();
+    let session = railway_api::sessions::issue(pool, owner).await.unwrap();
+    admission::join(pool, f.run, owner).await.unwrap();
+    let request = Request::get(format!("/v1/runs/{}/queue/events", f.run))
+        .header("authorization", format!("Bearer {session}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let stream_body = tokio::spawn(async move {
+        String::from_utf8(to_bytes(response.into_body(), 8192).await.unwrap().to_vec()).unwrap()
+    });
+
+    let disconnected = gate.write().await;
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(pid)
+        .fetch_one(&f.admin)
+        .await
+        .unwrap();
+    assert!(terminated);
+    assert_eq!(admission::admit(pool).await.unwrap(), 1);
+    drop(disconnected);
+    let body = tokio::time::timeout(Duration::from_secs(5), stream_body)
+        .await
+        .expect("stream should finish after admission")
+        .unwrap();
+    let states: Vec<serde_json::Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    assert_eq!(states.first().unwrap()["state"], "WAITING");
+    assert_eq!(states.last().unwrap()["state"], "ADMITTED");
+
+    listener.abort();
+    let _ = listener.await;
+    listener_pool.close().await;
     f.clean().await;
 }
 
@@ -2093,4 +2224,342 @@ async fn scrape_reports_durable_backlog_and_clears_after_processing() {
         assert!(after.lines().any(|sample| sample == line), "{after}");
     }
     f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn generated_histories_match_independent_segment_model() {
+    #[derive(Clone, Debug)]
+    struct ModelBooking {
+        id: Uuid,
+        owner: Uuid,
+        from: i32,
+        to: i32,
+        seats: Vec<i32>,
+        passengers: i32,
+        state: &'static str,
+        paid: bool,
+    }
+    #[derive(Clone)]
+    struct Command {
+        owner: Uuid,
+        key: String,
+        from: i32,
+        to: i32,
+        passengers: i32,
+        id: Uuid,
+        seats: Vec<i32>,
+    }
+
+    // Small fixed PRNG keeps histories reproducible without a new dependency.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state
+    }
+    fn overlaps(a: &ModelBooking, from: i32, to: i32) -> bool {
+        a.from < to && from < a.to && matches!(a.state, "HELD" | "CONFIRMED")
+    }
+
+    for seed in [7_u64, 19, 41, 2026] {
+        let f = Fixture::new(2, 120).await;
+        let owners = [f.owner, Uuid::new_v4()];
+        let mut rng = seed;
+        let mut model: Vec<ModelBooking> = Vec::new();
+        let mut commands: Vec<Command> = Vec::new();
+        let mut history: Vec<String> = Vec::new();
+
+        // Seed each generated run with a group, a second owner, and one real checkout.
+        let group = f
+            .service
+            .hold(owners[0], &format!("s{seed}-group"), f.request(0, 1, 2))
+            .await
+            .unwrap();
+        assert_eq!(group.seat_numbers, [1, 2], "seed={seed} group prelude");
+        model.push(ModelBooking {
+            id: group.id,
+            owner: owners[0],
+            from: 0,
+            to: 1,
+            seats: vec![1, 2],
+            passengers: 2,
+            state: "HELD",
+            paid: false,
+        });
+        commands.push(Command {
+            owner: owners[0],
+            key: format!("s{seed}-group"),
+            from: 0,
+            to: 1,
+            passengers: 2,
+            id: group.id,
+            seats: vec![1, 2],
+        });
+        history.push(format!(
+            "seed={seed} group hold(owner={}, route=0..1, seats=[1,2])",
+            owners[0]
+        ));
+        let second = f
+            .service
+            .hold(
+                owners[1],
+                &format!("s{seed}-second-owner"),
+                f.request(2, 3, 1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.seat_numbers, [1]);
+        model.push(ModelBooking {
+            id: second.id,
+            owner: owners[1],
+            from: 2,
+            to: 3,
+            seats: vec![1],
+            passengers: 1,
+            state: "HELD",
+            paid: false,
+        });
+        commands.push(Command {
+            owner: owners[1],
+            key: format!("s{seed}-second-owner"),
+            from: 2,
+            to: 3,
+            passengers: 1,
+            id: second.id,
+            seats: vec![1],
+        });
+        history.push(format!("seed={seed} hold(owner={}, route=2..3)", owners[1]));
+        let payment = f.service.checkout(owners[0], group.id).await.unwrap();
+        assert_eq!(payment.amount_minor, 20_000);
+        assert_eq!(f.service.payment_tick(&f.payments(false)).await.unwrap(), 1);
+        model[0].state = "CONFIRMED";
+        model[0].paid = true;
+        history.push(format!("seed={seed} checkout+capture({})", group.id));
+
+        for step in 0..48 {
+            let choice = next(&mut rng) % 10;
+            let label = format!("seed={seed} step={step} op={choice}");
+            if choice < 6 {
+                let replay = !commands.is_empty() && choice == 0;
+                let (owner, key, from, to, passengers, prior) = if replay {
+                    let index = (next(&mut rng) as usize) % commands.len();
+                    let c = commands[index].clone();
+                    (
+                        c.owner,
+                        c.key,
+                        c.from,
+                        c.to,
+                        c.passengers,
+                        Some((c.id, c.seats)),
+                    )
+                } else {
+                    let owner = owners[(next(&mut rng) % 2) as usize];
+                    let from = (next(&mut rng) % 3) as i32;
+                    let to = from + 1 + (next(&mut rng) % (3 - from as u64)) as i32;
+                    let passengers = if next(&mut rng).is_multiple_of(4) {
+                        2
+                    } else {
+                        1
+                    };
+                    let key = format!("s{seed}-k{}", commands.len());
+                    (owner, key, from, to, passengers, None)
+                };
+                let operation =
+                    format!("hold(owner={owner}, key={key}, route={from}..{to}, n={passengers})");
+                if let Some((id, seats)) = prior {
+                    let got = f
+                        .service
+                        .hold(owner, &key, f.request(from, to, passengers))
+                        .await
+                        .unwrap_or_else(|e| {
+                            panic!("{label}; history={history:?}; retry failed: {e:?}")
+                        });
+                    assert_eq!(
+                        (got.id, got.seat_numbers),
+                        (id, seats),
+                        "{label}; history={history:?}"
+                    );
+                } else {
+                    let available: Vec<i32> = (1..=2)
+                        .filter(|seat| {
+                            !model
+                                .iter()
+                                .any(|b| b.seats.contains(seat) && overlaps(b, from, to))
+                        })
+                        .collect();
+                    let wanted: Vec<i32> =
+                        available.into_iter().take(passengers as usize).collect();
+                    let result = f
+                        .service
+                        .hold(owner, &key, f.request(from, to, passengers))
+                        .await;
+                    if wanted.len() == passengers as usize {
+                        let got = result.unwrap_or_else(|e| {
+                            panic!("{label}; history={history:?}; expected seats {wanted:?}: {e:?}")
+                        });
+                        assert_eq!(got.seat_numbers, wanted, "{label}; history={history:?}");
+                        model.push(ModelBooking {
+                            id: got.id,
+                            owner,
+                            from,
+                            to,
+                            seats: wanted.clone(),
+                            passengers,
+                            state: "HELD",
+                            paid: false,
+                        });
+                        commands.push(Command {
+                            owner,
+                            key,
+                            from,
+                            to,
+                            passengers,
+                            id: got.id,
+                            seats: wanted,
+                        });
+                    } else {
+                        assert!(
+                            matches!(result, Err(Error::Unavailable)),
+                            "{label}; history={history:?}; result={result:?}"
+                        );
+                    }
+                }
+                history.push(format!("{label} {operation}"));
+            } else if choice < 8 && !model.is_empty() {
+                let index = (next(&mut rng) as usize) % model.len();
+                let id = model[index].id;
+                let owner = model[index].owner;
+                if choice == 7 && model[index].state == "HELD" && !model[index].paid {
+                    f.force_due(id).await;
+                    f.service.expire_due().await.unwrap_or_else(|e| {
+                        panic!("{label}; history={history:?}; expiry failed: {e:?}")
+                    });
+                    model[index].state = "EXPIRED";
+                    history.push(format!("{label} expire({id})"));
+                } else {
+                    let got = f.service.cancel(owner, id).await.unwrap_or_else(|e| {
+                        panic!("{label}; history={history:?}; cancel failed: {e:?}")
+                    });
+                    if model[index].state == "HELD" || model[index].state == "CONFIRMED" {
+                        model[index].state = "CANCELLED";
+                    }
+                    assert_eq!(
+                        got.state, model[index].state,
+                        "{label}; history={history:?}"
+                    );
+                    history.push(format!("{label} cancel({id})"));
+                }
+            } else if !model.is_empty() {
+                let index = (next(&mut rng) as usize) % model.len();
+                if model[index].state == "HELD" && !model[index].paid {
+                    let id = model[index].id;
+                    let owner = model[index].owner;
+                    if choice == 8 && !model.iter().any(|b| b.paid) {
+                        let payment = f.service.checkout(owner, id).await.unwrap_or_else(|e| {
+                            panic!("{label}; history={history:?}; checkout failed: {e:?}")
+                        });
+                        let worked = f
+                            .service
+                            .payment_tick(&f.payments(false))
+                            .await
+                            .unwrap_or_else(|e| {
+                                panic!("{label}; history={history:?}; payment worker failed: {e:?}")
+                            });
+                        assert_eq!(worked, 1, "{label}; history={history:?}");
+                        model[index].state = "CONFIRMED";
+                        model[index].paid = true;
+                        assert_eq!(
+                            payment.amount_minor,
+                            i64::from(model[index].passengers) * 10_000,
+                            "{label}; history={history:?}"
+                        );
+                        history.push(format!("{label} checkout+capture({id})"));
+                    } else {
+                        let got = f.service.confirm(owner, id).await.unwrap_or_else(|e| {
+                            panic!("{label}; history={history:?}; confirm failed: {e:?}")
+                        });
+                        model[index].state = "CONFIRMED";
+                        assert_eq!(got.state, "CONFIRMED", "{label}; history={history:?}");
+                        history.push(format!("{label} confirm({id})"));
+                    }
+                } else {
+                    history.push(format!("{label} no-op(terminal booking)"));
+                }
+            } else {
+                history.push(format!("{label} no-op(empty model)"));
+            }
+
+            // Compare client-visible state and the complete SQL occupancy set after every command.
+            for expected in &model {
+                let got = f
+                    .service
+                    .get(expected.owner, expected.id)
+                    .await
+                    .unwrap_or_else(|e| panic!("{label}; history={history:?}; get failed: {e:?}"));
+                assert_eq!(got.state, expected.state, "{label}; history={history:?}");
+                assert_eq!(
+                    got.seat_numbers, expected.seats,
+                    "{label}; history={history:?}"
+                );
+            }
+            let actual: Vec<(Uuid, i32, i32)> = sqlx::query_as(
+                "SELECT booking_id, seat_no, segment FROM seat_segment_claims ORDER BY booking_id, seat_no, segment",
+            )
+            .fetch_all(f.service.pool()).await.unwrap();
+            let mut expected: Vec<(Uuid, i32, i32)> = model
+                .iter()
+                .filter(|b| matches!(b.state, "HELD" | "CONFIRMED"))
+                .flat_map(|b| {
+                    b.seats.iter().flat_map(move |seat| {
+                        (b.from..b.to).map(move |segment| (b.id, *seat, segment))
+                    })
+                })
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(
+                actual, expected,
+                "{label}; history={history:?}; model={model:?}"
+            );
+
+            let payments: Vec<(Uuid, String, i64)> = sqlx::query_as(
+                "SELECT booking_id,state,amount_minor FROM payments ORDER BY booking_id",
+            )
+            .fetch_all(f.service.pool())
+            .await
+            .unwrap();
+            let mut expected_payments: Vec<(Uuid, String, i64)> = model
+                .iter()
+                .filter(|b| b.paid)
+                .map(|b| {
+                    let state = if b.state == "CANCELLED" {
+                        "REFUND_PENDING"
+                    } else {
+                        "PAID"
+                    };
+                    (b.id, state.to_owned(), i64::from(b.passengers) * 10_000)
+                })
+                .collect();
+            expected_payments.sort_unstable();
+            assert_eq!(
+                payments, expected_payments,
+                "{label}; history={history:?}; model={model:?}"
+            );
+        }
+        assert!(
+            model.iter().any(|b| b.paid),
+            "seed={seed} did not reach checkout"
+        );
+        assert!(
+            model.iter().any(|b| b.passengers == 2),
+            "seed={seed} did not allocate a group"
+        );
+        for owner in owners {
+            assert!(
+                model.iter().any(|b| b.owner == owner),
+                "seed={seed} did not use owner {owner}"
+            );
+        }
+        f.clean().await;
+    }
 }

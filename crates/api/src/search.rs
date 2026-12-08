@@ -72,3 +72,36 @@ async fn search(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::router;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn invalid_search_inputs_are_rejected_without_querying_the_database() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://test:test@127.0.0.1:1/unused")
+            .unwrap();
+        let app = router(pool);
+
+        for path in [
+            "/v1/search?from=&to=ABC&origin_date=2030-01-01",
+            "/v1/search?from=ABC&to=ABC&origin_date=2030-01-01",
+            "/v1/search?from=ABC&to=XYZ",
+            "/v1/search?from=ABC&to=XYZ&origin_date=2030-02-30",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+}

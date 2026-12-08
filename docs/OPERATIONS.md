@@ -85,6 +85,29 @@ The checkout restart smoke test also accepts `RAILWAY_BIN` and `RAILWAY_ROLLBACK
 
 The single-host broker-outage run saw the outbox alert fire after 113.21 seconds. The existing relay drained its two events after broker startup and the alert cleared within 30.21 seconds. The original booking remained confirmed. A separate process-stop test warmed availability, stopped Redis, confirmed a booking, read the updated count through PostgreSQL and verified the count after an empty Redis restart. The rollback smoke test moved an in-flight checkout from `bb47217` to the schema-compatible `16d6f55`, preserving the attempt identity through payment and refund. [Broker and alert evidence](benchmarks/local-broker-outage-alert.json) · [Redis outage evidence](benchmarks/local-redis-process-outage.json)
 
+## Passenger disconnects and database outages
+
+Run `python3 scripts/checkout-smoke.py` against a disposable database. Its loopback proxy receives the completed checkout response and closes the client connection before forwarding any bytes. On the next retry it keeps the socket open and withholds the response until the client times out. The client retries, the drill kills and restarts the API, and PostgreSQL must show the original attempt, one mock charge for 20,000 minor units and six segment claims for the two passengers. After cancellation the same charge must be refunded and the claims released.
+
+To exercise losing the writer while the API stays up, put PostgreSQL server and client binaries on PATH and run the following as a non-root user:
+
+```sh
+cargo build -p railway-api --locked
+RAILWAY_BIN=target/debug/railway-api python3 scripts/db-reconnect-drill.py
+```
+
+The drill creates a private PostgreSQL instance on a Unix socket. It stops the instance immediately after a hold. The API must stay live, fail readiness and return HTTP 503 on the retry. After crash recovery, the same API process must return the original hold for the original key and allocate a different seat to a second passenger. This experiment covers an unavailable database and a lost checkout response in separate runs. Silent network packet loss, DNS failure and physical host loss require separate evidence.
+
+The PostgreSQL reservation suite also terminates a dedicated queue listener connection while a passenger’s event stream stays open. It admits the passenger while reconnection is paused, then verifies the stream advances from waiting to admitted using the durable ticket state. The suite checks both queue status and streaming access with an anonymous client and a second passenger who has no entry.
+
+The [backend testing guide](BACKEND_TESTING.md#running-the-existing-checks) includes commands for storage exhaustion, archive interruption, database delay and the wider recovery suite. The [verification report](BACKEND_TESTING_REPORT.md) records the observed outcomes.
+
+### Dependency review on 4 December 2026
+
+Cargo Audit 0.23.0 checked 292 locked packages against RustSec revision `8dd68b7c`. The lockfile update from `pin-project-lite` 0.2.18 to 0.2.19 cleared the yanked-package warning. Two advisories remain in the lockfile. Cargo reports no dependency path to either `rsa` or `libsqlite3-sys` for this workspace’s selected features, including across target platforms. Recheck feature changes before enabling another database driver. [RSA advisory](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [SQLite binding advisory](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
+
+The active application and SQLx both use `chrono` 0.4.45. RustSec flags the crate as unmaintained. Replacing it needs coordinated database timestamp, cutoff, serialization and timezone regression tests. [Chrono maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
+
 ## Quarantine a malformed booking event
 
 Create a distinct Kafka topic, provision publish and inspect permissions, and set `KAFKA_DEAD_LETTER_TOPIC` on the availability projector. For a local single broker use a single replica. Select retention and ACLs for the stored payloads when provisioning production. Give the operator read access and keep the payload out of logs. Use a delete-retention topic so both records and source positions remain inspectable.

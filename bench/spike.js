@@ -12,6 +12,9 @@ const waits = new Trend('queue_wait_ms', true);
 const holds = new Trend('hold_ms', true);
 const confirmation = new Trend('arrival_to_confirmation_ms', true);
 const mixed = __ENV.MIXED === '1';
+const mixedRate = Number.parseInt(__ENV.RATE || '16', 10);
+const mixedDuration = Number.parseInt(__ENV.DURATION || '90', 10);
+const peers = Number.parseInt(__ENV.PEERS || '1', 10);
 const cancelled = new Counter('cancelled');
 const fallback = new Counter('replica_fallback');
 const reads = new Counter('mixed_reads_ok');
@@ -22,10 +25,11 @@ const failures = new Counter('journey_failed');
 const shed = new Counter('shed_requests');
 const arrival = (rate, duration, vus, startTime) => ({
   executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration, startTime,
-  preAllocatedVUs: vus, gracefulStop: '60s',
+  preAllocatedVUs: vus, maxVUs: vus, gracefulStop: '60s',
 });
 export const options = {
-  scenarios: mixed ? {mixed: arrival(16,'90s',128,'0s')} : {warm: arrival(3,'5s',15,'0s'), spike: arrival(18,'12s',160,'5s')},
+  scenarios: mixed ? {mixed: arrival(mixedRate,`${mixedDuration}s`,Math.min(512,Math.max(32,mixedRate*8)), '0s')}
+    : {warm: arrival(3,'5s',15,'0s'), spike: arrival(18,'12s',160,'5s')},
   summaryTrendStats: ['med','p(95)','p(99)','max'],
   systemTags: ['scenario','status','method','name','expected_response'],
   thresholds: {dropped_iterations:['count==0']},
@@ -35,6 +39,11 @@ export default function () {
   const run = runs[index % runs.length];
   let replica = Math.floor(index / runs.length) % endpoints.length;
   const headers = {Authorization:'Bearer '+users[index], 'Content-Type':'application/json', 'Idempotency-Key':'spike-'+index};
+  if (mixed && peers > 1) {
+    // The runner explicitly trusts its local fixture address for this run.
+    const peer = index % peers;
+    headers['X-Real-IP'] = '198.18.' + Math.floor(peer / 256) + '.' + (peer % 256);
+  }
   function call(method,path,name,body) {
     const request = () => http.request(method,endpoints[replica]+path,body===undefined ? null : JSON.stringify(body),{headers,tags:{name},timeout:'5s'});
     let response = request();

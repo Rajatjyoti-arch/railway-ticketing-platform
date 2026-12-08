@@ -79,6 +79,21 @@ def vm_k6(work, urls, fixture, guests):
         result[vm.name] = json.loads(base64.b64decode(records[0], validate=True))
     return result
 
+def process_usage(processes):
+    usage = []
+    for replica, process in enumerate(processes):
+        proc = Path("/proc") / str(process.pid)
+        try:
+            status = (proc / "status").read_text()
+            resident = re.search(r"^VmRSS:\s+(\d+) kB", status, re.MULTILINE)
+            if resident:
+                usage.append(dict(replica=replica, rss_kib=int(resident[1]),
+                                  open_fds=len(list((proc / "fd").iterdir()))))
+        except FileNotFoundError:
+            continue
+    return usage
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, choices=[1, 4], default=1)
@@ -87,15 +102,49 @@ def main():
     parser.add_argument("--vm", action="store_true", help="Run two API and two k6 Linux guests")
     parser.add_argument("--tatkal", action="store_true", help="Book configured 3A Tatkal inventory")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--mixed", action="store_true", help="90-second local workload against two API replicas")
+    parser.add_argument("--mixed", action="store_true", help="Local mixed workload against two API replicas")
     parser.add_argument("--degraded", action="store_true", help="Add mock database payment latency and kill one replica midway")
+    parser.add_argument("--rate", type=int, default=16, help="Mixed offered arrivals per second (default: 16)")
+    parser.add_argument("--duration", type=int, default=90, help="Mixed workload duration in seconds (default: 90)")
+    parser.add_argument("--accounts", type=int, default=1520,
+                        help="Synthetic mixed-workload accounts (default: 1520; maximum: 50000)")
+    parser.add_argument("--grants-per-run", type=int, default=8,
+                        help="Mixed fixture admission grants per train per second (default: 8)")
+    parser.add_argument("--peers", type=int, default=1,
+                        help="Synthetic client peers distributed through the private loopback fixture (default: 1)")
+    parser.add_argument("--cooldown", type=int, default=0, help="Observe mixed replicas after traffic stops (0–30 seconds)")
     args = parser.parse_args()
     if args.mixed and (args.vm or args.restore or args.runs != 4 or args.seats < 400):
         parser.error("--mixed needs four local runs with at least 400 seats each")
     if args.degraded and not args.mixed:
         parser.error("--degraded requires --mixed")
+    if not args.mixed and (args.rate != 16 or args.duration != 90 or args.cooldown
+                           or args.accounts != 1520 or args.grants_per_run != 8 or args.peers != 1):
+        parser.error("--rate, --duration, --cooldown, --accounts, --grants-per-run and --peers require --mixed")
     if args.seats < 1:
         parser.error("seats must be positive")
+    if not 1 <= args.rate <= 128:
+        parser.error("--rate must be between 1 and 128")
+    if not 1 <= args.duration <= 3600:
+        parser.error("--duration must be between 1 and 3600 seconds")
+    if not 1 <= args.accounts <= 50000:
+        parser.error("--accounts must be between 1 and 50000")
+    if not 1 <= args.grants_per_run <= 32:
+        parser.error("--grants-per-run must be between 1 and 32")
+    if not 1 <= args.peers <= 1024:
+        parser.error("--peers must be between 1 and 1024")
+    if args.mixed and args.accounts < args.duration:
+        parser.error("--accounts must cover at least one arrival per second of duration")
+    if not 0 <= args.cooldown <= 30:
+        parser.error("--cooldown must be between 0 and 30 seconds")
+    requested_rate = args.rate
+    rate_limit = min(128, args.accounts // args.duration)
+    args.rate = min(requested_rate, rate_limit)
+    rate_limit_reason = None
+    if args.rate < requested_rate:
+        rate_limit_reason = f"account fixture supports at most {args.accounts} arrivals"
+        print(f"mixed offered rate limited: requested={requested_rate}/s effective={args.rate}/s ({rate_limit_reason})",
+              file=sys.stderr)
     base = os.environ["DATABASE_URL"]
     schema = "bench_" + uuid.uuid4().hex
     api = Path(os.environ.get("RAILWAY_BIN", ROOT / "target/release/railway-api")).resolve()
@@ -117,6 +166,9 @@ def main():
         db_url = base + ("&" if "?" in base else "?") + urlencode({"options[search_path]":schema})
         env = dict(os.environ, DATABASE_URL=db_url, BIND_ADDR=address, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
         env.pop("REDIS_URL", None)
+        env.pop("TRUSTED_PROXY_IP", None)
+        if args.peers > 1:
+            env["TRUSTED_PROXY_IP"] = "127.0.0.1"
         processes = []
         try:
             if args.vm:
@@ -137,24 +189,34 @@ def main():
                     urls.append(endpoint)
             runs = [str(uuid.uuid4()) for _ in range(args.runs)]
             travel_class = "3A" if args.tatkal else "SL"
+            # k6 may start one extra arrival at the boundary of its window.
+            account_count = args.accounts + 1 if args.mixed else 512 if args.vm else 256
+            queue_capacity = max(1000, (account_count + args.runs - 1) // args.runs)
             for i, run in enumerate(runs):
                 sql(f"INSERT INTO train_runs VALUES ('{run}','BENCH{i}',CURRENT_DATE,4);"
                     "INSERT INTO seats(run_id,seat_no,travel_class) "
                     f"SELECT '{run}',generate_series(1,{args.seats}),'{travel_class}';"
                     f"INSERT INTO run_stops(run_id,stop_index,station_code,departure_at) "
-                    f"VALUES ('{run}',0,'START',now()+interval '1 hour'),('{run}',3,'END',NULL);")
+                    f"VALUES ('{run}',0,'START',now()+interval '2 hours'),('{run}',3,'END',NULL);")
                 if args.tatkal:
                     subprocess.run([api, "configure-tatkal", run, travel_class, "0", "3",
                                     *map(str, range(1, args.seats + 1))], env=env, check=True)
-                subprocess.run([api,"enable-sale",run,"8","1000"],env=env,check=True)
+                subprocess.run([api, "enable-sale", run, str(args.grants_per_run), str(queue_capacity)],
+                               env=env, check=True)
+            if args.mixed:
+                sql(f"UPDATE admission_clock SET global_limit={args.grants_per_run * args.runs}")
             if args.degraded:
                 sql("""CREATE FUNCTION slow_mock_capture() RETURNS trigger LANGUAGE plpgsql AS $$
                     BEGIN PERFORM pg_sleep(0.25); RETURN NEW; END $$;
                     CREATE TRIGGER slow_mock_capture BEFORE INSERT ON mock_charges
                     FOR EACH ROW EXECUTE FUNCTION slow_mock_capture();""")
-            users = [secrets.token_hex(32) for _ in range(1520 if args.mixed else 512 if args.vm else 256)]
-            rows = ",".join(f"(sha256(convert_to('{token}','UTF8')),gen_random_uuid(),now()+interval '1 hour')" for token in users)
-            sql("INSERT INTO api_sessions VALUES "+rows)
+            users = [secrets.token_hex(32) for _ in range(account_count)]
+            # Keep SQL statements bounded for long soaks while avoiding one INSERT per account.
+            for offset in range(0, len(users), 2000):
+                rows = ",".join(
+                    f"(sha256(convert_to('{token}','UTF8')),gen_random_uuid(),now()+interval '2 hours')"
+                    for token in users[offset:offset + 2000])
+                sql("INSERT INTO api_sessions VALUES "+rows)
             if args.tatkal:
                 sql("INSERT INTO tatkal_eligible_accounts SELECT owner_id FROM api_sessions")
             fixture = dict(runs=runs, users=users, origin_date=sql("SELECT CURRENT_DATE"),
@@ -167,15 +229,17 @@ def main():
                 fixture_path.write_text(json.dumps(fixture))
                 summary = work/"summary.json"
                 loader_env = dict(os.environ, FIXTURE=str(fixture_path), SUMMARY=str(summary),
-                                  BASE_URL=",".join(urls), MIXED=str(int(args.mixed)))
+                                  BASE_URL=",".join(urls), MIXED=str(int(args.mixed)),
+                                  RATE=str(args.rate), DURATION=str(args.duration), PEERS=str(args.peers))
                 samples = []
+                usage_before = process_usage(processes) if args.mixed else []
                 replica_killed_at = None
                 with subprocess.Popen(["k6", "run", "--no-usage-report", "--quiet", str(ROOT/"bench/spike.js")],
                                       env=loader_env) as loader:
                     while loader.poll() is None:
                         if args.mixed:
                             age = time.monotonic() - start
-                            if args.degraded and replica_killed_at is None and age >= 45:
+                            if args.degraded and replica_killed_at is None and age >= args.duration / 2:
                                 processes[0].kill()
                                 processes[0].wait(timeout=5)
                                 replica_killed_at = age
@@ -183,11 +247,30 @@ def main():
                                 (SELECT count(*) FROM queue_entries WHERE expires_at IS NULL),
                                 (SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING'))""")
                             waiting, payment_work = map(int, counts.split("|"))
-                            samples.append(dict(elapsed_seconds=round(age, 2), waiting=waiting, payment_work=payment_work))
+                            samples.append(dict(elapsed_seconds=round(age, 2), waiting=waiting,
+                                                payment_work=payment_work, api_usage=process_usage(processes)))
                         time.sleep(1)
-                    if loader.returncode:
+                    if loader.returncode and not summary.exists():
                         raise subprocess.CalledProcessError(loader.returncode, loader.args)
                 metrics = json.loads(summary.read_text())
+                if args.mixed:
+                    started = metrics.get("iterations", {}).get("count", 0)
+                    confirmed = metrics.get("confirmed", {}).get("count", 0)
+                    report = dict(
+                        accepted=False, k6_exit_code=loader.returncode, workload="mixed",
+                        requested_arrival_rate=requested_rate, arrival_rate=args.rate,
+                        duration_seconds=args.duration, rate_limit_reason=rate_limit_reason,
+                        grants_per_run=args.grants_per_run,
+                        global_grants_per_second=args.grants_per_run * args.runs,
+                        synthetic_peers=args.peers,
+                        synthetic_accounts=account_count,
+                        observed_completed_iterations=started, observed_confirmed=confirmed,
+                        observed_dropped_iterations=metrics.get("dropped_iterations", {}).get("count", 0),
+                        metrics=metrics, queue_samples=samples,
+                    )
+                    args.output.write_text(json.dumps(report, indent=2) + "\n")
+                if loader.returncode:
+                    raise subprocess.CalledProcessError(loader.returncode, loader.args)
             for _ in range(100):
                 if sql("SELECT count(*) FROM payments WHERE state IN ('PENDING','REFUND_PENDING')") == "0": break
                 time.sleep(.1)
@@ -212,6 +295,9 @@ def main():
                 JOIN booking_seats s ON s.booking_id=b.id CROSS JOIN LATERAL generate_series(b.from_stop,b.to_stop-1) seg
                 WHERE b.state='CONFIRMED' GROUP BY b.run_id,s.seat_no,seg HAVING count(DISTINCT b.id)>1) collisions))"""
             counts=json.loads(sql(counts_query))
+            if args.mixed:
+                report["audited"] = counts
+                args.output.write_text(json.dumps(report, indent=2) + "\n")
             assert counts["confirmed_tickets"]>0 and counts["paid"]==counts["confirmed_tickets"], counts
             assert counts["bookings"]==counts["redeemed"]==counts["confirmed_tickets"]+counts["cancelled"], counts
             assert counts["invalid_booking_payment_pairs"]==0 and counts["refunded"]==counts["cancelled"], counts
@@ -226,10 +312,14 @@ def main():
 
             outcomes = dict(iterations=total("iterations"), checkout_accepted=total("checkout_accepted"),
                             confirmed=total("confirmed"), inventory_unavailable=total("inventory_unavailable"),
-                            failed=total("journey_failed"))
+                            failed=total("journey_failed"), dropped_iterations=total("dropped_iterations"))
+            outcomes["conversion_rate"] = outcomes["confirmed"] / outcomes["iterations"] if outcomes["iterations"] else 0
             expected = int(sql(f"""SELECT coalesce(sum(least(registered,{args.seats})),0)
                 FROM (SELECT count(*) registered FROM queue_entries GROUP BY run_id) per_run"""))
             assert outcomes["iterations"] == counts["registered"] > 0, (outcomes, counts)
+            if args.mixed:
+                assert abs(outcomes["iterations"] + outcomes["dropped_iterations"] - args.rate * args.duration) <= 1, outcomes
+            assert outcomes["dropped_iterations"] == 0, outcomes
             assert outcomes["failed"] == 0, outcomes
             assert outcomes["checkout_accepted"] == outcomes["confirmed"] == counts["bookings"] == expected, (outcomes, counts, expected)
             if args.mixed:
@@ -248,16 +338,32 @@ def main():
                 replica_successful_hold_responses.append(int(match[1]))
             if not args.degraded:
                 assert sum(replica_successful_hold_responses) == 2 * counts["bookings"]
+            if args.cooldown:
+                time.sleep(args.cooldown)
+                assert all(ready(endpoint) for endpoint in (urls[1:] if args.degraded else urls))
+            usage_after = process_usage(processes) if args.mixed else []
             guests.close()
             for process in processes:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
-            report=dict(runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
+            report=dict(accepted=True,runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
                         audited=counts,outcomes=outcomes,expected_confirmations=expected,metrics=metrics)
             if args.mixed:
-                report.update(workload="mixed", arrival_rate=16, duration_seconds=90,
+                report.update(workload="mixed", arrival_rate=args.rate, duration_seconds=args.duration,
+                              requested_arrival_rate=requested_rate,
+                              rate_configuration_limited=rate_limit_reason is not None,
+                              rate_limit_reason=rate_limit_reason,
+                              rate_limit_per_second=rate_limit, scheduled_arrivals=args.rate * args.duration,
+                              synthetic_accounts=account_count,
+                              maximum_arrivals=args.accounts,
+                              grants_per_run=args.grants_per_run,
+                              global_grants_per_second=args.grants_per_run * args.runs,
+                              synthetic_peers=args.peers,
+                              configured_vu_limit=min(512, max(32, args.rate * 8)),
+                              dropped_iterations=total("dropped_iterations"),
                               api_replicas=2, physical_hosts=1, queue_samples=samples,
+                              cooldown_seconds=args.cooldown, api_usage_before=usage_before, api_usage_after=usage_after,
                               injected_capture_delay_ms=250 if args.degraded else 0,
                               replica_killed_at_seconds=replica_killed_at)
             if args.tatkal:

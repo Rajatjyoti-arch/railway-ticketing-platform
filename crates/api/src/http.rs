@@ -91,22 +91,27 @@ async fn authenticate(
     State(pool): State<sqlx::PgPool>,
     mut request: Request,
     next: Next,
-) -> Result<Response, ApiError> {
+) -> Response {
     let token = request
         .headers()
         .get("authorization")
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .unwrap_or("");
-    let Some((owner, expires_at)) = sessions::authenticate(&pool, token)
-        .await
-        .map_err(Error::from)?
-    else {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    let mut response = match sessions::authenticate(&pool, token).await {
+        Ok(Some((owner, expires_at))) => {
+            request.extensions_mut().insert(owner);
+            request.extensions_mut().insert(expires_at);
+            next.run(request).await
+        }
+        Ok(None) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(error) => ApiError(Error::from(error)).into_response(),
     };
-    request.extensions_mut().insert(owner);
-    request.extensions_mut().insert(expires_at);
-    Ok(next.run(request).await)
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn checkout(
@@ -367,13 +372,9 @@ async fn queue_events(
             }
         }
     };
-    let mut response = Sse::new(stream)
+    Ok(Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(8)))
-        .into_response();
-    response
-        .headers_mut()
-        .insert("cache-control", "no-store".parse().unwrap());
-    Ok(response)
+        .into_response())
 }
 
 async fn join_waitlist(

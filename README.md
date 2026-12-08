@@ -1,6 +1,6 @@
 # Railway ticketing platform
 
-An in-progress Rust backend project exploring high-contention railway bookings. The first goal is correct, durable seat-segment allocation under concurrent requests; scaling experiments follow a working baseline. See the [project plan](docs/PROJECT_PLAN.md) and [launch checklist](docs/LAUNCH_CHECKLIST.md).
+An in-progress Rust backend project exploring high-contention railway bookings. The first goal is correct, durable seat-segment allocation under concurrent requests; scaling experiments follow a working baseline. See the [project plan](docs/PROJECT_PLAN.md), [backend testing guide](docs/BACKEND_TESTING.md) and [launch checklist](docs/LAUNCH_CHECKLIST.md).
 
 The local API supports authenticated group holds, mock checkout, cancellation, expiry and refund recovery. PostgreSQL owns seat-segment claims and stores versioned outbox records. The [reservation contract](docs/RESERVATION_CORE.md) describes the ownership rules.
 

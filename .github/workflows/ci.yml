@@ -55,7 +55,11 @@ jobs:
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
         run: cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
-      - name: Checkout survives API restart
+      - name: Populated database migration
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
+        run: cargo test -p railway-api --test migration_upgrade --locked -- --ignored
+      - name: Interrupted upload and checkout recovery
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railway
         run: |
