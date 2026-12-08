@@ -1,171 +1,109 @@
-# Railway ticketing platform
+# Railway Ticketing Platform
 
-An in-progress Rust backend project exploring high-contention railway bookings. The first goal is correct, durable seat-segment allocation under concurrent requests; scaling experiments follow a working baseline. See the [project plan](docs/PROJECT_PLAN.md), [backend testing guide](docs/BACKEND_TESTING.md) and [launch checklist](docs/LAUNCH_CHECKLIST.md).
+A Rust backend for railway flash sales inspired by Tatkal. Passengers can search for a journey, join a waiting room, reserve a group of seats, check out and recover their booking if the connection drops.
 
-The local API supports authenticated group holds, mock checkout, cancellation, expiry and refund recovery. PostgreSQL owns seat-segment claims and stores versioned outbox records. The [reservation contract](docs/RESERVATION_CORE.md) describes the ownership rules.
+**The central guarantee is one active owner per train, seat and route segment.** PostgreSQL enforces that guarantee across API replicas. Two passengers can reuse the same seat on non-overlapping parts of a route, and a group gets every requested seat or the transaction rolls back. [Reservation contract](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/RESERVATION_CORE.md)
 
-## Requirements
+[Quick start](#quick-start) · [Architecture](#architecture) · [Benchmark results](#benchmark-results) · [Test and recovery evidence](#test-and-recovery-evidence)
 
-- Rust and Cargo (the project is currently developed with Rust 1.99.1).
-- CMake, a C/C++ build toolchain and zlib development files for the bundled Kafka client.
-- Rootless Podman and `podman-compose`, or a compatible Docker Compose installation.
-- Enough memory for the services you start; run only the components needed for the current task.
+The tested implementation and benchmark fixtures are on the [booking reliability branch](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/tree/codex/booking-reliability).
 
-## Start the database
+## Benchmark results
 
-The Compose configuration is for local development only. It binds ports to localhost and uses intentionally public, fixed development credentials; never use them in another environment.
+| Local workload | Confirmations | Arrival-to-confirmation p99 |
+| --- | ---: | ---: |
+| Disk-backed soak at 28 arrivals/s for four minutes | 6,721 / 6,721 | 2.23 s |
+| Disk-backed run at 120 arrivals/s for one minute | 7,200 / 7,200 | 2.33 s |
+| Overload test at 180 arrivals/s for 30 seconds | 4,768 / 4,843 started | 5.96 s |
+
+Each run used two API replicas, four trains, PostgreSQL and a k6 load generator on one laptop. The audit found **zero conflicting seat assignments and zero incomplete confirmations** in all three runs. The overload run missed 558 scheduled starts at the load generator and had 75 client errors. Latency includes queueing and mock checkout through observed confirmation. [Benchmark data](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/benchmarks/testing-sustained-2026-12-08.json) · [Verification report](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/BACKEND_TESTING_REPORT.md)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["Passenger client"] -->|"REST and server-sent events"| API["Rust API replicas<br/>Axum and Tokio"]
+    API -->|"Queue, holds and booking state"| DB[("PostgreSQL<br/>Seat claims and outbox")]
+    API -->|"Availability reads"| Cache[("Redis")]
+    DB -->|"Committed outbox rows"| Relay["Outbox relay"]
+    Relay --> Broker["Kafka"]
+    Broker --> Projector["Availability projector"]
+    Projector -->|"Invalidate cached counts"| Cache
+    Worker["Payment worker<br/>Mock ledger"] <-->|"Checkout and refunds"| DB
+```
+
+| Decision | What it gives the passenger |
+| --- | --- |
+| **Segment claims in PostgreSQL** | A unique key on `(run_id, seat_no, segment)` prevents overlapping allocations. The hold, assignments, claims and booking event commit in one transaction. |
+| **Durable waiting room** | PostgreSQL stores queue positions. Reconnecting preserves an eligible ticket, and signed admission grants are scoped to the account, train, class and quota. The API streams status updates over SSE. |
+| **Idempotent checkout** | A repeated request can recover the same booking after a timeout. Payment attempts have stable IDs. The reconciliation worker resolves uncertain outcomes and refunds late captures after the seat has been released. |
+| **Cached availability with a database check** | Kafka events invalidate Redis entries. Availability reads can fall back to PostgreSQL. The hold transaction always checks current claims before it commits. |
+| **Railway booking rules** | General and Tatkal quotas, boarding cutoffs for overnight journeys, waitlist priority and RAC shared berths are exercised by PostgreSQL tests. |
+
+[Design rationale](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/DESIGN_EVIDENCE.md) · [Tatkal and RAC rules](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/TATKAL_QUOTA.md)
+
+## Quick start
+
+Use a Linux development environment with Git, Rust, CMake, a C/C++ toolchain, zlib development headers, curl, Python 3 and Docker Compose or Podman Compose. The demo uses local bearer sessions and mock payments. PostgreSQL is the only service required for this flow.
+
+### Start the database
 
 ```sh
+git clone --branch codex/booking-reliability \
+  https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
+cd railway-ticketing-platform
+
 podman-compose up -d postgres
 podman-compose ps
 ```
 
-Wait until `podman-compose ps` reports Postgres as healthy before running the database test. The database listens on `127.0.0.1:55432`. Its named volume persists across ordinary stops. `podman-compose down` removes containers but preserves named volumes; do not add `-v` unless you intend to delete the local data.
+With Docker Compose, use `docker compose` in place of `podman-compose`. Once PostgreSQL is healthy, start the API. It applies the migrations at startup.
 
 ```sh
 export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
-cargo test -p railway-api --test postgres --locked -- --ignored
+cargo run --locked -p railway-api
 ```
 
-If using `.env`, copy `.env.example` and run `set -a; . ./.env; set +a` in your shell to export its variables; Cargo does not load `.env` automatically. Never store real secrets in the repository.
+### Book two seats
 
-## Run the API and checks
+Open a second terminal in the repository root. Wait for readiness before seeding the demo train.
 
 ```sh
 export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
-cargo run -p railway-api
-# In another terminal:
-curl http://127.0.0.1:8080/health/live
+API=http://127.0.0.1:8080
+curl --fail --silent --show-error "$API/health/ready"
+podman-compose exec -T postgres psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
+
+TOKEN=$(target/debug/railway-api issue-session 00000000-0000-4000-8000-000000000002)
+BOOKING_ID=$(
+  curl --fail-with-body --silent --show-error "$API/v1/holds" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Idempotency-Key: demo-$(date +%s)" \
+    -H 'Content-Type: application/json' \
+    -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}' |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+)
+
+curl --fail-with-body --silent --show-error -X POST \
+  -H "Authorization: Bearer $TOKEN" "$API/v1/bookings/$BOOKING_ID/checkout" |
+  python3 -m json.tool
 ```
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo test -p railway-api --test reservations --locked -- --ignored --test-threads=1
-```
+Repeat the checkout request to read the same payment attempt. The worker advances it to `PAID`. Fetch `GET /v1/bookings/$BOOKING_ID` with the same bearer token to see the `CONFIRMED` booking and its seat numbers. The hold covers three route segments for each passenger.
 
-The API applies embedded migrations on startup. To try a booking, start it, then seed a local demo train in another terminal:
+### Run the event pipeline
 
-```sh
-podman exec -i railway-ticketing_postgres_1 psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
-# Export DATABASE_URL in this terminal too. The CLI issues a one-hour local session.
-TOKEN=$(cargo run --quiet -p railway-api -- issue-session 00000000-0000-4000-8000-000000000002)
-curl --fail-with-body http://127.0.0.1:8080/v1/holds \
-  -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $TOKEN" \
-  -H 'Idempotency-Key: demo-booking-1' \
-  -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}'
-```
+The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Prometheus and Grafana. The guide covers topic creation, the outbox relay, the availability projector, and operating a sale with live queue updates. [Local development guide](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/LOCAL_DEVELOPMENT.md#run-the-event-pipeline)
 
-Use the returned booking UUID for checkout. Repeat the same POST to read the latest payment state. The local worker reconciles up to 64 attempts per pass. The fixed demo fare is INR 100 per passenger and the original 120-second hold deadline applies throughout checkout.
+## Test and recovery evidence
 
-```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/bookings/$BOOKING_ID/checkout"
-```
+| Check | Observed behavior |
+| --- | --- |
+| **39 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, retries, expiry, quota release and waitlist order. |
+| **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
+| **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
+| **Kubernetes smoke** | Replaced an API replica and verified service routing in a disposable kind cluster. |
 
-The default mock provider captures a charge. Set `MOCK_PAYMENT_OUTCOME=decline` at startup to exercise a declined payment. The provider ledger commits separately from booking confirmation. Reconciliation uses the persisted attempt UUID to recover a captured charge after a lost response. Late captures and cancellations of paid tickets create a durable refund obligation that the worker processes idempotently.
+[GitHub CI run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48032363897) · [Kubernetes smoke run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48031929392) · [Testing commands](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/BACKEND_TESTING.md) · [Operations runbook](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/OPERATIONS.md)
 
-To enable callback delivery, configure `MOCK_WEBHOOK_KEY` with at least 32 random bytes. POST JSON containing UUID fields `event_id` and `attempt_id` to `/v1/mock/webhooks`, with the hexadecimal HMAC-SHA256 of the raw body in `X-Mock-Signature`. A successful response means the notification was recorded. The worker checks the provider ledger for the actual outcome. Polling also recovers missing notifications.
-
-## Optional services
-
-Redis and a single-node Kafka-compatible Redpanda development broker are opt-in. They are not production clusters. Start them to exercise event publication and cached availability.
-
-```sh
-podman-compose --profile cache up -d redis
-podman-compose --profile broker up -d redpanda
-```
-
-Redis listens on `127.0.0.1:56379`; the broker advertises `localhost:19092` to host clients and `redpanda:9092` within the Compose network. The CI recovery test runs against single-node Apache Kafka and Redis. The application currently connects to one Redis endpoint. Redis Cluster routing and replicated-broker failover remain future work.
-
-If the broker image pull hits Docker Hub's anonymous rate limit, retry later, authenticate with Docker Hub, or use Google's public image cache and tag the image for the Compose configuration:
-
-```sh
-podman pull mirror.gcr.io/redpandadata/redpanda:v26.3.1
-podman tag mirror.gcr.io/redpandadata/redpanda:v26.3.1 docker.redpanda.com/redpandadata/redpanda:v26.3.1
-podman-compose --profile broker up -d redpanda
-```
-
-## Run the event pipeline
-
-Create the local topic once. The publisher and consumer must use the same topic. Export these variables in each terminal, along with the database URL shown above.
-
-```sh
-podman-compose exec redpanda rpk topic create railway.booking.v1 --partitions 3 --replicas 1 --brokers redpanda:9092
-export KAFKA_BROKERS=127.0.0.1:19092
-export REDIS_URL=redis://127.0.0.1:56379/
-```
-
-Run each command in a separate terminal. Restart the API with `REDIS_URL` exported to enable cached reads.
-
-```sh
-cargo run -p railway-api -- publish-outbox
-cargo run -p railway-api -- project-availability
-cargo run -p railway-api
-```
-
-Query the demo train after seeding it. The response gives the number of physical seats free across every segment in the interval and the database snapshot time (`as_of`). A later hold can still lose a race.
-
-```sh
-curl --fail-with-body 'http://127.0.0.1:8080/v1/runs/00000000-0000-4000-8000-000000000001/availability?from_stop=0&to_stop=3'
-```
-
-Run the crash and cache recovery checks against dedicated development services. The test account needs permission to create schemas and Kafka topics. Tests use unique names and delete their fixture topics and schemas on success.
-
-```sh
-cargo test -p railway-api --lib stale_fill --locked -- --ignored
-cargo test -p railway-api --test event_delivery --locked -- --ignored
-```
-
-### Delivery and recovery
-
-- **Publish.** A relay leases one committed event for 15 seconds. PostgreSQL releases its row lock before the network call. The relay sends the event to Kafka keyed by train run and marks it published after broker acknowledgement. Its lease token fences a superseded relay. A crash in between can publish two records with the same event ID. A newer version of the same booking waits until the older version is marked published. A delayed duplicate may arrive later.
-- **Consume.** The consumer invalidates the train's cached counts and records the event ID in one Redis script, then commits its Kafka offset. If a dependency fails, it reconnects and resumes from committed offsets. Redis remembers event IDs for 60 seconds. Older replays can trigger an extra cache miss. Invalidating the entire run also handles gaps and out-of-order arrivals because the next read queries current claims.
-- **Read and rebuild.** On a cache miss, one SQL statement counts seats with no overlapping claim. A Redis generation check prevents a slow query from repopulating a cache invalidated during that read. Cache entries expire within 15 seconds of hash creation, even if the publisher stops. After Redis loss the first read of each itinerary rebuilds it from PostgreSQL. Each API instance admits up to 32 availability requests and four concurrent database lookups. Excess reads receive HTTP 429. A Redis outage still allows bounded database reads; booking writes use PostgreSQL directly.
-- **Inspect lag.** The query below shows the current backlog and the age of its oldest event. Inspect consumer offsets separately with `rpk group describe railway-availability-v1`. Set up the [optional dead-letter topic](docs/OPERATIONS.md#quarantine-a-malformed-booking-event) to isolate malformed records and preserve their source coordinates. Unsupported schema versions pause projection for replay after upgrade. Processing is currently serial within each worker, and published outbox retention is an open operational decision.
-
-```sql
-SELECT count(*) AS pending,
-       now() - min(created_at) AS oldest_pending_age
-FROM outbox_events
-WHERE published_at IS NULL;
-```
-
-## Operate a flash sale
-
-Enable a waiting room on an existing train run before the sale. Ordinary runs continue to accept direct holds. The example admits up to eight accounts per database-clock second for that run and accepts up to 1,000 distinct participants during its lifetime.
-
-```sh
-cargo run -p railway-api -- enable-sale "$RUN_ID" 8 1000
-curl -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$RUN_ID/queue"
-curl -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/v1/runs/$RUN_ID/queue/events"
-```
-
-Append an RFC 3339 timestamp such as `2030-01-01T10:00:00+05:30` to the enable command to open admission at a scheduled time. Customers may join before opening. The dispatcher starts issuing grants at or after the configured time. Tickets are ordered by assigned sequence and reconnects preserve that sequence.
-
-The initial POST joins or resumes the owner's ticket. For a 3A Tatkal journey, join with `?class=3A&quota=TATKAL`. A new join without these fields uses Sleeper General. The dispatcher preserves each ticket until its selected quota opens, and a grant can only be redeemed in that class and quota. GET on the same URL returns current state. The events endpoint streams snapshots, coalesces unchanged states and sends heartbeats. Reconnect with the same session to read the durable state. When admitted, send the returned `grant` in `X-Admission-Grant` with the hold request. A successful hold consumes the grant in its seat allocation transaction. A retry of the same successful request returns its booking. Unused grants expire after 30 seconds. Rejoining after expiry places the owner at the tail. Each account can create one successful booking per gated run.
-
-The dispatcher chooses the oldest eligible tickets, with a per-run allowance and a global allowance of 32 grants per database-clock second shared by all API replicas. Adjacent windows can admit a burst near their boundary. Queue state and the signing key survive restarts in Postgres. Local abuse controls include per-account registration, a 120 queue request/second transport-peer limit per API instance, 32 concurrent business requests, eight concurrent queue requests, and 128 open SSE streams per instance by default. Deployments behind a proxy see the proxy as the peer. Large public sales need edge enforcement and a measured waiting-room tier.
-
-Set `QUEUE_MAX_STREAMS` and `QUEUE_STREAM_MAX_AGE_SECONDS` when running the API to tune stream capacity and lifetime. Stream lifetime defaults to 30 seconds and ends earlier on known session expiry or server shutdown. The queue uses a separate PostgreSQL pool to protect booking and worker connections.
-
-`GET /metrics` exports request-duration histograms by route and status, plus `railway_queue_streams_active` for occupied SSE slots. SSE duration measures the time to send the headers. Keep metrics on an internal route. See the [deployment and recovery guide](docs/OPERATIONS.md).
-
-The [capacity report](docs/CAPACITY.md) gives measured hot-train, distributed and sold-out results with the k6 harness and its audit. The [design evidence](docs/DESIGN_EVIDENCE.md) connects public flash-sale behavior to architecture decisions.
-
-## Search, waitlist and shared berths
-
-Holds, waitlist requests and availability can specify a fare class and either General or Tatkal quota. The [Tatkal reservation guide](docs/TATKAL_QUOTA.md) covers configuring seats, authorizing local accounts, and releasing unused quota at charting.
-
-Search accepts uppercase station codes and the train's origin date. Results contain the stop indices to use for holds and an opaque run UUID. Follow the returned `next_after` UUID with `after` for another page. For repeated stations on one run, search returns the earliest valid boarding–destination pair.
-
-```sh
-curl 'http://127.0.0.1:8080/v1/search?from=NDLS&to=HWH&origin_date=2030-01-01'
-```
-
-A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service can offer the entire group a normal hold. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
-
-Add `?accept_rac=true` to the waitlist request to accept a shared berth in the demo's dedicated RAC coach. Each RAC berth has two separately claimable places per route segment. `shared_berth` and `rac_places` in the booking identify the accommodation. The demo charges the same fixed fare. An upgrade atomically acquires full seats and releases shared claims, preserves the booking, payment and original deadline, and emits one versioned event. For overlapping journeys, older eligible entries take precedence for their resource type. Disjoint trips may proceed. Head-of-line blocking of smaller groups is an explicit fairness choice.
-
-Operators can set `sales.proof_bits` to a value from 0 to 22. Zero disables the challenge. On HTTP 428, read `GET /v1/runs/{id}/queue/challenge` using the same session. For the advertised window, SHA-256 of the 32 decoded challenge bytes followed by an unsigned big-endian 64-bit nonce must have at least the requested number of leading zero bits. Submit `window.nonce` as decimal integers in `X-Queue-Proof`. Reconnecting to an existing waiting or admitted ticket preserves its place. A public rollout would need an accessible alternative to client computation.
+**Project status.** The booking backend, mock checkout, local recovery drills and Kubernetes smoke are implemented. Hosted deployment, real sign-in, a live payment provider and recovery across independent hosts remain open. [Project plan](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/PROJECT_PLAN.md)
