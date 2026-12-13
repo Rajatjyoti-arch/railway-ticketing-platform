@@ -48,3 +48,55 @@ tests:
               severity: warning
             exp_annotations:
               summary: API 5xx exceeds the local availability threshold
+  - name: review counts are shared across replicas and stale alerts clear
+    interval: 15s
+    input_series:
+      - series: 'railway_work_backlog_sample_timestamp_seconds{job="railway-api",instance="fresh"}'
+        values: '0+15x12'
+      - series: 'railway_payment_reviews_outstanding{job="railway-api",instance="fresh"}'
+        values: '2+0x8 0+0x3'
+      - series: 'railway_work_backlog_sample_timestamp_seconds{job="railway-api",instance="stale"}'
+        values: '0+0x12'
+      - series: 'railway_payment_reviews_outstanding{job="railway-api",instance="stale"}'
+        values: '2+0x12'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: RailwayPaymentReviewRequired
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: RailwayPaymentReviewRequired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Payment outcomes still need review
+      - eval_time: 3m
+        alertname: RailwayPaymentReviewRequired
+        exp_alerts: []
+  - name: repeated failed probes trigger an outage alert until recovery
+    interval: 15s
+    input_series:
+      - series: 'railway_payment_circuit_transitions_total{job="railway-api",state="open",instance="a"}'
+        values: '0+1x8 8+0x4'
+      - series: 'railway_payment_circuit_transitions_total{job="railway-api",state="closed",instance="a"}'
+        values: '0+0x8 1+0x4'
+      - series: 'railway_payment_circuit_transitions_total{job="railway-api",state="open",instance="b"}'
+        values: '0 1+0x12'
+      - series: 'railway_payment_circuit_transitions_total{job="railway-api",state="closed",instance="b"}'
+        values: '0 0 1+0x11'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: RailwayProviderUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: RailwayProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: railway-api
+              instance: a
+            exp_annotations:
+              summary: The payment circuit is repeatedly opening on a
+      - eval_time: 2m15s
+        alertname: RailwayProviderUnavailable
+        exp_alerts: []

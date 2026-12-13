@@ -25,6 +25,38 @@ API = Path(os.environ.get("RAILWAY_BIN","target/debug/railway-api")).resolve()
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, **kwargs).stdout.strip()
 
+
+def sql(url, statement):
+    return run("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url, "-c", statement, timeout=15)
+
+
+def enable_synchronous_commits(writer):
+    sql(writer, "ALTER SYSTEM SET synchronous_standby_names='FIRST 1 (rail_standby)'")
+    sql(writer, "ALTER SYSTEM SET synchronous_commit='remote_apply'")
+    sql(writer, "SELECT pg_reload_conf()")
+    for _ in range(100):
+        if sql(writer, """
+            SELECT count(*) FROM pg_stat_replication
+            WHERE application_name='rail_standby' AND sync_state='sync'
+              AND state='streaming' AND current_setting('synchronous_commit')='remote_apply'
+        """) == "1":
+            return
+        time.sleep(.1)
+    raise TimeoutError("synchronous standby")
+
+
+def promotion_blocker(primary, candidate, required_lsn):
+    # This lab owns both local postmasters and no service manager restarts them.
+    status = subprocess.run(["pg_ctl", "-D", primary, "status"], stdout=subprocess.DEVNULL)
+    if status.returncode != 3 or (primary / "postmaster.pid").exists():
+        return "writer_not_fenced"
+    if sql(candidate, f"""
+        SELECT pg_is_in_recovery() AND pg_last_wal_replay_lsn()>='{required_lsn}'::pg_lsn
+    """) != "t":
+        return "standby_not_caught_up"
+    return None
+
+
 def vm_standby(root, primary_url, guests, disk):
     standby = Guest(root, "rail-pg-standby")
     for program in ("pg_basebackup", "postgres"):
@@ -76,8 +108,12 @@ def wait_for_archived_segment(archive, segment):
     raise TimeoutError(f"WAL segment {segment} was not archived")
 
 def main():
+    if not __debug__:
+        raise RuntimeError("run without -O so all recovery assertions are enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--reroute", action="store_true",
+                       help="Keep the API running and move its writer socket after re-establishing replication")
     modes.add_argument("--vm-standby", action="store_true", help="Stream WAL over TCP to a QEMU Linux standby")
     modes.add_argument("--pitr", action="store_true", help="Recover from an earlier base backup and archived WAL")
     parser.add_argument("--archive-full", action="store_true",
@@ -93,6 +129,8 @@ def main():
         archive = root / "archive"
         primary=root/"primary"
         standby=root/"standby"
+        replacement = root / "replacement"
+        writer = root / "writer"
         pg_port=free_port()
         api_port=free_port()
         ps=root/"p"
@@ -102,14 +140,16 @@ def main():
         account = getpass.getuser()
         def local_url(sock):
             return "postgres://"+quote(account,safe="")+"@localhost:"+str(pg_port)+"/postgres?"+urlencode({"host":str(sock)})
-        def sql(url,statement):
-            return run("psql","-XAtq","-v","ON_ERROR_STOP=1",url,"-c",statement)
         def start_db(data,sock,listen=""):
             run("pg_ctl","-D",data,"-l",root/(data.name+".log"),"-o",
                 f"-k {shlex.quote(str(sock))} -h {shlex.quote(listen)} -p {pg_port}","start")
         processes=[]
         def start_api(url):
-            p=subprocess.Popen([API],env=dict(os.environ,DATABASE_URL=url,BIND_ADDR=f"127.0.0.1:{api_port}",RUST_LOG="warn",MOCK_PAYMENT_OUTCOME="capture"),
+            env = dict(os.environ, DATABASE_URL=url, BIND_ADDR=f"127.0.0.1:{api_port}",
+                       RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
+            for key in ("REDIS_URL", "KAFKA_BROKERS", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+                env.pop(key, None)
+            p=subprocess.Popen([API],env=env,
                                stdout=subprocess.DEVNULL)
             processes.append(p)
             for _ in range(80):
@@ -155,14 +195,10 @@ def main():
                     run("pg_basebackup","-d",primary_url+"&application_name=rail_standby","-D",standby,"-R","-X","stream")
                     start_db(standby,ss)
             if not args.pitr:
-                sql(primary_url,"ALTER SYSTEM SET synchronous_standby_names='FIRST 1 (rail_standby)'")
-                sql(primary_url,"ALTER SYSTEM SET synchronous_commit='remote_apply'")
-                sql(primary_url,"SELECT pg_reload_conf()")
-                for _ in range(100):
-                    if sql(primary_url,"SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync' AND state='streaming'")=="1":break
-                    time.sleep(.1)
-                else:raise TimeoutError("synchronous standby")
-            api=start_api(primary_url)
+                enable_synchronous_commits(primary_url)
+            if args.reroute:
+                writer.symlink_to(ps)
+            api=start_api(local_url(writer) if args.reroute else primary_url)
             if args.pitr:
                 run("pg_basebackup", "-d", primary_url, "-D", standby, "-X", "stream")
                 run("pg_verifybackup", standby)
@@ -189,7 +225,7 @@ def main():
             journey={"run_id":run_id,"from_stop":0,"to_stop":2,"passengers":1,"class":"3A","quota":"TATKAL"}
             held=request("/v1/holds",owner,journey)
             booking="/v1/bookings/"+held["id"]
-            request(booking+"/checkout",owner,{})
+            checkout = request(booking+"/checkout",owner,{})
             for _ in range(80):
                 if request(booking,owner)["state"]=="CONFIRMED":break
                 time.sleep(.1)
@@ -218,11 +254,24 @@ def main():
             else:
                 assert sql(standby_url,"SELECT pg_is_in_recovery()")=="t"
                 assert sql(standby_url,"SELECT count(*) FROM seat_segment_claims")=="2"
+                if args.reroute:
+                    assert promotion_blocker(primary, standby_url, confirmed_wal) == "writer_not_fenced"
             began=time.monotonic()
             run("pg_ctl","-D",primary,"-m","immediate","stop")
             assert not (primary/"postmaster.pid").exists(), "old primary must be stopped before promotion"
-            api.kill()
-            api.wait()
+            fenced = time.monotonic()
+            if args.reroute:
+                # The same endpoint stays unavailable until promotion AND replacement sync.
+                try:
+                    request("/v1/holds", owner, journey)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 503 and json.load(error)["code"] == "database_unavailable"
+                else:
+                    raise AssertionError("API accepted work while the writer was fenced")
+                assert promotion_blocker(primary, standby_url, "FFFFFFFF/FFFFFFFF") == "standby_not_caught_up"
+            else:
+                api.kill()
+                api.wait()
             if args.pitr:
                 destination = shlex.quote(str(archive))
                 recovery_config(standby, archive_mode="off",
@@ -238,18 +287,39 @@ def main():
                 else:
                     raise TimeoutError("point-in-time recovery did not reach the configured target")
             else:
-                assert sql(standby_url,f"SELECT pg_last_wal_replay_lsn()>='{confirmed_wal}'::pg_lsn")=="t"
+                blocker = promotion_blocker(primary, standby_url, confirmed_wal)
+                if blocker:
+                    raise RuntimeError(f"promotion refused: {blocker}")
                 assert sql(standby_url,"SELECT pg_promote(true, 10)")=="t"
             assert sql(standby_url,"SELECT pg_is_in_recovery()")=="f"
-            start_api(standby_url)
+            if args.reroute:
+                promoted = time.monotonic()
+                rs = root / "r"
+                rs.mkdir()
+                run("pg_basebackup", "-d", standby_url+"&application_name=rail_standby",
+                    "-D", replacement, "-R", "-X", "stream", "-c", "fast", timeout=60)
+                start_db(replacement, rs)
+                enable_synchronous_commits(standby_url)
+                assert sql(local_url(rs), "SELECT pg_is_in_recovery()") == "t"
+                assert sql(standby_url, "SHOW transaction_read_only") == "off"
+                # Rename atomically so no reconnect resolves a partially updated path.
+                next_writer = root / "next-writer"
+                next_writer.symlink_to(ss)
+                next_writer.replace(writer)
+                routed = time.monotonic()
+            else:
+                start_api(standby_url)
             recovered=request("/v1/holds",owner,journey)
             assert recovered["state"]=="CONFIRMED" and recovered["id"]==held["id"]
+            recovered_checkout = request(booking+"/checkout", owner, {})
+            assert recovered_checkout == dict(checkout, state="PAID")
             try:request("/v1/holds",rival,journey)
             except urllib.error.HTTPError as error:assert error.code==409
             else:raise AssertionError("seat reallocated")
             assert sql(standby_url,"SELECT count(*) FROM seat_segment_claims")=="2"
             assert sql(standby_url,"SELECT count(*) FROM outbox_events")=="2"
             assert sql(standby_url,"SELECT count(*) FROM payments WHERE state='PAID'")=="1"
+            assert sql(standby_url,"SELECT count(*) FROM mock_charges WHERE outcome='CAPTURED'")=="1"
             new_hold = request("/v1/holds", rival, dict(run_id=other_run, from_stop=0, to_stop=2, passengers=1))
             assert new_hold["state"] == "HELD"
             recovery_elapsed = round(time.monotonic() - began, 3)
@@ -267,6 +337,25 @@ def main():
                           old_primary_stopped=True, new_hold_accepted=True, quota="TATKAL",
                           chart_release_after_recovery=True,
                           elapsed_to_verified_recovery_seconds=recovery_elapsed)
+            if args.reroute:
+                assert api.poll() is None and len(processes) == 1
+                assert sql(local_url(rs), f"""
+                    SELECT count(*) FROM seat_segment_claims
+                    WHERE booking_id IN ('{held['id']}', '{new_hold['id']}')
+                """) == "4"
+                assert sql(local_url(rs), "SELECT count(*) FROM payments WHERE state='PAID'") == "1"
+                assert recovery_elapsed <= 30, "local 30-second recovery objective missed"
+                result.update(
+                    recovery="atomic-writer-socket-reroute",
+                    postgres=sql(standby_url, "SHOW server_version"),
+                    live_primary_guard=True, insufficient_replay_guard=True,
+                    outage_retry_status=503, api_restarts=0, same_checkout_replayed=True,
+                    stable_database_url=True, replacement_synchronous_commit="remote_apply",
+                    replacement_verified_claims=4, lost_confirmed_bookings=0,
+                    elapsed_to_fence_seconds=round(fenced - began, 3),
+                    elapsed_to_promotion_seconds=round(promoted - began, 3),
+                    elapsed_to_reroute_seconds=round(routed - began, 3),
+                    local_recovery_target_seconds=30)
             if args.vm_standby:
                 postmaster_started = sql(standby_url, "SELECT pg_postmaster_start_time()")
                 reboot_started = time.monotonic()
@@ -297,7 +386,7 @@ def main():
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=10)
-            for data in (standby,primary):
+            for data in (replacement,standby,primary):
                 if (data/"postmaster.pid").exists():run("pg_ctl","-D",data,"-m","immediate","stop")
 
 if __name__=="__main__":main()

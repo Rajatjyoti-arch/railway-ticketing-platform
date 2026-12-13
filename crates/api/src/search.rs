@@ -26,6 +26,10 @@ struct Journey {
     origin_date: chrono::NaiveDate,
     from_stop: i32,
     to_stop: i32,
+    departure_at: Option<chrono::DateTime<chrono::Utc>>,
+    destination_at: Option<chrono::DateTime<chrono::Utc>>,
+    gated: bool,
+    tatkal_opens: serde_json::Value,
 }
 
 pub fn router(pool: PgPool) -> Router {
@@ -50,7 +54,12 @@ async fn search(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let rows:Result<Vec<Journey>,_>=sqlx::query_as("SELECT DISTINCT ON (r.id) r.id AS run_id,r.service_code,r.origin_date,
-      a.stop_index AS from_stop,b.stop_index AS to_stop FROM train_runs r JOIN run_stops a ON a.run_id=r.id
+      a.stop_index AS from_stop,b.stop_index AS to_stop,a.departure_at,b.departure_at AS destination_at,
+      EXISTS(SELECT 1 FROM sales s WHERE s.run_id=r.id) AS gated,
+      coalesce((SELECT jsonb_object_agg(p.travel_class,p.opens_at) FROM tatkal_pools p
+         WHERE p.run_id=r.id AND p.released_at IS NULL AND p.from_stop<=a.stop_index
+           AND p.to_stop>=b.stop_index),'{}') AS tatkal_opens
+      FROM train_runs r JOIN run_stops a ON a.run_id=r.id
       JOIN run_stops b ON b.run_id=r.id AND b.stop_index>a.stop_index
       WHERE a.station_code=$1 AND b.station_code=$2 AND r.origin_date=$3 AND ($4::uuid IS NULL OR r.id>$4)
       ORDER BY r.id,a.stop_index,b.stop_index LIMIT 51")

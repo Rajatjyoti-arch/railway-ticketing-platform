@@ -14,4 +14,5 @@ pub mod search;
 pub mod sessions;
 pub mod telemetry;
 pub mod traffic;
+mod trips;
 pub mod waitlist;

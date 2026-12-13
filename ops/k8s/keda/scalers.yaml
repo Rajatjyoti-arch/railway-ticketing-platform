@@ -1,0 +1,42 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: railway-api
+spec:
+  scaleTargetRef:
+    name: railway-api
+  minReplicaCount: 2
+  maxReplicaCount: 4
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - {type: Pods, value: 1, periodSeconds: 60}
+  triggers:
+    - type: cron
+      metadata:
+        timezone: Asia/Kolkata
+        start: "50 9 * * *"
+        end: "20 11 * * *"
+        desiredReplicas: "4"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: railway-projector
+spec:
+  scaleTargetRef:
+    name: railway-projector
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServersFromEnv: KAFKA_BROKERS
+        topicFromEnv: KAFKA_TOPIC
+        consumerGroupFromEnv: KAFKA_GROUP
+        offsetResetPolicy: earliest
+        lagThreshold: "250"
+        allowIdleConsumers: "false"

@@ -1,0 +1,53 @@
+//! A bounded snapshot for recovering after a dropped response or browser refresh.
+use axum::{Extension, Json, extract::State};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::{
+    http::ApiError,
+    reservation::{Error, Reservations},
+};
+
+pub(crate) async fn recent(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    // A single statement sees either the offer or its booking, never a gap
+    // between the two queries. Keep private identity and retry keys off the wire.
+    let result = sqlx::query_scalar(
+        "WITH latest AS (
+            SELECT id, run_id, from_stop, to_stop, passengers, travel_class, quota, state,
+                   expires_at, created_at, shared_berth
+            FROM bookings WHERE owner_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
+        ), trips AS (
+            SELECT b.id, b.run_id, b.state, b.passengers, b.travel_class AS class, b.quota,
+                   b.expires_at, b.created_at, b.shared_berth, r.service_code, r.origin_date,
+                   a.station_code AS origin, z.station_code AS destination, a.departure_at,
+                   p.state AS payment, p.amount_minor,
+                   ARRAY(SELECT s.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
+                       WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth
+                       ORDER BY s.seat_no) AS seat_numbers
+            FROM latest b JOIN train_runs r ON r.id=b.run_id
+            LEFT JOIN run_stops a ON a.run_id=b.run_id AND a.stop_index=b.from_stop
+            LEFT JOIN run_stops z ON z.run_id=b.run_id AND z.stop_index=b.to_stop
+            LEFT JOIN payments p ON p.booking_id=b.id
+        ), waiting AS (
+            SELECT w.id, w.ticket, w.passengers, w.travel_class AS class, w.quota,
+                   r.service_code, r.origin_date, a.station_code AS origin, z.station_code AS destination
+            FROM waitlist_entries w JOIN train_runs r ON r.id=w.run_id
+            LEFT JOIN run_stops a ON a.run_id=w.run_id AND a.stop_index=w.from_stop
+            LEFT JOIN run_stops z ON z.run_id=w.run_id AND z.stop_index=w.to_stop
+            WHERE w.owner_id=$1 AND w.state='WAITING' AND w.boarding_deadline>statement_timestamp()
+            ORDER BY w.ticket DESC LIMIT 20
+        )
+        SELECT jsonb_build_object(
+            'bookings', coalesce((SELECT jsonb_agg(trips ORDER BY created_at DESC,id DESC) FROM trips),'[]'),
+            'waiting', coalesce((SELECT jsonb_agg(waiting ORDER BY ticket DESC) FROM waiting),'[]'),
+            'as_of', statement_timestamp())",
+    )
+    .bind(owner)
+    .fetch_one(service.pool())
+    .await
+    .map_err(Error::from)?;
+    Ok(Json(result))
+}

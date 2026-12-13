@@ -88,6 +88,7 @@ impl From<sqlx::Error> for Error {
 pub struct Reservations {
     pool: PgPool,
     hold_seconds: i32,
+    pub(crate) provider_breaker: crate::payments::ProviderBreaker,
 }
 
 impl Reservations {
@@ -97,7 +98,11 @@ impl Reservations {
                 "hold duration must be between 1 and 600 seconds",
             ));
         }
-        Ok(Self { pool, hold_seconds })
+        Ok(Self {
+            pool,
+            hold_seconds,
+            provider_breaker: Default::default(),
+        })
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -282,7 +287,7 @@ impl Reservations {
             };
             transition(&mut tx, id, next, event, true).await?;
             sqlx::query(
-                "UPDATE payments SET state='REFUND_PENDING',retry_after=clock_timestamp() WHERE booking_id=$1 AND state='PAID'",
+                "UPDATE payments SET state='REFUND_PENDING',retry_count=0,retry_after=clock_timestamp() WHERE booking_id=$1 AND state='PAID'",
             )
             .bind(id)
             .execute(&mut *tx)

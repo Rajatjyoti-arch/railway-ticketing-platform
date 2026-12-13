@@ -74,3 +74,19 @@ jobs:
         run: |
           cargo test -p railway-api --lib stale_fill --locked -- --ignored
           cargo test -p railway-api --test event_delivery --locked -- --ignored
+
+      - name: Verify OpenAPI coverage
+        run: python3 scripts/check-contract.py
+      - name: Passenger recovery and accessibility in Chromium
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_demo
+          BIND_ADDR: 127.0.0.1:18053
+        run: |
+          psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_demo'
+          npm ci --prefix scripts/browser --ignore-scripts
+          scripts/browser/node_modules/.bin/playwright install --with-deps chromium --only-shell
+          target/debug/railway-api demo > /tmp/demo.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "http://$BIND_ADDR/health/ready"
+          npm test --prefix scripts/browser

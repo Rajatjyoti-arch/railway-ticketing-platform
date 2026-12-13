@@ -5,7 +5,11 @@ use crate::reservation::{Error, Reservations, transition};
 use futures_util::{StreamExt, stream};
 use serde::Serialize;
 use sqlx::FromRow;
+use std::time::Instant;
 use uuid::Uuid;
+
+mod resilience;
+pub(crate) use resilience::ProviderBreaker;
 
 pub const PAYMENT_BATCH_SIZE: usize = 8;
 
@@ -134,7 +138,7 @@ impl Reservations {
             _ => payment.state.as_str(),
         };
         sqlx::query(
-            "UPDATE payments SET state=$2,retry_after=clock_timestamp()
+            "UPDATE payments SET state=$2,retry_count=0,retry_after=clock_timestamp()
                     WHERE booking_id=$1 AND state<>$2",
         )
         .bind(id)
@@ -149,7 +153,7 @@ impl Reservations {
 
     pub async fn payment_tick(&self, provider: &impl PaymentProvider) -> Result<usize, Error> {
         let lease = Uuid::new_v4();
-        let attempts: Vec<(Uuid, i64, String)> = sqlx::query_as(
+        let attempts: Vec<(Uuid, i64, String, i16)> = sqlx::query_as(
             "WITH due AS (
                 SELECT attempt_id FROM payments
                 WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')
@@ -167,7 +171,7 @@ impl Reservations {
              ), work AS (SELECT * FROM due UNION ALL SELECT * FROM callbacks)
              UPDATE payments p SET lease_token=$1,lease_until=clock_timestamp()+interval '15 seconds'
              FROM work WHERE p.attempt_id=work.attempt_id
-             RETURNING p.attempt_id,p.amount_minor,p.state",
+             RETURNING p.attempt_id,p.amount_minor,p.state,p.retry_count",
         )
         .bind(lease)
         .bind(PAYMENT_BATCH_SIZE as i64)
@@ -175,13 +179,14 @@ impl Reservations {
         .await?;
         let count = attempts.len();
         let results = stream::iter(attempts)
-            .map(|(attempt_id, amount_minor, state)| async move {
+            .map(|(attempt_id, amount_minor, state, retries)| async move {
                 let order = PaymentOrder {
                     attempt_id,
                     amount_minor,
                     currency: CURRENCY,
                 };
-                self.run_payment_work(order, state, lease, provider).await
+                self.run_payment_work(order, state, lease, retries, provider)
+                    .await
             })
             .buffer_unordered(PAYMENT_BATCH_SIZE)
             .collect::<Vec<_>>()
@@ -197,6 +202,7 @@ impl Reservations {
         order: PaymentOrder,
         mut state: String,
         lease: Uuid,
+        retries: i16,
         provider: &impl PaymentProvider,
     ) -> Result<(), Error> {
         if state == "PENDING" {
@@ -230,13 +236,23 @@ impl Reservations {
             .execute(self.pool())
             .await?;
             true
-        } else {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(5),
+        } else if let Some(permit) = self.provider_breaker.enter(Instant::now()) {
+            let result = tokio::time::timeout(
+                resilience::ATTEMPT_TIMEOUT,
                 self.process_attempt(order, &state, lease, provider),
             )
-            .await
-            {
+            .await;
+            // A decline, empty ledger, or validation mismatch isn't a provider outage.
+            let unavailable = matches!(
+                &result,
+                Err(_)
+                    | Ok(Err(Error::PaymentProvider(
+                        ProviderError::Unavailable | ProviderError::Ledger(_)
+                    )))
+            );
+            self.provider_breaker
+                .finish(permit, !unavailable, Instant::now());
+            match result {
                 Ok(Ok(complete)) => complete,
                 Ok(Err(error)) => {
                     tracing::error!(attempt=%order.attempt_id, ?error, "payment reconciliation failed");
@@ -247,18 +263,25 @@ impl Reservations {
                     false
                 }
             }
+        } else {
+            false
         };
+        // Each lease and attempt has independent random UUID bits. Mix both so
+        // neither the batch nor a particular order shares a fixed jitter phase.
+        let entropy = (lease.as_u128() ^ order.attempt_id.as_u128()) as u32;
+        let delay_ms = resilience::retry_ms(&state, retries, entropy);
         sqlx::query(
             "UPDATE payments SET lease_token=NULL,lease_until=NULL,
+                retry_count=CASE WHEN $3 OR state<>$4 THEN 0 ELSE least(retry_count+1,5) END,
                 retry_after=CASE WHEN $3 OR state<>$4 THEN retry_after
-                    WHEN state='REVIEW_REQUIRED' THEN clock_timestamp()+interval '1 minute'
-                    ELSE clock_timestamp()+interval '5 seconds' END
+                    ELSE clock_timestamp()+$5::integer * interval '1 millisecond' END
              WHERE attempt_id=$1 AND lease_token=$2",
         )
         .bind(order.attempt_id)
         .bind(lease)
         .bind(complete)
         .bind(state)
+        .bind(delay_ms)
         .execute(self.pool())
         .await?;
         Ok(())

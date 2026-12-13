@@ -68,7 +68,24 @@ Every API samples PostgreSQL backlog ages every 15 seconds. One failed sample le
 
 The local API availability indicator is non-5xx responses divided by eligible responses on `/v1/*`. Its denominator includes 2xx, 3xx and 5xx. Track 429 and customer confirmation separately. The provisional target is 99.5%, with a budget of 0.5% of eligible requests. The warning uses a five-minute window and a floor of one eligible request per second. A live launch needs a review of the target, measurement window, error budget policy and paging destination.
 
-Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, and sustained 5xx with separate load-shedding traffic.
+Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, sustained 5xx with separate load-shedding traffic, unresolved payment reviews, repeated provider circuit failures and recovery.
+
+### Investigate a payment outage
+
+The Grafana dashboard tracks circuit transitions per API replica and a shared database count of outstanding reviews. The [retry policy](INTEGRATIONS.md#outage-and-recovery-policy) explains the cooldown and reconciliation deadline. The rules are local indicators. They require a configured notification channel to reach a responder.
+
+- `RailwayProviderUnavailable` fires when a replica repeatedly opens its payment circuit with no successful recovery. The rule checks a one-minute increase of at least two openings and no closures for a full minute. Compare the affected replica with its peers. Inspect provider connectivity, latency, ledger errors and database availability. If failures persist, pause new admissions and keep reconciliation workers running. An alert clearing during quiet traffic does not prove recovery. Verify a successful probe, resumed confirmations and a draining backlog.
+- `RailwayPaymentReviewRequired` fires after one minute of outstanding reviews, even when every retry is scheduled in the future. Each replica samples the same rows. The rule uses the maximum fresh count to avoid double counting. Check the following query with an authorized read-only database connection.
+
+```sql
+SELECT attempt_id, created_at, charge_started_at, retry_after
+FROM payments
+WHERE state = 'REVIEW_REQUIRED'
+ORDER BY created_at
+LIMIT 50;
+```
+
+Match each attempt to the provider ledger using its original key. An empty lookup is inconclusive. Preserve the dispatch marker and allow the worker to reconcile terminal evidence. A late capture requires a refund. Verify the refund completes before closing the incident. Keep attempt identifiers in restricted incident notes and out of metric labels.
 
 ### Rehearse backlog detection and binary rollback locally
 

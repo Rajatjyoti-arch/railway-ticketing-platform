@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -45,6 +45,8 @@ pub fn router(
             crate::traffic::limit_peer,
         ));
     let protected = Router::new()
+        .route("/v1/me/trips", get(crate::trips::recent))
+        .route("/v1/session", delete(sign_out))
         .route("/v1/holds", post(hold))
         .route("/v1/waitlist", post(join_waitlist))
         .route("/v1/waitlist/{id}", get(waitlist))
@@ -112,6 +114,21 @@ async fn authenticate(
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+async fn sign_out(
+    State(service): State<Reservations>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let token = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or(Error::Invalid("missing bearer token"))?;
+    sessions::revoke(service.pool(), token)
+        .await
+        .map_err(Error::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn checkout(
@@ -194,7 +211,7 @@ async fn cancel(
     Ok(Json(service.cancel(user, id).await?))
 }
 
-struct ApiError(Error);
+pub(crate) struct ApiError(Error);
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         Self(error)

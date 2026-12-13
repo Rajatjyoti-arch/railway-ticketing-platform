@@ -6,40 +6,60 @@ permissions:
 jobs:
   kind:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
       - uses: helm/kind-action@v1
         with:
           cluster_name: railway
+      - name: Render and check both workload profiles
+        run: |
+          python3 -m venv /tmp/k8s-verify
+          /tmp/k8s-verify/bin/pip install PyYAML==6.0.3
+          /tmp/k8s-verify/bin/python scripts/check-k8s.py
       - name: Build and load the application
         run: |
           docker build -t railway-api:local .
           kind load docker-image railway-api:local --name railway
+      - name: Install pinned KEDA in the disposable cluster
+        run: |
+          curl -fsSL --retry 3 https://github.com/kedacore/keda/releases/download/v2.21.1/keda-2.21.1.yaml -o /tmp/keda.yaml
+          echo 'a84d4e6a53df3ad88f6a69e3288b6cbbd699746f9deaea8c7237cbc345061d58  /tmp/keda.yaml' | sha256sum -c -
+          kubectl apply --server-side -f /tmp/keda.yaml
+          for deployment in keda-operator keda-metrics-apiserver keda-admission; do
+            kubectl rollout status -n keda deployment/"$deployment" --timeout=180s
+          done
+          kubectl wait --for=condition=Available apiservice/v1beta1.external.metrics.k8s.io --timeout=90s
       - name: Start disposable dependencies
         run: |
           kubectl create deployment postgres --image=postgres:17
           kubectl set env deployment/postgres POSTGRES_USER=railway POSTGRES_DB=railway POSTGRES_PASSWORD=ci-only
+          kubectl patch deployment postgres --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args","value":["-c","max_connections=200"]}]'
           kubectl expose deployment postgres --port=5432
           kubectl create deployment redis --image=redis:7
           kubectl expose deployment redis --port=6379
           kubectl create deployment kafka --image=apache/kafka:4.2.2
-          kubectl set env deployment/kafka KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092 KAFKA_PROCESS_ROLES=broker,controller KAFKA_NODE_ID=1 KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+          kubectl set env deployment/kafka KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka.default.svc.cluster.local:9092 KAFKA_NUM_PARTITIONS=4 KAFKA_PROCESS_ROLES=broker,controller KAFKA_NODE_ID=1 KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
           kubectl expose deployment kafka --port=9092
-          kubectl create secret generic railway-connections --from-literal=DATABASE_URL=postgres://railway:ci-only@postgres/railway --from-literal=REDIS_URL=redis://redis:6379 --from-literal=KAFKA_BROKERS=kafka:9092
+          kubectl create secret generic railway-connections --from-literal=DATABASE_URL=postgres://railway:ci-only@postgres/railway --from-literal=REDIS_URL=redis://redis:6379 --from-literal=KAFKA_BROKERS=kafka.default.svc.cluster.local:9092 --from-literal=KAFKA_TOPIC=railway.booking.v1 --from-literal=KAFKA_GROUP=railway-availability-v1
       - name: Verify rollout, replica replacement and service routing
         run: |
+          for deployment in postgres kafka redis; do
+            kubectl rollout status deployment/"$deployment" --timeout=120s
+          done
           kubectl apply -k ops/k8s
           kubectl rollout status deployment/railway-api --timeout=180s
           kubectl rollout status deployment/railway-relay --timeout=90s
           kubectl rollout status deployment/railway-projector --timeout=90s
           kubectl delete pod "$(kubectl get pods -l app=railway-api -o jsonpath='{.items[0].metadata.name}')"
           kubectl rollout status deployment/railway-api --timeout=120s
-          kubectl port-forward svc/railway-api 18080:8080 > /tmp/railway-port-forward.log 2>&1 &
-          curl -fsS --retry 10 --retry-all-errors http://localhost:18080/health/ready
-          curl -fsS http://localhost:18080/metrics | grep railway_http_duration_seconds_count
+      - name: Verify paid booking across rollback, pre-scaling, Kafka lag and Redis recovery
+        run: scripts/check-k8s-kind.sh
       - if: failure()
         run: |
-          kubectl get pods -o wide
+          kubectl get pods -A -o wide
+          kubectl get hpa,scaledobject || true
+          kubectl logs -n keda deployment/keda-operator --tail=30 || true
+          kubectl logs deployment/railway-projector --tail=30 || true
           kubectl get events --sort-by=.lastTimestamp | tail -60
           kubectl logs deployment/railway-api --tail=30 || true

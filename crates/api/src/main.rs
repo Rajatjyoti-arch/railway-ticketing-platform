@@ -1,3 +1,4 @@
+mod demo;
 use railway_api::{
     MIGRATOR,
     availability::{self, AvailabilityCache},
@@ -38,6 +39,13 @@ async fn main() -> Result<(), WorkerError> {
         return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
     }
     let database_url = std::env::var("DATABASE_URL")?;
+    let sandbox = args == ["demo"];
+    if sandbox {
+        let address: SocketAddr = std::env::var("BIND_ADDR")
+            .unwrap_or_else(|_| "127.0.0.1:8080".into())
+            .parse()?;
+        demo::validate(address, &database_url)?;
+    }
     let pool = database_pool(12).connect(&database_url).await?;
     MIGRATOR.run(&pool).await?;
     if args == ["publish-outbox"] {
@@ -117,9 +125,9 @@ async fn main() -> Result<(), WorkerError> {
         .map_err(|error| format!("Tatkal chart release failed: {error:?}"))?;
         return Ok(());
     }
-    if !args.is_empty() {
+    if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -223,6 +231,13 @@ async fn main() -> Result<(), WorkerError> {
     .merge(availability::router(pool.clone(), cache));
     let app =
         railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
+    let app = if sandbox {
+        let app = app.merge(demo::router(pool.clone()).await?);
+        eprintln!("Passenger demo ready at http://{address} (synthetic data, mock payments)");
+        app
+    } else {
+        app
+    };
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

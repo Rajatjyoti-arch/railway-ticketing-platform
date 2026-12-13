@@ -6,7 +6,8 @@ use axum::{
     routing::get,
 };
 use prometheus::{
-    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntGauge, Opts, Registry, TextEncoder,
+    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, Opts, Registry,
+    TextEncoder,
 };
 use sqlx::PgPool;
 use std::sync::LazyLock;
@@ -32,6 +33,28 @@ pub(crate) static QUEUE_STREAMS: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("valid queue stream metric")
 });
 
+pub(crate) static PAYMENT_CIRCUIT: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    let transitions = IntCounterVec::new(
+        Opts::new(
+            "railway_payment_circuit_transitions_total",
+            "Number of transitions into each provider circuit state on this replica",
+        ),
+        &["state"],
+    )
+    .expect("valid circuit transition metric");
+    // Export a baseline so a first opening is visible to increase().
+    for state in ["open", "half_open", "closed"] {
+        transitions.with_label_values(&[state]);
+    }
+    transitions
+});
+static PAYMENT_REVIEWS: LazyLock<IntGauge> = LazyLock::new(|| {
+    IntGauge::new(
+        "railway_payment_reviews_outstanding",
+        "Outstanding payments requiring review, including those awaiting retry",
+    )
+    .expect("valid payment review metric")
+});
 static BACKLOG_AGE: LazyLock<GaugeVec> = LazyLock::new(|| {
     GaugeVec::new(
         Opts::new(
@@ -52,7 +75,7 @@ static BACKLOG_SAMPLED_AT: LazyLock<IntGauge> = LazyLock::new(|| {
 
 pub async fn refresh_work_backlog(pool: &PgPool) -> Result<(), sqlx::Error> {
     // MIN uses the partial work indexes and avoids scanning completed history.
-    let (holds, payments, outbox, sampled_at): (f64, f64, f64, i64) = sqlx::query_as(
+    let (holds, payments, outbox, reviews, sampled_at): (f64, f64, f64, i64, i64) = sqlx::query_as(
         "SELECT
             coalesce(extract(epoch FROM statement_timestamp() - (
                 SELECT min(expires_at) FROM bookings WHERE state='HELD' AND expires_at<=statement_timestamp()
@@ -64,6 +87,7 @@ pub async fn refresh_work_backlog(pool: &PgPool) -> Result<(), sqlx::Error> {
             coalesce(extract(epoch FROM statement_timestamp() - (
                 SELECT min(created_at) FROM outbox_events WHERE published_at IS NULL
             )), 0)::float8,
+            (SELECT count(*) FROM payments WHERE state='REVIEW_REQUIRED'),
             extract(epoch FROM statement_timestamp())::bigint",
     )
     .fetch_one(pool)
@@ -75,6 +99,7 @@ pub async fn refresh_work_backlog(pool: &PgPool) -> Result<(), sqlx::Error> {
     ] {
         BACKLOG_AGE.with_label_values(&[kind]).set(seconds.max(0.0));
     }
+    PAYMENT_REVIEWS.set(reviews);
     BACKLOG_SAMPLED_AT.set(sampled_at);
     Ok(())
 }
@@ -83,6 +108,12 @@ static METRICS: LazyLock<Registry> = LazyLock::new(|| {
     let registry = Registry::new();
     registry.register(Box::new(HTTP.clone())).unwrap();
     registry.register(Box::new(QUEUE_STREAMS.clone())).unwrap();
+    registry
+        .register(Box::new(PAYMENT_CIRCUIT.clone()))
+        .unwrap();
+    registry
+        .register(Box::new(PAYMENT_REVIEWS.clone()))
+        .unwrap();
     registry.register(Box::new(BACKLOG_AGE.clone())).unwrap();
     registry
         .register(Box::new(BACKLOG_SAMPLED_AT.clone()))

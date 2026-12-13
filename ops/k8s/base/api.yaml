@@ -4,6 +4,13 @@ metadata:
   name: railway-api
 spec:
   replicas: 2
+  minReadySeconds: 5
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: railway-api
@@ -14,6 +21,12 @@ spec:
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 40
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: railway-api}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -22,9 +35,16 @@ spec:
         - name: app
           image: railway-api:local
           imagePullPolicy: IfNotPresent
-          envFrom:
-            - secretRef:
-                name: railway-connections
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: railway-connections, key: DATABASE_URL}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: railway-connections, key: REDIS_URL}
+            - name: MOCK_WEBHOOK_KEY
+              valueFrom:
+                secretKeyRef: {name: railway-connections, key: MOCK_WEBHOOK_KEY, optional: true}
           resources:
             requests:
               cpu: 100m
@@ -46,3 +66,12 @@ spec:
           livenessProbe:
             httpGet: {path: /health/live, port: http}
             periodSeconds: 10
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: railway-api
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: railway-api}

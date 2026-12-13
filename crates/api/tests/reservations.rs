@@ -15,8 +15,12 @@ use tower::ServiceExt;
 use uuid::Uuid;
 #[path = "reservations/ownership.rs"]
 mod ownership;
+#[path = "reservations/payment_resilience.rs"]
+mod payment_resilience;
 #[path = "reservations/quota_histories.rs"]
 mod quota_histories;
+#[path = "reservations/trips.rs"]
+mod trips;
 
 struct Fixture {
     admin: PgPool,
@@ -2223,6 +2227,26 @@ async fn scrape_reports_durable_backlog_and_clears_after_processing() {
         let line = format!("railway_work_backlog_age_seconds{{work=\"{work}\"}} 0");
         assert!(after.lines().any(|sample| sample == line), "{after}");
     }
+    // A review in backoff has no overdue work, but still needs an operator.
+    sqlx::query("UPDATE payments SET state='REVIEW_REQUIRED',charge_started_at=now(),retry_after=now()+interval '1 minute'")
+        .execute(pool).await.unwrap();
+    let review = scrape().await;
+    assert!(review.contains("railway_payment_reviews_outstanding 1\n"));
+    assert!(review.contains("railway_work_backlog_age_seconds{work=\"payment\"} 0\n"));
+    for state in ["open", "half_open", "closed"] {
+        assert!(review.contains(&format!(
+            "railway_payment_circuit_transitions_total{{state=\"{state}\"}} "
+        )));
+    }
+    sqlx::query("UPDATE payments SET state='FAILED'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        scrape()
+            .await
+            .contains("railway_payment_reviews_outstanding 0\n")
+    );
     f.clean().await;
 }
 

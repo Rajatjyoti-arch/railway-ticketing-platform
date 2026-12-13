@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Explore a local railway reservation. Find trains, reserve seats, and follow a simulated checkout from start to finish.">
+  <title>Railpass · Find a train</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/rail.css">
+  <script type="module" src="/rail.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><nav class="wrap" aria-label="Primary">
+  <a class="brand" href="#find"><img src="/icon.svg" width="35" height="35" alt="">Railpass</a>
+  <a href="#find" id="findLink" aria-current="page">Find a train</a>
+  <a href="#trips" id="tripLink">My trips</a>
+  <button class="help" id="help" aria-label="Demo guide"><span aria-hidden="true">?</span> <span>Demo guide</span></button>
+</nav></header>
+<main id="main">
+<section id="find">
+  <div class="landscape">
+    <div class="wrap hero">
+      <img src="/express.svg" alt="" width="930" height="325" fetchpriority="high">
+      <div><span class="eyebrow"><i></i>Railway reservations</span>
+      <h1>Where to next?</h1>
+      <p>Plan a journey on the Delhi–Howrah line.</p></div>
+    </div>
+  </div>
+  <div class="wrap">
+    <form id="search" class="panel">
+      <div class="fields">
+        <div class="route">
+          <label>From<select id="origin" required name="from"></select></label>
+          <button type="button" id="swap" aria-label="Swap stations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l-5-5m5 13H4l5 5"/></svg></button>
+          <label>To<select id="destination" required name="to"></select></label>
+        </div>
+        <label>Origin date<select id="date" name="origin_date" required></select></label>
+        <label>Passengers<select id="people" name="passengers"></select></label>
+        <button class="primary" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>Search trains</button>
+      </div>
+      <div class="options">
+        <fieldset><legend class="sr">Quota</legend>
+          <label><input type="radio" name="quota" value="GENERAL" checked> General</label>
+          <label><input type="radio" name="quota" value="TATKAL"> Tatkal</label>
+        </fieldset>
+        <label class="class">Class <select name="class" id="coach"><option value="SL">Sleeper (SL)</option><option value="3A">AC 3 Tier (3A)</option><option value="2A">AC 2 Tier (2A)</option></select></label>
+      </div>
+    </form>
+    <div class="heading"><div><h2 id="resultsTitle">Trains</h2><p id="summary" role="status"></p></div>
+      <label class="sort">Sort by <select id="sort"><option value="departure">Departure</option><option value="duration">Duration</option><option value="seats">Seats left</option></select></label>
+    </div>
+    <div id="results" class="stack"></div>
+    <noscript>Enable JavaScript to check live availability and book a demo trip.</noscript>
+  </div>
+</section>
+<section class="wrap" id="trips" hidden>
+  <div class="heading"><div><h1>My trips</h1><p>Latest 20 bookings and 20 active waitlist entries in this tab.</p></div>
+    <button id="refresh">Refresh</button></div>
+  <div id="history" class="stack"></div>
+</section>
+<div class="wrap"><p id="notice" role="alert"></p></div>
+</main>
+<footer class="wrap"><span>Railpass · Local demo</span><span>Simulated timetable and payments · All times IST</span></footer>
+<dialog id="sheet" aria-labelledby="title">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <div class="eyebrow" id="tag"></div>
+  <h2 id="title" tabindex="-1"></h2>
+  <div id="content"></div>
+  <p role="status" id="feedback"></p>
+  <div id="actions"></div>
+</dialog>
+</body>
+</html>

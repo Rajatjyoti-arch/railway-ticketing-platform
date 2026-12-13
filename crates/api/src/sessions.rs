@@ -66,3 +66,11 @@ pub async fn authenticate(
     .fetch_optional(pool)
     .await
 }
+
+pub async fn revoke(pool: &PgPool, token: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM api_sessions WHERE token_hash=$1")
+        .bind(Sha256::digest(token.as_bytes()).to_vec())
+        .execute(pool)
+        .await?;
+    Ok(())
+}

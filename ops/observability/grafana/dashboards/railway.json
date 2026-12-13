@@ -175,6 +175,64 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 7,
+      "title": "Payments requiring review",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "railway-prom"
+      },
+      "targets": [
+        {
+          "expr": "max(railway_payment_reviews_outstanding{job=\"railway-api\"} and on (job, instance) (time() - railway_work_backlog_sample_timestamp_seconds{job=\"railway-api\"} <= 60))",
+          "refId": "A",
+          "legendFormat": "Outstanding reviews"
+        }
+      ],
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "Payment circuit transitions per minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "railway-prom"
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance, state) (increase(railway_payment_circuit_transitions_total{job=\"railway-api\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "{{instance}} · {{state}}"
+        }
+      ],
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
     }
   ]
 }

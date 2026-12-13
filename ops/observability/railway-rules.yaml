@@ -40,3 +40,24 @@ groups:
           severity: warning
         annotations:
           summary: Old work is accumulating in {{ $labels.work }}
+      - alert: RailwayPaymentReviewRequired
+        expr: |
+          max(
+            railway_payment_reviews_outstanding{job="railway-api"}
+            and on (job, instance) (time() - railway_work_backlog_sample_timestamp_seconds{job="railway-api"} <= 60)
+          ) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Payment outcomes still need review
+      - alert: RailwayProviderUnavailable
+        expr: |
+          sum by (job, instance) (increase(railway_payment_circuit_transitions_total{job="railway-api",state="open"}[1m])) >= 2
+          and
+          sum by (job, instance) (increase(railway_payment_circuit_transitions_total{job="railway-api",state="closed"}[1m])) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: The payment circuit is repeatedly opening on {{ $labels.instance }}

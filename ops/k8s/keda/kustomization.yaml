@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - scalers.yaml
+patches:
+  # Let KEDA's HPAs own replica counts on subsequent deploys.
+  - target:
+      kind: Deployment
+      name: railway-(api|projector)
+    patch: |-
+      - op: remove
+        path: /spec/replicas
+  # Require the same explicit topic/group for KEDA and its consumer.
+  - target:
+      kind: Deployment
+      name: railway-projector
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: railway-projector
+      spec:
+        template:
+          spec:
+            containers:
+              - name: app
+                env:
+                  - name: KAFKA_TOPIC
+                    valueFrom:
+                      secretKeyRef: {optional: false}
+                  - name: KAFKA_GROUP
+                    valueFrom:
+                      secretKeyRef: {optional: false}

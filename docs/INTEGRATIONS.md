@@ -16,7 +16,15 @@ Before connecting a real sandbox, choose a provider with a hosted checkout and v
 
 Each replica leases up to eight due attempts for 15 seconds and runs them concurrently. A lease fences local settlement and returns unfinished work to the queue if a worker dies. The provider operation still uses the durable idempotency key after a retry.
 
-An unresolved capture moves to `REVIEW_REQUIRED` on its next due pass once its hold has ended and the payment attempt is at least five minutes old. Checkout status surfaces that state, and the worker logs its attempt ID and continues checking once per minute. A verified late capture starts a refund. A provider can report a definitive failure when it can prevent every subsequent capture for that order. The mock provider does this by atomically closing the ledger entry under the same idempotency key used for capture.
+An unresolved capture moves to `REVIEW_REQUIRED` on its next due pass once its hold has ended and the payment attempt is at least five minutes old. Checkout status surfaces that state and the worker logs its attempt ID. A verified late capture starts a refund. A provider can report a definitive failure when it can prevent every subsequent capture for that order. The mock provider does this by atomically closing the ledger entry under the same idempotency key used for capture.
+
+### Outage and recovery policy
+
+Each replica has a circuit breaker shared by its reservation service clones. Five consecutive reconciliation timeouts (five seconds each), unavailable responses or provider ledger errors open the circuit. After ten seconds, one due attempt probes recovery. A successful provider response closes the circuit even when the payment itself was declined. A failed or abandoned probe keeps other calls paused for another ten seconds. A late response from an earlier generation cannot close a newer circuit. Restarting a replica resets only its local breaker. Watch the `payment provider circuit opened` and `payment provider circuit closed` logs per replica.
+
+An open circuit defers external work while still allowing local expiry, closure of known-undispatched payments and escalation to review. PostgreSQL stores the retry counter and due time alongside the lease. Each deferral chooses a new delay from the upper half of an exponentially increasing window, starting at 1–2 seconds. The window tops out at 16 seconds for pending captures and 60 seconds for refunds or terminal callback checks. Review checks use 45–60 seconds. Changing payment stage resets the backoff, so a late capture can trigger a refund immediately. The bounds apply to delay between attempts, not elapsed time to resolution during a persistent outage.
+
+Run `cargo test -p railway-api --locked --lib payments::resilience` for the time-controlled breaker and delay tests. With `DATABASE_URL` set to a disposable PostgreSQL database, run `cargo test -p railway-api --locked --test reservations payment_resilience -- --ignored` for closure, escalation and restart recovery during an outage.
 
 ## Inventory policy
 
