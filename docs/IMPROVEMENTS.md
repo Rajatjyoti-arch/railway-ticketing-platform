@@ -43,3 +43,7 @@ This is the implementation plan for the follow-up to `7406775`. The first releas
 ## 6. Reproducible local start
 
 Add a single command for an isolated native demo using PostgreSQL tools already on the contributor’s PATH. Refuse root, use private temporary storage, bind to loopback and clean up on shutdown. Keep the existing Compose and bearer-token paths. Verify startup, a browser booking and cleanup without touching an existing database.
+
+### Query plan correction before the next trial
+
+The first hypothesis was incomplete. PostgreSQL already showed a one-time deadline filter on an analyzed fixture. Moving it alone still left a live nested-loop anti-join. During the 120/s test, a read-only EXPLAIN ANALYZE on one run showed 2,000 claim index scans and 2,154,600 rejected row pairs. The next experiment will subtract the set of occupied seat numbers from the eligible numbers with SQL EXCEPT. This makes both inputs independently scannable. Verify matching counts both before and after ANALYZE and repeat the load without tuning the generator or weakening the audit.
