@@ -31,3 +31,15 @@ This is the implementation plan for the follow-up to `7406775`. The first releas
 **Plan.** Re-run the disk-backed mixed workload with two API replicas. Record the offered rate, confirmed journeys, cancellations, rejected requests, retries and seat audit. Reconcile the roadmap, README, local demo and launch checklist. Check OpenAPI coverage, PostgreSQL tests, browser recovery, Redis and Kafka CI, then exercise scaling and rollback in kind.
 
 **Release gate.** Fast-forward the public default branch only when the release tree passes its checks. Keep the original review files outside the commit. Report any failed drill, generator drop or unverified external integration explicitly. No AWS resources, identity accounts, payment keys or external notification channels are needed for this pass.
+
+## 5. Follow-up from the capacity run
+
+**Finding.** The first 120/s pass dropped work and its post-run audit failed because the extracted PostgreSQL 17 package lacked LLVM. A rerun with JIT off and statement profiling showed availability consuming the most database time. A sample during the run attributed 254 seconds of cumulative execution to 1,747 count queries across connections. The existing query puts a journey-wide deadline check inside the seat filter.
+
+**Plan before changing SQL.** Evaluate the cutoff once per itinerary and keep the exact class, quota, shared-berth and overlapping-segment predicates. Keep the inventory authority and rate limits unchanged. Compare both queries on the same fixture. Record before/after timings and rerun the same 120/s mixed load with JIT off. If the rate still overloads this machine, report it and find a lower passing point.
+
+**Acceptance.** A regression covers a closed boarding point and a downstream stop on the same overnight train. Verify zero conflicting or incomplete confirmations, report every dropped start and shed request, and include failures even if a later pass succeeds.
+
+## 6. Reproducible local start
+
+Add a single command for an isolated native demo using PostgreSQL tools already on the contributor’s PATH. Refuse root, use private temporary storage, bind to loopback and clean up on shutdown. Keep the existing Compose and bearer-token paths. Verify startup, a browser booking and cleanup without touching an existing database.
