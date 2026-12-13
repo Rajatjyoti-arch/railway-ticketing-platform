@@ -206,7 +206,7 @@
       "get":{"operationId":"live","summary":"Process liveness","security":[],"responses":{"200":{"description":"Server running.","content":{"text/plain":{"schema":{"type":"string","const":"ok"}}}}}}
     },
     "/health/ready": {
-      "get":{"operationId":"ready","summary":"Check database readiness","security":[],"responses":{"200":{"description":"PostgreSQL responded.","content":{"text/plain":{"schema":{"type":"string","const":"ready"}}}},"503":{"$ref":"#/components/responses/Unavailable"}}}
+      "get":{"operationId":"ready","summary":"Check writer readiness","security":[],"responses":{"200":{"description":"PostgreSQL is outside recovery with a writable transaction. The probe deadline is 500 ms including pool wait.","content":{"text/plain":{"schema":{"type":"string","const":"ready"}}}},"503":{"$ref":"#/components/responses/Unavailable"}}}
     },
     "/metrics": {
       "get":{"operationId":"metrics","summary":"Internal Prometheus scrape. Keep this endpoint private.","security":[],"responses":{"200":{"description":"Prometheus text exposition.","content":{"text/plain":{"schema":{"type":"string"}}}}}}

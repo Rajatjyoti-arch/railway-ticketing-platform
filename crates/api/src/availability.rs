@@ -160,14 +160,21 @@ async fn read(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let result: Result<Option<(i32, i64, chrono::DateTime<chrono::Utc>)>, _> = sqlx::query_as(
-        "SELECT r.stop_count, (
-             SELECT count(*) FROM quota_inventory s WHERE s.run_id=r.id AND s.rac_berth IS NULL
-               AND booking_cutoff(r.id,$2)>statement_timestamp()
-               AND s.travel_class=$4 AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,
-                   s.quota_from,s.quota_to,$5,$2,$3)
-               AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id
-                   AND c.seat_no=s.seat_no AND c.segment >= $2 AND c.segment < $3)
-         ), statement_timestamp() FROM train_runs r WHERE r.id=$1",
+        // Subtract occupied numbers once per run. A correlated anti-join
+        // can scan all claims per seat when a new sale lacks statistics.
+        "SELECT r.stop_count,
+         CASE WHEN $3 >= r.stop_count OR booking_cutoff(r.id,$2)<=statement_timestamp()
+           THEN 0::bigint ELSE (
+             SELECT count(*) FROM (
+               SELECT s.seat_no FROM quota_inventory s
+               WHERE s.run_id=$1 AND s.rac_berth IS NULL AND s.travel_class=$4
+                 AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,
+                       s.quota_from,s.quota_to,$5,$2,$3)
+               EXCEPT
+               SELECT c.seat_no FROM seat_segment_claims c
+               WHERE c.run_id=$1 AND c.segment >= $2 AND c.segment < $3
+             ) free_seats
+         ) END, statement_timestamp() FROM train_runs r WHERE r.id=$1",
     )
     .bind(run)
     .bind(q.from_stop)

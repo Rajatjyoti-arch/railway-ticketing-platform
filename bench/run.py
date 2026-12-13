@@ -256,8 +256,12 @@ def main():
                 if args.mixed:
                     started = metrics.get("iterations", {}).get("count", 0)
                     confirmed = metrics.get("confirmed", {}).get("count", 0)
+                    # Each completed mixed iteration makes exactly two logical reads.
+                    # k6 counts the final result of each call, excluding intermediate retries.
+                    read_check = dict(expected=2 * started,
+                                      successful=metrics.get("mixed_reads_ok", {}).get("count", 0))
                     report = dict(
-                        accepted=False, k6_exit_code=loader.returncode, workload="mixed",
+                        read_check=read_check, accepted=False, k6_exit_code=loader.returncode, workload="mixed",
                         requested_arrival_rate=requested_rate, arrival_rate=args.rate,
                         duration_seconds=args.duration, rate_limit_reason=rate_limit_reason,
                         grants_per_run=args.grants_per_run,
@@ -335,7 +339,8 @@ def main():
             assert outcomes["checkout_accepted"] == outcomes["confirmed"] == counts["bookings"] == expected, (outcomes, counts, expected)
             if args.mixed:
                 assert metrics["cancelled"]["count"] == counts["cancelled"]
-                assert metrics["mixed_reads_ok"]["count"] > 0
+                if read_check["successful"] != read_check["expected"]:
+                    raise AssertionError(f"mixed search/availability deficit: {read_check}")
                 assert not args.degraded or metrics["replica_fallback"]["count"] > 0
             assert outcomes["inventory_unavailable"] == outcomes["iterations"] - expected, (outcomes, expected)
             replica_successful_hold_responses = []
@@ -361,7 +366,7 @@ def main():
             report=dict(accepted=True,runs=len(runs),seats_per_run=args.seats,elapsed_seconds=elapsed,
                         audited=counts,outcomes=outcomes,expected_confirmations=expected,metrics=metrics)
             if args.mixed:
-                report.update(workload="mixed", arrival_rate=args.rate, duration_seconds=args.duration,
+                report.update(workload="mixed", read_check=read_check, arrival_rate=args.rate, duration_seconds=args.duration,
                               requested_arrival_rate=requested_rate,
                               rate_configuration_limited=rate_limit_reason is not None,
                               rate_limit_reason=rate_limit_reason,

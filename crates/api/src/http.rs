@@ -18,7 +18,10 @@ use axum::{
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Semaphore;
 
 pub fn router(
@@ -167,12 +170,22 @@ async fn callback(
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn ready(State(service): State<Reservations>) -> Result<&'static str, ApiError> {
-    sqlx::query("SELECT 1")
-        .execute(service.pool())
-        .await
-        .map_err(Error::from)?;
-    Ok("ready")
+async fn ready(State(service): State<Reservations>) -> Response {
+    // Check the writer and the session in one round trip, including pool wait
+    // in the budget so a saturated pool cannot outlive the Kubernetes probe.
+    let writable = sqlx::query_scalar::<_, bool>(
+        "SELECT NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean",
+    )
+    .fetch_one(service.pool());
+    let response = match tokio::time::timeout(Duration::from_millis(500), writable).await {
+        Ok(Ok(true)) => "ready".into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"code": "database_unavailable", "message": "not ready"})),
+        )
+            .into_response(),
+    };
+    ([(axum::http::header::CACHE_CONTROL, "no-store")], response).into_response()
 }
 
 async fn hold(

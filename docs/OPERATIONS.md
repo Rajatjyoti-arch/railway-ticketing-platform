@@ -68,7 +68,19 @@ Every API samples PostgreSQL backlog ages every 15 seconds. One failed sample le
 
 The local API availability indicator is non-5xx responses divided by eligible responses on `/v1/*`. Its denominator includes 2xx, 3xx and 5xx. Track 429 and customer confirmation separately. The provisional target is 99.5%, with a budget of 0.5% of eligible requests. The warning uses a five-minute window and a floor of one eligible request per second. A live launch needs a review of the target, measurement window, error budget policy and paging destination.
 
-Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, sustained 5xx with separate load-shedding traffic, unresolved payment reviews, repeated provider circuit failures and recovery.
+Run the alert examples with `promtool test rules ops/observability/railway-rules.test.yaml`. They verify backlog age and stale sample handling across two targets, sustained 5xx, rejection bursts and recovery, low-volume and missing-series behavior, unresolved payment reviews and repeated provider circuit failures.
+
+### Investigate rejected requests
+
+Grafana plots the five-minute 5xx ratio alongside `railway:api_rejection_ratio:rate5m`. The latter divides HTTP 429 responses by **all responses on matched `/v1/*` routes** across API replicas, including other 4xx responses. Health probes, static assets and metrics traffic are excluded. Each retry counts as a request. Compare this indicator with journey completions and queue wait to assess passenger impact. The recording rules aggregate request rates and retain no passenger, booking or train identifiers.
+
+With traffic but no 429 series the rejection ratio is zero. With no traffic it has no sample. If every response is 429, the chart shows 100% rejected and zero observed 5xx. There were no eligible requests for the availability objective in that window.
+
+`RailwayApiRejections` warns when the five-minute rejection ratio stays above 5% for two minutes with more than one business request per second. This is a provisional local threshold.
+
+1. Use Grafana's **Load shedding** panel to identify the affected routes. Check queue capacity and stream slots for waiting-room requests. Check peer limits and concurrency logs for admission and checkout pressure.
+2. Compare 5xx, response latency, database saturation and worker backlog. If dependencies are saturated, reduce admissions and preserve headroom for checkout and reconciliation. If one replica or route is limiting healthy demand, check traffic distribution and validate capacity before adjusting its limit.
+3. Verify the alert clears under continuing traffic and that queue waits and confirmed journeys recover. A quiet period alone cannot demonstrate recovery.
 
 ### Investigate a payment outage
 

@@ -46,6 +46,7 @@ function modal(tag, title, content, actions = []) {
   $("content").replaceChildren(content);
   $("actions").replaceChildren(...actions);
   $("feedback").textContent = "";
+  $("feedback").setAttribute("role", "status");
   if (!sheet.open) sheet.showModal();
   ($("actions").querySelector("[autofocus]") || $("title")).focus();
 }
@@ -56,8 +57,19 @@ function goTrips() {
 }
 function forget() {
   sessionStorage.removeItem("guest");
+  sessionStorage.removeItem("checkBooking");
   sessionStorage.removeItem("pending");
   session = null;
+}
+function resetGuest() {
+  forget();
+  sheet.close();
+  if (trips()) historyView();
+}
+function expiredSession() {
+  modal("Session ended", "Your guest session expired", node("p",
+    "Starting over clears this tab’s pending requests. No booking will be submitted under the new guest."),
+    [button("Start over", resetGuest, "primary")]);
 }
 function errorText(error) {
   if (error.status === 401) return "This guest session has ended. Start a new demo from the guide.";
@@ -219,6 +231,7 @@ async function admission(command) {
 
 async function submit(command) {
   const pending = JSON.parse(sessionStorage.getItem("pending"));
+  if (pending && !session) return expiredSession();
   if (pending && pending.key !== command.key) {
     showRetry(pending, "Recover the previous request before starting another.");
     return;
@@ -244,14 +257,20 @@ function showRetry(command, message) {
 async function perform(label, fn, command) {
   if (busy) return;
   busy = true;
+  $("feedback").setAttribute("role", "status");
   $("feedback").textContent = label;
   sheet.querySelectorAll("button").forEach(item => { item.disabled = true; });
   try {
     await fn();
   } catch (error) {
+    if (error.status === 401) return expiredSession();
     const ambiguous = !error.status || error.status >= 500 || error.status === 429 || error.code === "inventory_busy";
     if (command && !ambiguous) sessionStorage.removeItem("pending");
-    if (command && ambiguous && sessionStorage.getItem("pending")) showRetry(command, errorText(error));
+    const id = sessionStorage.getItem("checkBooking");
+    if (ambiguous && id) {
+      modal("Booking recovery", "Check booking status", node("p", "We lost the connection. Check the original booking before trying anything else."),
+        [button("Check again", () => perform("Checking status…", () => receipt(id)), "primary"), button("My trips", goTrips)]);
+    } else if (command && ambiguous && sessionStorage.getItem("pending")) showRetry(command, errorText(error));
     else modal("Railpass", "Check your trip", node("p", errorText(error)), [button("My trips", goTrips, "primary"), button("Close", () => sheet.close())]);
   } finally {
     sheet.querySelectorAll("button").forEach(item => { item.disabled = false; });
@@ -261,20 +280,35 @@ async function perform(label, fn, command) {
 sheet.oncancel = e => { if (busy) e.preventDefault(); };
 sheet.onclose = () => { dialogVersion++; if (!trips()) search(); else historyView(); };
 
+// On an ambiguous POST, recover by reading the original booking. Do not
+// automatically resubmit money movement or a destructive action.
+async function changeBooking(id, action) {
+  sessionStorage.setItem("checkBooking", id);
+  try {
+    await api(`/v1/bookings/${id}/${action}`, { method: "POST" });
+  } catch (error) {
+    if (error.status && error.status < 500) {
+      sessionStorage.removeItem("checkBooking");
+      throw error;
+    }
+  }
+  await receipt(id);
+}
 function cancellation(record, waiting = false) {
   const keep = button("Keep trip", () => sheet.close(), "primary");
   keep.autofocus = true;
   modal("Confirm cancellation", waiting ? "Leave the waitlist?" : "Cancel this trip?",
     node("p", "This releases your place and can’t be undone. Any captured demo payment will be refunded."),
     [keep, button("Yes, cancel", () => perform("Cancelling…", async () => {
-      await api(`/v1/${waiting ? "waitlist" : "bookings"}/${record.id}/cancel`, { method: "POST" });
-      if (waiting) sheet.close();
-      else await receipt(record.id);
+      if (!waiting) return changeBooking(record.id, "cancel");
+      await api(`/v1/waitlist/${record.id}/cancel`, { method: "POST" });
+      sheet.close();
     }), "danger")]);
 }
 
 async function receipt(id) {
   const status = await api("/v1/me/trips");
+  if (sessionStorage.getItem("checkBooking") === id) sessionStorage.removeItem("checkBooking");
   const record = status.bookings.find(b => b.id === id);
   if (!record) return goTrips();
   const held = record.state === "HELD";
@@ -292,8 +326,7 @@ async function receipt(id) {
   ];
   const actions = [];
   if (actionable) actions.push(button("Pay " + fare(record.passengers) + " · Simulate", () => perform("Processing demo payment…", async () => {
-    await api(`/v1/bookings/${id}/checkout`, { method: "POST" });
-    await receipt(id);
+    await changeBooking(id, "checkout");
   }), "primary"));
   if (!actionable) actions.push(button("My trips", goTrips, "primary"));
   if (held || paid) actions.push(button(held ? "Release hold" : "Cancel trip", () => cancellation(record), "danger"));
@@ -302,6 +335,7 @@ async function receipt(id) {
   const version = dialogVersion;
   const end = performance.now() + Date.parse(record.expires_at) - Date.parse(status.as_of);
   if (actionable) {
+    $("feedback").setAttribute("role", "timer");
     const countdown = () => {
       if (!sheet.open || dialogVersion !== version || busy && performance.now() >= end) return;
       const seconds = Math.ceil((end - performance.now()) / 1000);
@@ -347,7 +381,9 @@ async function historyView() {
       }, 5000);
     }
   } catch (error) {
-    if (epoch === generation) list.replaceChildren(node("p", errorText(error), "empty"));
+    if (epoch !== generation) return;
+    list.replaceChildren(node("p", errorText(error), "empty"));
+    if (error.status === 401) list.append(button("Start over", resetGuest));
   }
 }
 function submitFromHistory() {
@@ -359,8 +395,7 @@ $("help").onclick = () => {
   const reset = button("End guest session", () => perform("Ending session…", async () => {
     try { await api("/v1/session", { method: "DELETE" }); }
     catch (error) { if (error.status !== 401) throw error; }
-    forget();
-    sheet.close();
+    resetGuest();
   }), "danger");
   modal("Local sandbox", "How it works", block(
     node("p", "Search by the date the train leaves its first station. A +1 means the next day. Every class costs ₹100 per passenger in this simulation."),
@@ -408,4 +443,8 @@ window.addEventListener("hashchange", route);
 window.addEventListener("online", route);
 window.addEventListener("offline", () => { $("notice").textContent = "You’re offline. Reconnect to check your trip."; });
 route();
-submitFromHistory();
+const interrupted = sessionStorage.getItem("checkBooking");
+if (interrupted && session) {
+  modal("Booking recovery", "Checking your trip", node("p", "Restoring the last booking…"));
+  perform("Checking status…", () => receipt(interrupted));
+} else submitFromHistory();

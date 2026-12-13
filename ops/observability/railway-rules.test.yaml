@@ -1,3 +1,5 @@
+# Rate extrapolation may round a constant series by one floating-point bit.
+fuzzy_compare: true
 rule_files:
   - railway-rules.yaml
 evaluation_interval: 15s
@@ -100,3 +102,116 @@ tests:
       - eval_time: 2m15s
         alertname: RailwayProviderUnavailable
         exp_alerts: []
+  - name: sustained business rejections warn independently and clear after recovery
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",instance="a",route="/v1/holds",status="200"}'
+        values: '0+135x45'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",instance="b",route="/v1/search",status="429"}'
+        values: '0+15x24 360+0x20'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",instance="a",route="/health/live",status="200"}'
+        values: '0+1500x45'
+    promql_expr_test:
+      - eval_time: 6m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_rejection_ratio:rate5m{}'
+            value: 0.1
+      - eval_time: 6m
+        expr: railway:api_error_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_error_ratio:rate5m{}'
+            value: 0
+      - eval_time: 11m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_rejection_ratio:rate5m{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RailwayApiRejections
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RailwayApiRejections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: More than 5% of business requests are receiving HTTP 429
+      - eval_time: 6m
+        alertname: RailwayApiErrors
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RailwayApiRejections
+        exp_alerts: []
+  - name: all requests rejected cannot hide behind a missing eligible series
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="429"}'
+        values: '0+30x24'
+    promql_expr_test:
+      - eval_time: 6m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_rejection_ratio:rate5m{}'
+            value: 1
+      - eval_time: 6m
+        expr: railway:api_error_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_error_ratio:rate5m{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RailwayApiRejections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: More than 5% of business requests are receiving HTTP 429
+  - name: sparse rejections stay below the traffic floor
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/search",status="429"}'
+        values: '0+1x24'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RailwayApiRejections
+        exp_alerts: []
+  - name: business traffic without a 429 series reports zero rejections
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/search",status="200"}'
+        values: '0+90x24'
+    promql_expr_test:
+      - eval_time: 6m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_rejection_ratio:rate5m{}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RailwayApiRejections
+        exp_alerts: []
+  - name: other 4xx count as business traffic and idle windows have no rejection ratio
+    interval: 15s
+    input_series:
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="409"}'
+        values: '0+120x24 2880+0x20'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="200"}'
+        values: '0+15x24 360+0x20'
+      - series: 'railway_http_duration_seconds_count{job="railway-api",route="/v1/holds",status="429"}'
+        values: '0+15x24 360+0x20'
+    promql_expr_test:
+      - eval_time: 6m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples:
+          - labels: 'railway:api_rejection_ratio:rate5m{}'
+            value: 0.1
+      - eval_time: 6m
+        expr: railway:api_eligible_requests:rate5m
+        exp_samples:
+          - labels: 'railway:api_eligible_requests:rate5m{}'
+            value: 1
+      - eval_time: 11m
+        expr: railway:api_rejection_ratio:rate5m
+        exp_samples: []

@@ -36,6 +36,18 @@ async function choose(page, count, service) {
   await page.locator("article").filter({ hasText: service }).getByRole("button").click();
 }
 
+// A drop after commit must trigger a read, never an automatic second POST.
+async function interruptOnce(page, action) {
+  let calls = 0;
+  await page.route("**/v1/bookings/*/" + action, async route => {
+    calls++;
+    const result = await route.fetch();
+    assert.equal(result.status(), 200);
+    await route.abort("connectionreset");
+  });
+  return () => assert.equal(calls, 1);
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   try {
@@ -59,6 +71,7 @@ async function main() {
     await button(first, "Retry same request").click();
     await title(first, "Seats held");
     assert(keys[0] && keys.length === 2 && keys[0] === keys[1]);
+    const oneCheckout = await interruptOnce(first, "checkout");
     await button(first, "Pay ₹200 · Simulate").click();
     await title(first, "Booking confirmed");
     await inspect(first);
@@ -76,11 +89,15 @@ async function main() {
     await first.keyboard.press("Escape");
     await button(first, "View trip").click();
     await button(first, "Cancel trip").click();
+    const oneCancel = await interruptOnce(first, "cancel");
     await button(first, "Yes, cancel").click();
     await first.locator("dd").getByText("refunded", {exact:true}).waitFor();
     await button(first, "My trips").click();
+    oneCheckout();
+    oneCancel();
+    await first.unroute("**/v1/bookings/*/cancel");
     await first.locator("#findLink").click();
-    console.log("Lost hold response, retry, confirmation, offline refresh, cancellation and refund passed.");
+    console.log("Dropped hold, checkout and cancellation responses, retry, offline refresh and refund passed.");
 
     // One guest takes the evening train's six general seats. Another
     // joins the waitlist, then receives the freed seat automatically.
@@ -109,6 +126,34 @@ async function main() {
     await button(second, "Demo guide").click();
     await button(second, "End guest session").click();
     await second.getByText(/No journeys yet/).waitFor();
+    await second.locator("#findLink").click();
+    await title(second, "Ganga Express");
+    await second.selectOption("#destination", "NDLS");
+    assert.equal(await second.locator("#results article").count(), 0);
+    assert.equal(await second.locator("#origin").evaluate(el => el.validity.valid), false);
+    await second.selectOption("#destination", "HWH");
+    await second.selectOption("#date", {index: 2});
+    await second.selectOption("#coach", "3A");
+    await second.getByLabel("Tatkal").check();
+    assert.equal(await second.locator("#people option").count(), 4);
+    await button(second, "Opening").last().click();
+    await second.getByText(/at 10:00 IST/).waitFor();
+    await second.keyboard.press("Escape");
+    await second.getByLabel("General").check();
+    await title(second, "Sunset Rajdhani");
+    assert.equal((await second.locator("sup").first().innerText()).trim(), "+1");
+
+    // Revoke the guest after preparing a new command. An old key must
+    // never be resubmitted automatically with a different identity.
+    const oldGuest = await first.evaluate(() => sessionStorage.getItem("guest"));
+    const signOut = await first.request.delete(base + "/v1/session", { headers: { Authorization: "Bearer " + oldGuest } });
+    assert.equal(signOut.status(), 204);
+    await first.keyboard.press("Escape");
+    await choose(first, 1, "Eastern Mail");
+    await button(first, "Hold seats").click();
+    await title(first, "Your guest session expired");
+    await button(first, "Start over").click();
+    assert(await first.evaluate(() => !sessionStorage.getItem("guest") && !sessionStorage.getItem("pending")));
     assert.deepEqual(errors, []);
     console.log("Queue stream, waitlist promotion, session isolation, mobile checkout, logout and axe checks passed.");
   } finally { await browser.close(); }

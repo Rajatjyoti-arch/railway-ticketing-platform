@@ -150,7 +150,7 @@
     },
     {
       "id": 6,
-      "title": "API server error ratio",
+      "title": "API server errors and rejections (5m)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -160,7 +160,12 @@
         {
           "expr": "railway:api_error_ratio:rate5m",
           "refId": "A",
-          "legendFormat": "5xx share"
+          "legendFormat": "5xx / eligible requests"
+        },
+        {
+          "expr": "railway:api_rejection_ratio:rate5m",
+          "refId": "B",
+          "legendFormat": "429 / all business requests"
         }
       ],
       "gridPos": {

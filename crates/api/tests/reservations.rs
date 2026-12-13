@@ -13,12 +13,16 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet};
 use tower::ServiceExt;
 use uuid::Uuid;
+#[path = "reservations/availability.rs"]
+mod availability;
 #[path = "reservations/ownership.rs"]
 mod ownership;
 #[path = "reservations/payment_resilience.rs"]
 mod payment_resilience;
 #[path = "reservations/quota_histories.rs"]
 mod quota_histories;
+#[path = "reservations/readiness.rs"]
+mod readiness;
 #[path = "reservations/trips.rs"]
 mod trips;
 
