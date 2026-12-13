@@ -47,3 +47,7 @@ Add a single command for an isolated native demo using PostgreSQL tools already 
 ### Query plan correction before the next trial
 
 The first hypothesis was incomplete. PostgreSQL already showed a one-time deadline filter on an analyzed fixture. Moving it alone still left a live nested-loop anti-join. During the 120/s test, a read-only EXPLAIN ANALYZE on one run showed 2,000 claim index scans and 2,154,600 rejected row pairs. The next experiment will subtract the set of occupied seat numbers from the eligible numbers with SQL EXCEPT. This makes both inputs independently scannable. Verify matching counts both before and after ANALYZE and repeat the load without tuning the generator or weakening the audit.
+
+### Require a usable read path
+
+The mixed benchmark currently accepts one successful read across the entire workload. Require two successful reads per started journey, because each executes exactly one search and one availability call after bounded retries. Record the expected and observed counts before asserting so rejected runs remain auditable. Repeat the disk-backed test with this gate enabled. Preserve the existing zero-drop, booking, cancellation and inventory checks.
