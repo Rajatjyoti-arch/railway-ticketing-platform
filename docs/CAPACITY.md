@@ -1,5 +1,7 @@
 # Flash-sale capacity baseline
 
+See [13 December verification](RELEASE_VERIFICATION.md) for the latest mixed workload, query changes, browser checks and deployment evidence.
+
 ## Observed workload
 
 On 29 November 2026, one release-mode API, PostgreSQL 18.7 and k6 2.4.0 ran on the same i7-1360P laptop with 16 logical CPUs and 15.3 GiB RAM. The API talked to PostgreSQL over a Unix socket. k6 opened real HTTP connections over loopback. The run used local bearer sessions and the mock payment provider. Kafka publication and availability reads were outside this workload. Test build corresponds to commit `832edf0`.

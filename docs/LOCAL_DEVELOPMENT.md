@@ -2,7 +2,34 @@
 
 Use the [project README](../README.md) for the short booking demo. This guide covers the local stack, event pipeline, waiting room and optional services.
 
-## Requirements
+## Passenger demo
+
+On Linux, use Python 3, Cargo, the build prerequisites below and native PostgreSQL 17 server tools on PATH. If needed, run `export PATH="$(pg_config --bindir):$PATH"`. The demo runs as an ordinary user. The API serves embedded HTML, CSS, SVG and JavaScript. No Node build is needed to use it.
+
+```sh
+python3 scripts/demo-local.py --port 18053
+```
+
+Open [Railpass on port 18053](http://127.0.0.1:18053/). The launcher starts a private temporary PostgreSQL cluster on a Unix socket. Ctrl+C stops both processes and discards those fixtures. It ignores an inherited database or Redis URL. Set `RAILWAY_BIN` only when using a known prebuilt binary.
+
+For an existing **disposable local** PostgreSQL database, use `cargo run --locked -p railway-api -- demo` with the local DATABASE_URL. This alternative persists demo rows. It seeds three services in each direction for the next seven origin dates, inserting inventory only for new runs. Restart to extend the window. Use a separate database for real data. Default API mode excludes both the web routes and the guest issuer.
+
+The demo uses a random one-hour guest bearer session in this tab’s session storage. Every guest is locally eligible for Tatkal and fares are simulated at ₹100 per passenger. No personal or card details are collected. Ending a session discards access to its trips. To exercise a waitlist, hold all six General Sleeper seats on Sunset Rajdhani. In a separate private window, join the waitlist for the same trip. Release the first hold, then open My trips in the second window to see the new offer.
+
+### Browser regression
+
+With a fresh launcher on port 18053, run the following in a second terminal. These tests create, pay and cancel synthetic bookings. Browser downloads are only needed for testing.
+
+```sh
+npm ci --prefix scripts/browser --ignore-scripts
+scripts/browser/node_modules/.bin/playwright install chromium --only-shell
+npm test --prefix scripts/browser
+python3 scripts/check-contract.py
+```
+
+Set `CHROME_BIN` to an existing Chromium executable to skip the browser download. See [the HTTP contract](openapi.json) for requests, responses and error examples. The contract excludes the local-only guest issuer.
+
+## Requirements for Compose
 
 - Rust and Cargo (the project is currently developed with Rust 1.99.1).
 - CMake, a C/C++ build toolchain and zlib development files for the bundled Kafka client.

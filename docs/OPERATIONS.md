@@ -4,6 +4,12 @@
 
 Schedule a maintenance window for this upgrade. Drain and stop old API and relay processes before applying the new schema. Old dispatchers ignore class-specific queue rules and old payment workers ignore payment leases. Start a single new process to apply the migrations, then bring up the other replicas and verify queue status, hold expiry and payment reconciliation before opening admission. On a large database, rehearse the deadline backfill and index creation on a restored copy to measure the write pause.
 
+## Writer readiness and deployment
+
+`GET /health/live` checks the process. `GET /health/ready` returns 503 if pool acquisition and the database query exceed 500 ms, PostgreSQL is in recovery or the transaction is read-only. A saturation failure can remove capacity during a spike. Check pool pressure, active requests and rejection rate before scaling further. A writable connection alone cannot prove a previous writer has been fenced. Use the [writer recovery procedure](RECOVERY.md).
+
+Migrations 0016–0018 add the payment retry counter, owner history indexes and a partial index for review work. Measure index build time and write blocking on a staging copy before rollout. Keep only one migrator active during upgrades. For optional autoscaling, GitOps and rollback, see [deployment profiles](DEPLOYMENT.md).
+
 ## Kubernetes
 
 The base in `ops/k8s` runs two API replicas, one outbox relay and one availability projector behind a ClusterIP service. The application accepts SIGTERM and gives HTTP connections time to drain. SSE streams rotate after 30 seconds by default and drain on SIGTERM. Workers recover unfinished work from PostgreSQL leases and committed Kafka offsets.

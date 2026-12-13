@@ -1,10 +1,10 @@
 # Launch checklist
 
-This is the acceptance checklist for the railway ticketing project. Each row records the current evidence and the work required in its owning phase. The active scope is the local backend. The passenger frontend, real sign-in and payments, public hosting and separate physical hosts are later phases. Mark an item verified when its acceptance check passes in the intended environment. Some technologies are alternatives or depend on a feature being present.
+This is the acceptance checklist for the railway ticketing project. Each row records the current evidence and the work required in its owning phase. The [verified local release](RELEASE_VERIFICATION.md) includes the backend and a loopback passenger demo. The public frontend, real sign-in and payments, hosted infrastructure and independent physical hosts remain later phases. Mark an item verified when its acceptance check passes in the intended environment. Some technologies are alternatives or depend on a feature being present.
 
 ## 1. SEO, performance and launch
 
-Frontend and public hosting own this section.
+The local demo serves a prebuilt page, a custom 404, an SVG icon and a sized train illustration. It explicitly disables indexing through robots.txt and response headers. Public SEO and analytics require an operator and production domain.
 
 | Area | Acceptance check |
 |---|---|
@@ -16,7 +16,7 @@ Frontend and public hosting own this section.
 
 ## 2. UI, UX and conversion
 
-The frontend phase owns these checks. Start with search, queue, hold, checkout, confirmation and booking management.
+The local [passenger app](../crates/api/web/) supports search, live waiting-room grants, timed holds, checkout, refund status and waitlist offers. The [browser regression](../scripts/browser/smoke.cjs) checks keyboard cancellation, mobile layout, quota validation, interrupted requests and accessibility. Complete remaining checks on the public client.
 
 | Area | Acceptance check |
 |---|---|
@@ -28,7 +28,7 @@ The frontend phase owns these checks. Start with search, queue, hold, checkout, 
 
 ## 3. Legal, privacy and compliance
 
-The public launch phase owns this section. The operator must supply a real contact address, approve the Privacy Policy and Terms of Service, and identify the actual data collected and retained. Verify that the cookie consent banner and preferences match the cookies and analytics in use before enabling tracking. Use the operator's approved details in the footer, contact page and structured data.
+The local app uses a tab-scoped guest session, synthetic trips and simulated money with no analytics cookies. The public launch phase owns this section. The operator must supply a real contact address, approve the Privacy Policy and Terms of Service, and identify the actual data collected and retained. Verify that the cookie consent banner and preferences match the cookies and analytics in use before enabling tracking. Use the operator's approved details in the footer, contact page and structured data.
 
 ## 4. Security and access control
 
@@ -36,20 +36,20 @@ The public launch phase owns this section. The operator must supply a real conta
 |---|---|
 | Local token hashes and owner-scoped booking routes. Signed mock callbacks. Credential inputs come from configuration and Compose binds development services to loopback. | Real identity and deployment own least-privilege IAM, secrets provisioning and rotation, OAuth/OIDC, and token expiry and signing-key rotation where JWTs are selected. Exercise old-key overlap, revocation, session expiry, access policy and audit logging. |
 | Local TLS edge and application replica-loss drill. | Public deployment must validate edge TLS and certificate renewals, encryption in transit between services, storage/backups encrypted at rest, and WAF/DDoS behavior. Review network and database roles. |
-| SQLx binds business inputs and the API uses Authorization bearer sessions. Browser origins, cookies and outbound provider fetches arrive with later phases. | Review SQL statements for parameter binding and add authorization regressions. With the browser and provider interfaces, verify CORS allowlists, cookie/CSRF handling, escaping and CSP for XSS, and outbound URL/egress controls for SSRF. Exercise the actual browser and network topology. |
+| SQLx binds business inputs and the API uses Authorization bearer sessions. The demo has a same-origin guest issuer, restrictive content policy and no auth cookies. The API supports session revocation and account-scoped trip retrieval. | Review SQL statements for parameter binding and add authorization regressions. With the browser and provider interfaces, verify CORS allowlists, cookie/CSRF handling, escaping and CSP for XSS, and outbound URL/egress controls for SSRF. Exercise the actual browser and network topology. |
 
 ## 5. Databases, caching and concurrency
 
 | Current evidence | Acceptance check |
 |---|---|
 | SQLx pools, scoped migration history, indexed expiry and payment claims, query-plan measurement, set-based reservation and search reads. PostgreSQL arbitrates seat ownership with unique claims, transactions and row locks. | Profile key read and write paths with production-sized fixtures. Check query counts for N+1 regressions and record pool wait and total connections under load. Preserve the no-overbooking, idempotency, race and deadlock-retry checks. Review thread and memory behavior with a sustained load and reconnect profile. Rust uses ownership and reference counting in this application. Garbage-collector tuning applies to dependencies that run a collector. |
-| Redis invalidation and rebuild for stale-tolerant availability. PostgreSQL sync standby and PITR tested locally. Admission serializes a grant window in PostgreSQL. | Apply edge caching only to safe public routes. Validate read replicas, stale-read policy, replication lag and primary fencing on independent infrastructure. Document the intended availability/consistency trade-off during partitions and leadership changes. Evaluate partitioning, sharding and distributed locks when measured contention or data volume warrants them. Preserve the physical seat ownership constraint during any transition. |
+| Redis invalidation and rebuild for stale-tolerant availability. PostgreSQL sync standby, PITR, writable-primary readiness and live API rerouting tested locally. Admission serializes a grant window in PostgreSQL. | Apply edge caching only to safe public routes. Validate read replicas, stale-read policy, replication lag and primary fencing on independent infrastructure. Document the intended availability/consistency trade-off during partitions and leadership changes. Evaluate partitioning, sharding and distributed locks when measured contention or data volume warrants them. Preserve the physical seat ownership constraint during any transition. |
 
 ## 6. Backend architecture, APIs and resilience
 
 | Current evidence | Acceptance check |
 |---|---|
-| REST `/v1`, lock and provider timeouts, bounded concurrency, per-peer and queue admission controls, idempotency and payment saga. Fixed retry delays and durable leases. Continuous workers run expiry and reconciliation. | Publish API compatibility and semantic release rules. Verify real gateway policy, bounded exponential backoff with jitter, and circuit-breaker behavior against the selected provider and traffic profile. Test retry boundaries and load shedding, including honest 429 accounting. Schedule any required calendar jobs with replay and missed-run handling. Measure cold starts and execution limits if a serverless component is introduced. |
+| REST `/v1`, lock and provider timeouts, bounded concurrency, per-peer and queue admission controls, idempotency and payment saga. Durable payment leases, capped exponential backoff with jitter and a per-replica circuit breaker. The [checked OpenAPI contract](openapi.json) documents 19 operations. Continuous workers run expiry and reconciliation. | Publish API compatibility and semantic release rules. Verify real gateway policy, bounded exponential backoff with jitter, and circuit-breaker behavior against the selected provider and traffic profile. Test retry boundaries and load shedding, including honest 429 accounting. Schedule any required calendar jobs with replay and missed-run handling. Measure cold starts and execution limits if a serverless component is introduced. |
 | PostgreSQL outbox, Kafka pub/sub, idempotent projection, and opt-in dead-letter delivery for malformed records. | Provision the dead-letter topic and retention, document operator replay, and test it with a malformed record followed by a valid event. Exercise duplicate events, broker outage and recovery, and partial saga failures. Review unsupported schema and replay compatibility before publishing a new version. |
 
 ## 7. Networking and protocols
@@ -63,12 +63,12 @@ The public launch phase owns this section. The operator must supply a real conta
 
 | Current evidence | Acceptance check |
 |---|---|
-| Docker and Compose, fixed-replica Kubernetes manifests, Kubernetes Service discovery, GitHub CI and a disposable kind smoke workflow. | Select provider and budget before adding Terraform, GitOps and managed resources. Validate packaging and choose Helm if the deployment needs it. Verify pinned build dependencies, build caching, promotion and rollback. Test rolling upgrades for compatible versions and choose canary or blue-green where release risk warrants it. Exercise feature flags with safe defaults and rollback. |
+| Docker, Compose, Kubernetes Services, fixed and KEDA deployment profiles, a pinned Argo CD release renderer and a kind rollout, rollback and scaling drill. The AWS backup vault uses a mocked Terraform provider in tests. | Confirm the staging account, spend cap and platform owner before applying managed resources. Verify a real Argo CD sync and rollback against registry images. Validate packaging and choose Helm if the deployment needs it. Verify pinned build dependencies, build caching, promotion and rollback. Test rolling upgrades for compatible versions and choose canary or blue-green where release risk warrants it. Exercise feature flags with safe defaults and rollback. |
 | Documented local pool/replica sizing, bounded workers, local logical restore, PITR and disk-backed VM failover drill. | Size pods vertically and scale horizontally against measured saturation and database fan-out. Test autoscaling and pre-scaling during the sale. Measure cost per workload and failover headroom. Perform independent-host and region-loss drills against durable off-host backups. Record RPO and RTO under the intended fencing and reroute mechanism. |
 
 ## 9. Observability, reliability and operations
 
 | Current evidence | Acceptance check |
 |---|---|
-| OpenTelemetry tracing, structured logs, Prometheus and Grafana, liveness/readiness probes, backlog-age metrics and tested local Prometheus alerts. Local availability indicator described in the [operations guide](OPERATIONS.md#local-observability). | Confirm metric freshness and minimum traffic when evaluating an alert. Establish outbox and payment-age limits and end-to-end booking, queue and reliability SLOs with the actual owners. Verify error-budget alerts and paging delivery on the production channels. |
+| OpenTelemetry tracing, structured logs, Prometheus and Grafana, liveness/readiness probes, backlog-age metrics and tested Prometheus alerts for backlog, stale samples, HTTP 429, 5xx, unresolved payments and provider outages. Local availability indicator described in the [operations guide](OPERATIONS.md#local-observability). | Confirm metric freshness and minimum traffic when evaluating an alert. Establish outbox and payment-age limits and end-to-end booking, queue and reliability SLOs with the actual owners. Verify error-budget alerts and paging delivery on the production channels. |
 | Disposable failure drills cover API/relay loss, Redis rebuild, failover and PITR. | Run chaos tests for scoped real topology failures. Assign incident ownership and an on-call rotation before public launch. Test escalation, communication, rollback, postmortem and corrective action tracking using the [operations guide](OPERATIONS.md). |

@@ -2,6 +2,8 @@
 
 This is the implementation plan for the follow-up to `7406775`. The first release candidate connects the browser, reservations, payments and recovery. These changes address failure modes at their boundaries. The release remains local with synthetic passengers and simulated money.
 
+**Outcome.** All six changes shipped in `3cd86e9`. The [release verification report](RELEASE_VERIFICATION.md) records the five load trials, including three failed attempts, plus the browser, database and cluster checks. The [delivery plan](PROJECT_PLAN.md#remaining-release-gates-in-order) lists the remaining gates for a public service. The original plans and the corrections made during profiling follow.
+
 ## 1. Route traffic only to a writable database
 
 **Problem.** The readiness probe uses `SELECT 1`. A hot standby and a connection configured for read-only transactions can answer it. Routing booking traffic there would produce avoidable errors.

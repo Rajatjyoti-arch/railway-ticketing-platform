@@ -1,5 +1,7 @@
 # Backend verification report
 
+See [13 December verification](RELEASE_VERIFICATION.md) for the latest mixed workload, query changes, browser checks and deployment evidence.
+
 **8 December 2026 · local working tree based on `76285fe`**
 
 Three lower-cost hosted agents implemented transport, storage and capacity fixtures, and reservation and migration tests. The integrated pass reviewed their changes, strengthened the storage failure fixtures, added an authenticated response-cache control, and ran the relevant suites against disposable services.

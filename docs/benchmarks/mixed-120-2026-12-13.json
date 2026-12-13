@@ -1,0 +1,1250 @@
+{
+  "accepted": true,
+  "runs": 4,
+  "seats_per_run": 2000,
+  "elapsed_seconds": 63.65918317099931,
+  "audited": {
+    "registered": 7201,
+    "redeemed": 7201,
+    "bookings": 7201,
+    "confirmed_tickets": 6480,
+    "cancelled": 721,
+    "refunded": 721,
+    "invalid_booking_payment_pairs": 0,
+    "booking_payment_state_pairs": {
+      "CANCELLED/REFUNDED": 721,
+      "CONFIRMED/PAID": 6480
+    },
+    "paid": 6480,
+    "claims": 19440,
+    "outbox": 15123,
+    "incomplete_confirmations": 0,
+    "conflicting_histories": 0
+  },
+  "outcomes": {
+    "iterations": 7201,
+    "checkout_accepted": 7201,
+    "confirmed": 7201,
+    "inventory_unavailable": 0,
+    "failed": 0,
+    "dropped_iterations": 0,
+    "conversion_rate": 1.0
+  },
+  "expected_confirmations": 7201,
+  "metrics": {
+    "queue_wait_ms": {
+      "med": 929,
+      "p(95)": 1715,
+      "p(99)": 1869,
+      "max": 2023
+    },
+    "http_req_failed": {
+      "passes": 89,
+      "fails": 66702,
+      "rate": 0.0013325148597864982
+    },
+    "http_req_connecting": {
+      "med": 0,
+      "p(95)": 0,
+      "p(99)": 0.19467670000000253,
+      "max": 9.07639
+    },
+    "vus_max": {
+      "min": 512,
+      "max": 512,
+      "value": 512
+    },
+    "arrival_to_confirmation_ms": {
+      "med": 1294,
+      "p(95)": 2119,
+      "p(99)": 2349,
+      "max": 4902
+    },
+    "dropped_iterations": {
+      "count": 0,
+      "rate": 0
+    },
+    "hold_ms": {
+      "max": 113.189126,
+      "med": 16.032986,
+      "p(95)": 41.040879,
+      "p(99)": 60.222854
+    },
+    "confirmed": {
+      "count": 7201,
+      "rate": 115.95883237108086
+    },
+    "data_received": {
+      "count": 27729365,
+      "rate": 446530.3135386081
+    },
+    "http_req_receiving": {
+      "max": 5.318669,
+      "med": 0.078834,
+      "p(95)": 0.14708,
+      "p(99)": 0.21179020000000176
+    },
+    "checkout_accepted": {
+      "count": 7201,
+      "rate": 115.95883237108086
+    },
+    "iterations": {
+      "count": 7201,
+      "rate": 115.95883237108086
+    },
+    "data_sent": {
+      "count": 24301299,
+      "rate": 391327.6290988078
+    },
+    "inventory_busy_retries": {
+      "count": 89,
+      "rate": 1.4331809583427575
+    },
+    "iteration_duration": {
+      "med": 1295.057104,
+      "p(95)": 2119.174679,
+      "p(99)": 2349.271796,
+      "max": 4902.058205
+    },
+    "http_req_tls_handshaking": {
+      "p(95)": 0,
+      "p(99)": 0,
+      "max": 0,
+      "med": 0
+    },
+    "cancelled": {
+      "count": 721,
+      "rate": 11.610376078259867
+    },
+    "http_req_duration{expected_response:true}": {
+      "p(95)": 17.596089749999997,
+      "p(99)": 34.21308888000009,
+      "max": 113.189126,
+      "med": 4.732208999999999
+    },
+    "http_req_sending": {
+      "med": 0.02817,
+      "p(95)": 0.057174,
+      "p(99)": 0.0888726000000005,
+      "max": 3.382366
+    },
+    "http_reqs": {
+      "count": 66791,
+      "rate": 1075.5459481873158
+    },
+    "mixed_reads_ok": {
+      "count": 14402,
+      "rate": 231.91766474216172
+    },
+    "http_req_blocked": {
+      "med": 0.007485,
+      "p(95)": 0.015041,
+      "p(99)": 0.29143410000000053,
+      "max": 9.18259
+    },
+    "http_req_waiting": {
+      "med": 4.641795,
+      "p(95)": 17.6710595,
+      "p(99)": 35.6449194,
+      "max": 120.770935
+    },
+    "vus": {
+      "value": 1,
+      "min": 1,
+      "max": 176
+    },
+    "http_req_duration": {
+      "med": 4.743091,
+      "p(95)": 17.8152015,
+      "p(99)": 35.78958210000012,
+      "max": 120.858707
+    }
+  },
+  "workload": "mixed",
+  "read_check": {
+    "expected": 14402,
+    "successful": 14402
+  },
+  "arrival_rate": 120,
+  "duration_seconds": 60,
+  "requested_arrival_rate": 120,
+  "rate_configuration_limited": false,
+  "rate_limit_reason": null,
+  "rate_limit_per_second": 126,
+  "scheduled_arrivals": 7200,
+  "synthetic_accounts": 7601,
+  "maximum_arrivals": 7600,
+  "grants_per_run": 32,
+  "global_grants_per_second": 128,
+  "synthetic_peers": 128,
+  "configured_vu_limit": 512,
+  "dropped_iterations": 0,
+  "api_replicas": 2,
+  "physical_hosts": 1,
+  "queue_samples": [
+    {
+      "elapsed_seconds": 0.01,
+      "waiting": 0,
+      "payment_work": 0,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 10552,
+          "open_fds": 15
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10572,
+          "open_fds": 15
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 1.04,
+      "waiting": 4,
+      "payment_work": 0,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 11112,
+          "open_fds": 24
+        },
+        {
+          "replica": 1,
+          "rss_kib": 10980,
+          "open_fds": 23
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 2.07,
+      "waiting": 5,
+      "payment_work": 0,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 12580,
+          "open_fds": 90
+        },
+        {
+          "replica": 1,
+          "rss_kib": 12380,
+          "open_fds": 83
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 3.1,
+      "waiting": 6,
+      "payment_work": 6,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 15168,
+          "open_fds": 155
+        },
+        {
+          "replica": 1,
+          "rss_kib": 14996,
+          "open_fds": 154
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 4.13,
+      "waiting": 9,
+      "payment_work": 15,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 16808,
+          "open_fds": 219
+        },
+        {
+          "replica": 1,
+          "rss_kib": 16532,
+          "open_fds": 217
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 5.19,
+      "waiting": 14,
+      "payment_work": 8,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 18224,
+          "open_fds": 283
+        },
+        {
+          "replica": 1,
+          "rss_kib": 17976,
+          "open_fds": 280
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 6.24,
+      "waiting": 16,
+      "payment_work": 14,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 19300,
+          "open_fds": 315
+        },
+        {
+          "replica": 1,
+          "rss_kib": 19060,
+          "open_fds": 316
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 7.3,
+      "waiting": 23,
+      "payment_work": 13,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 20196,
+          "open_fds": 350
+        },
+        {
+          "replica": 1,
+          "rss_kib": 19844,
+          "open_fds": 349
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 8.35,
+      "waiting": 25,
+      "payment_work": 17,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 20976,
+          "open_fds": 382
+        },
+        {
+          "replica": 1,
+          "rss_kib": 20752,
+          "open_fds": 382
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 9.4,
+      "waiting": 30,
+      "payment_work": 17,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 21620,
+          "open_fds": 409
+        },
+        {
+          "replica": 1,
+          "rss_kib": 21460,
+          "open_fds": 408
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 10.43,
+      "waiting": 33,
+      "payment_work": 5,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 22180,
+          "open_fds": 430
+        },
+        {
+          "replica": 1,
+          "rss_kib": 22028,
+          "open_fds": 426
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 11.49,
+      "waiting": 36,
+      "payment_work": 23,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 22696,
+          "open_fds": 447
+        },
+        {
+          "replica": 1,
+          "rss_kib": 22456,
+          "open_fds": 439
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 12.54,
+      "waiting": 65,
+      "payment_work": 29,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 23064,
+          "open_fds": 460
+        },
+        {
+          "replica": 1,
+          "rss_kib": 22788,
+          "open_fds": 453
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 13.6,
+      "waiting": 69,
+      "payment_work": 23,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 23436,
+          "open_fds": 480
+        },
+        {
+          "replica": 1,
+          "rss_kib": 23136,
+          "open_fds": 467
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 14.63,
+      "waiting": 71,
+      "payment_work": 11,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 23732,
+          "open_fds": 487
+        },
+        {
+          "replica": 1,
+          "rss_kib": 23428,
+          "open_fds": 475
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 15.67,
+      "waiting": 73,
+      "payment_work": 21,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 23928,
+          "open_fds": 495
+        },
+        {
+          "replica": 1,
+          "rss_kib": 23764,
+          "open_fds": 482
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 16.71,
+      "waiting": 76,
+      "payment_work": 28,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 24136,
+          "open_fds": 499
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24056,
+          "open_fds": 495
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 17.76,
+      "waiting": 80,
+      "payment_work": 13,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 24348,
+          "open_fds": 503
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24272,
+          "open_fds": 504
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 18.79,
+      "waiting": 82,
+      "payment_work": 36,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 24500,
+          "open_fds": 505
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24472,
+          "open_fds": 506
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 19.84,
+      "waiting": 86,
+      "payment_work": 20,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 24808,
+          "open_fds": 512
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24636,
+          "open_fds": 509
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 20.88,
+      "waiting": 86,
+      "payment_work": 17,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25000,
+          "open_fds": 514
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24840,
+          "open_fds": 514
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 21.93,
+      "waiting": 92,
+      "payment_work": 24,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25120,
+          "open_fds": 518
+        },
+        {
+          "replica": 1,
+          "rss_kib": 24956,
+          "open_fds": 517
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 22.98,
+      "waiting": 94,
+      "payment_work": 8,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25280,
+          "open_fds": 520
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25096,
+          "open_fds": 520
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 24.03,
+      "waiting": 123,
+      "payment_work": 10,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25360,
+          "open_fds": 521
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25204,
+          "open_fds": 522
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 25.06,
+      "waiting": 122,
+      "payment_work": 3,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25464,
+          "open_fds": 524
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25364,
+          "open_fds": 524
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 26.09,
+      "waiting": 1,
+      "payment_work": 21,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25532,
+          "open_fds": 527
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25468,
+          "open_fds": 527
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 27.13,
+      "waiting": 5,
+      "payment_work": 2,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25644,
+          "open_fds": 529
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25564,
+          "open_fds": 529
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 28.17,
+      "waiting": 7,
+      "payment_work": 10,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25816,
+          "open_fds": 529
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25636,
+          "open_fds": 530
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 29.2,
+      "waiting": 10,
+      "payment_work": 9,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 25956,
+          "open_fds": 531
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25716,
+          "open_fds": 530
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 30.25,
+      "waiting": 15,
+      "payment_work": 14,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26004,
+          "open_fds": 533
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25788,
+          "open_fds": 531
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 31.3,
+      "waiting": 18,
+      "payment_work": 9,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26180,
+          "open_fds": 535
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25852,
+          "open_fds": 533
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 32.34,
+      "waiting": 20,
+      "payment_work": 21,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26264,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25904,
+          "open_fds": 533
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 33.37,
+      "waiting": 22,
+      "payment_work": 6,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26324,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 25972,
+          "open_fds": 534
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 34.41,
+      "waiting": 48,
+      "payment_work": 17,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26356,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26048,
+          "open_fds": 534
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 35.44,
+      "waiting": 50,
+      "payment_work": 7,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26428,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26116,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 36.48,
+      "waiting": 53,
+      "payment_work": 35,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26488,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26148,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 37.53,
+      "waiting": 56,
+      "payment_work": 10,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26524,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26208,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 38.55,
+      "waiting": 57,
+      "payment_work": 23,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26588,
+          "open_fds": 536
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26252,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 39.61,
+      "waiting": 63,
+      "payment_work": 14,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26656,
+          "open_fds": 537
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26288,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 40.66,
+      "waiting": 67,
+      "payment_work": 18,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26680,
+          "open_fds": 537
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26336,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 41.71,
+      "waiting": 68,
+      "payment_work": 32,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26752,
+          "open_fds": 538
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26356,
+          "open_fds": 536
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 42.74,
+      "waiting": 70,
+      "payment_work": 8,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26836,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26384,
+          "open_fds": 537
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 43.77,
+      "waiting": 75,
+      "payment_work": 11,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26924,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26424,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 44.81,
+      "waiting": 78,
+      "payment_work": 6,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26960,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26444,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 45.87,
+      "waiting": 102,
+      "payment_work": 13,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 26996,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26504,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 46.91,
+      "waiting": 107,
+      "payment_work": 16,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27008,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26532,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 47.97,
+      "waiting": 111,
+      "payment_work": 18,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27124,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26564,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 49.01,
+      "waiting": 115,
+      "payment_work": 12,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27148,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26556,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 50.06,
+      "waiting": 117,
+      "payment_work": 16,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27184,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26608,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 51.1,
+      "waiting": 120,
+      "payment_work": 12,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27236,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26660,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 52.14,
+      "waiting": 123,
+      "payment_work": 24,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27256,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26676,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 53.17,
+      "waiting": 2,
+      "payment_work": 3,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27276,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26696,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 54.2,
+      "waiting": 7,
+      "payment_work": 6,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27292,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26740,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 55.26,
+      "waiting": 8,
+      "payment_work": 12,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27316,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26772,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 56.29,
+      "waiting": 35,
+      "payment_work": 17,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27340,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26856,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 57.35,
+      "waiting": 41,
+      "payment_work": 12,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27344,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26888,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 58.4,
+      "waiting": 46,
+      "payment_work": 33,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27352,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26900,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 59.46,
+      "waiting": 51,
+      "payment_work": 16,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27356,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26908,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 60.51,
+      "waiting": 55,
+      "payment_work": 10,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27372,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26916,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 61.55,
+      "waiting": 0,
+      "payment_work": 23,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27376,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 26988,
+          "open_fds": 539
+        }
+      ]
+    },
+    {
+      "elapsed_seconds": 62.59,
+      "waiting": 0,
+      "payment_work": 2,
+      "api_usage": [
+        {
+          "replica": 0,
+          "rss_kib": 27380,
+          "open_fds": 539
+        },
+        {
+          "replica": 1,
+          "rss_kib": 27008,
+          "open_fds": 539
+        }
+      ]
+    }
+  ],
+  "cooldown_seconds": 10,
+  "api_usage_before": [
+    {
+      "replica": 0,
+      "rss_kib": 10552,
+      "open_fds": 15
+    },
+    {
+      "replica": 1,
+      "rss_kib": 10572,
+      "open_fds": 15
+    }
+  ],
+  "api_usage_after": [
+    {
+      "replica": 0,
+      "rss_kib": 26308,
+      "open_fds": 27
+    },
+    {
+      "replica": 1,
+      "rss_kib": 26528,
+      "open_fds": 27
+    }
+  ],
+  "injected_capture_delay_ms": 0,
+  "replica_killed_at_seconds": null
+}

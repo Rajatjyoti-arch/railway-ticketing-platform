@@ -2,21 +2,29 @@
 
 A Rust backend for railway flash sales inspired by Tatkal. Passengers can search for a journey, join a waiting room, reserve a group of seats, check out and recover their booking if the connection drops.
 
-**The central guarantee is one active owner per train, seat and route segment.** PostgreSQL enforces that guarantee across API replicas. Two passengers can reuse the same seat on non-overlapping parts of a route, and a group gets every requested seat or the transaction rolls back. [Reservation contract](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/RESERVATION_CORE.md)
+**The central guarantee is one active owner per train, seat and route segment.** PostgreSQL enforces that guarantee across API replicas. Two passengers can reuse the same seat on non-overlapping parts of a route, and a group gets every requested seat or the transaction rolls back. [Reservation contract](docs/RESERVATION_CORE.md)
 
 [Quick start](#quick-start) · [Architecture](#architecture) · [Benchmark results](#benchmark-results) · [Test and recovery evidence](#test-and-recovery-evidence)
 
-The tested implementation and benchmark fixtures are on the [booking reliability branch](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/tree/codex/booking-reliability).
+[OpenAPI reference](docs/openapi.json) · [Release verification](docs/RELEASE_VERIFICATION.md) · [Deployment profiles](docs/DEPLOYMENT.md) · [Roadmap](docs/PROJECT_PLAN.md)
+
+![Railpass passenger demo with three Delhi to Howrah trains, departure times, fares and live seat counts](docs/images/railpass.png)
 
 ## Benchmark results
 
 | Local workload | Confirmations | Arrival-to-confirmation p99 |
 | --- | ---: | ---: |
 | Disk-backed soak at 28 arrivals/s for four minutes | 6,721 / 6,721 | 2.23 s |
-| Disk-backed run at 120 arrivals/s for one minute | 7,200 / 7,200 | 2.33 s |
+| Latest disk-backed run at 120 arrivals/s for one minute | 7,201 / 7,201 | 2.349 s |
 | Overload test at 180 arrivals/s for 30 seconds | 4,768 / 4,843 started | 5.96 s |
 
-Each run used two API replicas, four trains, PostgreSQL and a k6 load generator on one laptop. The audit found **zero conflicting seat assignments and zero incomplete confirmations** in all three runs. The overload run missed 558 scheduled starts at the load generator and had 75 client errors. Latency includes queueing and mock checkout through observed confirmation. [Benchmark data](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/benchmarks/testing-sustained-2026-12-08.json) · [Verification report](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/BACKEND_TESTING_REPORT.md)
+Each run used two API replicas, four trains, PostgreSQL and k6 on one laptop. The latest run completed **14,402 search and availability reads**, then confirmed every started journey. The generator started one extra journey on the window boundary. After 721 intentional cancellations and refunds, the database held **6,480 paid bookings and 19,440 segment claims**. The audit found zero conflicting assignments or incomplete confirmations.
+
+The earlier overload run missed 558 scheduled starts and recorded 75 client failures. The soak and overload measurements used an earlier revision. These local results include queueing and simulated payments. One million stored queue entries and 16,000 live streams were separate experiments. [Latest evidence and failed trials](docs/RELEASE_VERIFICATION.md) · [Earlier results](docs/benchmarks/testing-sustained-2026-12-08.json) · [Capacity model](docs/CAPACITY.md)
+
+## Why the availability query changed
+
+On a new sale, one availability request scanned the claim index 2,000 times. Subtracting occupied seat numbers from eligible ones with SQL EXCEPT let PostgreSQL read the two sets independently. The profiled mean query time went from 196 ms in an overloaded run to 6.8 ms in the final run. PostgreSQL still checks ownership when the hold commits. [Query plans and paired measurements](docs/RELEASE_VERIFICATION.md#diagnosis-and-fix)
 
 ## Architecture
 
@@ -40,19 +48,27 @@ flowchart LR
 | **Cached availability with a database check** | Kafka events invalidate Redis entries. Availability reads can fall back to PostgreSQL. The hold transaction always checks current claims before it commits. |
 | **Railway booking rules** | General and Tatkal quotas, boarding cutoffs for overnight journeys, waitlist priority and RAC shared berths are exercised by PostgreSQL tests. |
 
-[Design rationale](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/DESIGN_EVIDENCE.md) · [Tatkal and RAC rules](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/TATKAL_QUOTA.md)
+[Design rationale](docs/DESIGN_EVIDENCE.md) · [Tatkal and RAC rules](docs/TATKAL_QUOTA.md)
 
 ## Quick start
 
-Use a Linux development environment with Git, Rust, CMake, a C/C++ toolchain, zlib development headers, curl, Python 3 and Docker Compose or Podman Compose. The demo uses local bearer sessions and mock payments. PostgreSQL is the only service required for this flow.
+### Try a complete booking
 
-### Start the database
+On Linux, install Git, Rust, CMake, a C/C++ toolchain, zlib development headers, Python 3 and PostgreSQL 17 server tools. Ensure `initdb`, `postgres` and `pg_isready` are on PATH. Run as an ordinary user.
 
 ```sh
-git clone --branch codex/booking-reliability \
-  https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
+git clone https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
 cd railway-ticketing-platform
+python3 scripts/demo-local.py
+```
 
+Open [Railpass](http://127.0.0.1:8080/). Choose a train, hold seats and complete mock checkout. **My trips** shows the booking, cancellation and refund status. Try the evening service for live admission. The launcher starts a private temporary database with seven days of synthetic trains. Ctrl+C stops the demo and discards its data. [Browser regression and waitlist walkthrough](docs/LOCAL_DEVELOPMENT.md#passenger-demo)
+
+### Run the API with Compose
+
+For persistent local data, use Docker Compose or Podman Compose, curl and Python 3. From the repository root, start PostgreSQL.
+
+```sh
 podman-compose up -d postgres
 podman-compose ps
 ```
@@ -64,7 +80,7 @@ export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/r
 cargo run --locked -p railway-api
 ```
 
-### Book two seats
+### Book two seats with curl
 
 Open a second terminal in the repository root. Wait for readiness before seeding the demo train.
 
@@ -93,17 +109,19 @@ Repeat the checkout request to read the same payment attempt. The worker advance
 
 ### Run the event pipeline
 
-The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Prometheus and Grafana. The guide covers topic creation, the outbox relay, the availability projector, and operating a sale with live queue updates. [Local development guide](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/LOCAL_DEVELOPMENT.md#run-the-event-pipeline)
+The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Prometheus and Grafana. The guide covers topic creation, the outbox relay, the availability projector, and operating a sale with live queue updates. [Local development guide](docs/LOCAL_DEVELOPMENT.md#run-the-event-pipeline)
 
 ## Test and recovery evidence
 
 | Check | Observed behavior |
 | --- | --- |
-| **39 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, retries, expiry, quota release and waitlist order. |
+| **46 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
-| **Kubernetes smoke** | Replaced an API replica and verified service routing in a disposable kind cluster. |
+| **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |
+| **Kubernetes and KEDA** | Replaced an API replica, kept a paid booking across rollout and rollback, scaled the API and Kafka projectors and recovered the Redis projection in kind. |
+| **Writer reroute** | Shut down the primary, verified WAL replay, established a replacement synchronous standby and accepted a fresh write without restarting the API. |
 
-[GitHub CI run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48032363897) · [Kubernetes smoke run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/48031929392) · [Testing commands](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/BACKEND_TESTING.md) · [Operations runbook](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/OPERATIONS.md)
+[GitHub CI run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122968585) · [Kubernetes smoke run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122967632) · [Testing commands](docs/BACKEND_TESTING.md) · [Operations runbook](docs/OPERATIONS.md)
 
-**Project status.** The booking backend, mock checkout, local recovery drills and Kubernetes smoke are implemented. Hosted deployment, real sign-in, a live payment provider and recovery across independent hosts remain open. [Project plan](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/blob/codex/booking-reliability/docs/PROJECT_PLAN.md)
+**Project status.** Railpass runs locally. Default API mode excludes the passenger demo and guest issuer. The [AWS backup vault](ops/terraform/README.md) has passed Terraform tests using a mock provider. Hosted infrastructure, independent-host recovery, real sign-in, live payments and operational sign-off remain [release gates](docs/PROJECT_PLAN.md#remaining-release-gates-in-order).

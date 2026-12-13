@@ -1,0 +1,296 @@
+{
+  "date_local": "2026-12-13",
+  "baseline_version": "7406775",
+  "final_version": "3cd86e9",
+  "host": {
+    "physical_hosts": 1,
+    "cpu": "Intel Core i7-1360P",
+    "storage": "btrfs",
+    "postgres": "17.12",
+    "api_replicas": 2,
+    "load_generator": "k6, same host"
+  },
+  "workload": {
+    "trains": 4,
+    "seats_per_train": 2000,
+    "rate_per_second": 120,
+    "duration_seconds": 60,
+    "global_grants_per_second": 128,
+    "grants_per_train_per_second": 32,
+    "peers": 128,
+    "accounts_including_boundary": 7601,
+    "cooldown_seconds": 10
+  },
+  "runs": [
+    {
+      "variant": "original, LLVM unavailable at audit",
+      "accepted": false,
+      "audit_completed": false,
+      "journeys": {
+        "iterations": 5586,
+        "confirmed": 4935,
+        "journey_failed": 651,
+        "dropped_iterations": 1614,
+        "inventory_unavailable": 0,
+        "mixed_reads_ok": 7278,
+        "shed_requests": 34473,
+        "inventory_busy_retries": 398
+      },
+      "confirmation_ms": {
+        "med": 4632,
+        "p(95)": 10158.399999999998,
+        "p(99)": 11379.439999999999,
+        "max": 13673
+      },
+      "hold_ms": {
+        "med": 96.610143,
+        "p(95)": 296.32317625,
+        "p(99)": 452.8956546999998,
+        "max": 665.232017
+      },
+      "audit": null,
+      "audit_failure": "PostgreSQL could not load libLLVM.so.19.1 during summary audit. No inventory conclusion."
+    },
+    {
+      "variant": "profiled baseline",
+      "accepted": false,
+      "audit_completed": true,
+      "journeys": {
+        "iterations": 6306,
+        "confirmed": 5917,
+        "journey_failed": 389,
+        "dropped_iterations": 895,
+        "inventory_unavailable": 0,
+        "mixed_reads_ok": 8477,
+        "shed_requests": 26458,
+        "inventory_busy_retries": 460
+      },
+      "confirmation_ms": {
+        "max": 13462,
+        "med": 2963.5,
+        "p(95)": 7361.75,
+        "p(99)": 8655.75
+      },
+      "hold_ms": {
+        "med": 83.156497,
+        "p(95)": 245.957625,
+        "p(99)": 341.09009559999953,
+        "max": 518.866136
+      },
+      "audit": {
+        "registered": 6306,
+        "redeemed": 6061,
+        "bookings": 6061,
+        "confirmed_tickets": 5350,
+        "cancelled": 576,
+        "refunded": 576,
+        "invalid_booking_payment_pairs": 135,
+        "booking_payment_state_pairs": {
+          "CANCELLED/REFUNDED": 576,
+          "HELD/NO_PAYMENT": 135,
+          "CONFIRMED/PAID": 5350
+        },
+        "paid": 5350,
+        "claims": 16455,
+        "outbox": 12563,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "availability_query": {
+        "calls": 2173,
+        "total_ms": 426260,
+        "mean_ms": 196.162
+      }
+    },
+    {
+      "variant": "deadline first, correlated exclusion",
+      "accepted": false,
+      "audit_completed": true,
+      "journeys": {
+        "iterations": 6091,
+        "confirmed": 5735,
+        "journey_failed": 356,
+        "dropped_iterations": 1110,
+        "inventory_unavailable": 0,
+        "mixed_reads_ok": 6654,
+        "shed_requests": 31758,
+        "inventory_busy_retries": 412
+      },
+      "confirmation_ms": {
+        "p(95)": 9551,
+        "p(99)": 11025.200000000003,
+        "max": 15016,
+        "med": 2435
+      },
+      "hold_ms": {
+        "p(99)": 390.88776940000054,
+        "max": 702.502099,
+        "med": 64.005795,
+        "p(95)": 255.74308100000002
+      },
+      "audit": {
+        "registered": 6091,
+        "redeemed": 5889,
+        "bookings": 5889,
+        "confirmed_tickets": 5176,
+        "cancelled": 565,
+        "refunded": 565,
+        "invalid_booking_payment_pairs": 148,
+        "booking_payment_state_pairs": {
+          "CANCELLED/REFUNDED": 565,
+          "CONFIRMED/PAID": 5176,
+          "HELD/NO_PAYMENT": 148
+        },
+        "paid": 5176,
+        "claims": 15972,
+        "outbox": 12195,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "availability_query": {
+        "calls": 564,
+        "total_ms": 456276,
+        "mean_ms": 808.999
+      }
+    },
+    {
+      "variant": "set difference",
+      "accepted": true,
+      "audit_completed": true,
+      "journeys": {
+        "iterations": 7201,
+        "confirmed": 7201,
+        "journey_failed": 0,
+        "dropped_iterations": 0,
+        "inventory_unavailable": 0,
+        "mixed_reads_ok": 14402,
+        "shed_requests": 0,
+        "inventory_busy_retries": 79
+      },
+      "confirmation_ms": {
+        "med": 1298,
+        "p(95)": 2131,
+        "p(99)": 2398,
+        "max": 3574
+      },
+      "hold_ms": {
+        "p(95)": 42.758833,
+        "p(99)": 61.38653,
+        "max": 182.823958,
+        "med": 17.260023
+      },
+      "audit": {
+        "registered": 7201,
+        "redeemed": 7201,
+        "bookings": 7201,
+        "confirmed_tickets": 6480,
+        "cancelled": 721,
+        "refunded": 721,
+        "invalid_booking_payment_pairs": 0,
+        "booking_payment_state_pairs": {
+          "CANCELLED/REFUNDED": 721,
+          "CONFIRMED/PAID": 6480
+        },
+        "paid": 6480,
+        "claims": 19440,
+        "outbox": 15123,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "availability_query": {
+        "calls": 7201,
+        "total_ms": 51436,
+        "mean_ms": 7.143
+      }
+    },
+    {
+      "variant": "set difference with read gate",
+      "accepted": true,
+      "audit_completed": true,
+      "journeys": {
+        "iterations": 7201,
+        "confirmed": 7201,
+        "journey_failed": 0,
+        "dropped_iterations": 0,
+        "inventory_unavailable": 0,
+        "mixed_reads_ok": 14402,
+        "shed_requests": 0,
+        "inventory_busy_retries": 89
+      },
+      "confirmation_ms": {
+        "med": 1294,
+        "p(95)": 2119,
+        "p(99)": 2349,
+        "max": 4902
+      },
+      "hold_ms": {
+        "max": 113.189126,
+        "med": 16.032986,
+        "p(95)": 41.040879,
+        "p(99)": 60.222854
+      },
+      "audit": {
+        "registered": 7201,
+        "redeemed": 7201,
+        "bookings": 7201,
+        "confirmed_tickets": 6480,
+        "cancelled": 721,
+        "refunded": 721,
+        "invalid_booking_payment_pairs": 0,
+        "booking_payment_state_pairs": {
+          "CANCELLED/REFUNDED": 721,
+          "CONFIRMED/PAID": 6480
+        },
+        "paid": 6480,
+        "claims": 19440,
+        "outbox": 15123,
+        "incomplete_confirmations": 0,
+        "conflicting_histories": 0
+      },
+      "availability_query": {
+        "calls": 7201,
+        "total_ms": 48935,
+        "mean_ms": 6.796
+      }
+    }
+  ],
+  "paired_query_check": {
+    "rows_per_train": 2000,
+    "occupied_per_train": 400,
+    "observed_free_each_time": 1600,
+    "timing": "PostgreSQL EXPLAIN ANALYZE, generic plan, warm data, ms",
+    "settings": "jit=off, temporary seat/claim tables, five alternating pairs per phase",
+    "before_analyze_ms": {
+      "original": [
+        3.732,
+        3.454,
+        3.094,
+        3.682,
+        4.102
+      ],
+      "final": [
+        3.437,
+        2.668,
+        2.344,
+        2.434,
+        2.257
+      ]
+    },
+    "after_analyze_ms": {
+      "original": [
+        2.619,
+        3.06,
+        2.658,
+        1.579,
+        3.405
+      ],
+      "final": [
+        4.392,
+        2.358,
+        1.552,
+        1.963,
+        1.492
+      ]
+    }
+  }
+}

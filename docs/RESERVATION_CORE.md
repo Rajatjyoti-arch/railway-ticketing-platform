@@ -8,14 +8,16 @@ A train run identifies a service and its origin departure date. Stops are zero-i
 
 `seat_segment_claims` has a primary key on `(run_id, seat_no, segment)`. This database constraint, not a cache or in-process lock, arbitrates competing allocations. Seat assignments remain in `booking_seats` after cancellation/expiry for audit. The allocation transaction inserts the booking, all assignments and claims, and an outbox event together. Failed partial claims roll back. The service makes up to four attempts when another transaction takes a candidate seat. Exhausted contention returns `409 inventory_busy` with `Retry-After: 1`. The original key and unconsumed admission grant can be retried. A request with no eligible allocation returns `409 inventory_unavailable`.
 
-Each successful hold gets 120 seconds using database wall time after acquiring claims. The transaction commit establishes ownership; the hold deadline remains authoritative if a response is delayed. The first allocator selects the lowest suitable seat numbers. Seat preferences, adjacency, fairness, and high-contention optimization are not implemented.
+Each successful hold gets up to 120 seconds using database wall time after acquiring claims. The boarding cutoff can shorten this deadline. The transaction commit establishes ownership; the hold deadline remains authoritative if a response is delayed. The allocator selects the lowest suitable seat numbers after checking waitlist priority. It makes no guarantee of adjacent seats or individual seat preferences.
 
 ## Commands and responses
 
 | Method and path | Behavior |
 | --- | --- |
 | `GET /health/live` | Process liveness; no database dependency |
-| `GET /health/ready` | Executes a database query |
+| `GET /health/ready` | Checks for a writable primary within 500 ms, including pool acquisition |
+| `GET /v1/me/trips` | Returns the owner’s latest 20 bookings with payment state and latest 20 active waiting entries in one snapshot |
+| `DELETE /v1/session` | Revokes the current bearer token without revoking sibling sessions |
 | `POST /v1/holds` | Creates or replays a hold; requires a bearer session and `Idempotency-Key` |
 | `GET /v1/bookings/{id}` | Current booking and historical seat assignments, scoped to identity |
 | `POST /v1/bookings/{id}/cancel` | Cancels once; repeated cancellation cannot release another booking's claims |
@@ -41,7 +43,7 @@ Each API replica runs an expiry worker that processes up to 100 due holds per se
 
 The internal `confirm` operation is available to internal reservation code. It has **no public HTTP endpoint**. It locks the booking, checks a fresh `clock_timestamp()` after any lock wait, verifies the claim count, and confirms without releasing inventory. An overdue hold becomes expired and cannot be confirmed, even if the sweeper has not run. Repeated confirmation is idempotent. Cancellation and expiry use the same booking row as their serialization boundary.
 
-Mock checkout serializes settlement and cancellation on the booking row. Ordinary cancellation of a confirmed booking closes at the boarding stop's cutoff and returns `409 cancellation_closed`. A retry after cutoff returns a cancellation that already committed. Cancelling a paid booking before cutoff releases its claims and records a refund obligation within one transaction. The mock provider and refund policy are described in the README.
+Mock checkout serializes settlement and cancellation on the booking row. Ordinary cancellation of a confirmed booking closes at the boarding stop's cutoff and returns `409 cancellation_closed`. A retry after cutoff returns a cancellation that already committed. Cancelling a paid booking before cutoff releases its claims and records a refund obligation within one transaction. See the [payment and refund policy](INTEGRATIONS.md#payments) and [complete HTTP contract](openapi.json).
 
 ## Transactions and failure boundary
 

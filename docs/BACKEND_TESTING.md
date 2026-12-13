@@ -1,5 +1,7 @@
 # Backend correctness, security and recovery testing
 
+See [13 December verification](RELEASE_VERIFICATION.md) for the latest mixed workload, query changes, browser checks and deployment evidence.
+
 Use this guide to decide whether a change is safe to release and what evidence is still missing. The strongest ticketing test follows one passenger from queue entry through payment, interrupts the journey at a known point, and reconciles what the passenger saw with the seat claims and payment ledger. Passing tests establish confidence for the workloads, failure windows and environments exercised. They cannot establish that the service is bug-free.
 
 ## Implementation status
@@ -134,7 +136,7 @@ Test alerts as behaviors. Deliberately pause the fixture relay, observe the olde
 
 ## Running the existing checks
 
-From the repository root, use the Rust toolchain and native build prerequisites in the README. The integration and smoke commands need a disposable database where the test user can create schemas and run migrations. The smoke script seeds demo inventory in its configured database. The existing CI workflow provisions the services and specifies the required environment. [Local setup](../README.md#start-the-database) · [CI workflow](../.github/workflows/ci.yml)
+From the repository root, use the Rust toolchain and native build prerequisites in the README. The integration and smoke commands need a disposable database where the test user can create schemas and run migrations. The smoke script seeds demo inventory in its configured database. The existing CI workflow provisions the services and specifies the required environment. [Local setup](LOCAL_DEVELOPMENT.md#start-the-database) · [CI workflow](../.github/workflows/ci.yml)
 
 **Each change.** Run the workspace checks, then explicitly include the database tests marked ignored by the ordinary workspace command.
 
@@ -150,7 +152,7 @@ cargo build -p railway-api --locked
 python3 scripts/checkout-smoke.py
 ```
 
-**Event pipeline and alert changes.** Start the disposable Redis and Kafka-compatible broker, export REDIS_URL and KAFKA_BROKERS for those instances, and keep DATABASE_URL set. The rule examples require promtool. [Event pipeline setup](../README.md#run-the-event-pipeline)
+**Event pipeline and alert changes.** Start the disposable Redis and Kafka-compatible broker, export REDIS_URL and KAFKA_BROKERS for those instances, and keep DATABASE_URL set. The rule examples require promtool. [Event pipeline setup](LOCAL_DEVELOPMENT.md#run-the-event-pipeline)
 
 ```sh
 cargo test -p railway-api --lib stale_fill --locked -- --ignored

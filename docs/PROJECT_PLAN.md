@@ -1,8 +1,32 @@
-# Railway ticketing platform: project plan
+# Railway ticketing platform · delivery plan
+
+## Release map · 13 December 2026
+
+The local deliverable is a runnable passenger demo, the reservation API, failure drills, deployment artifacts and reproducible acceptance tests. The original milestones below explain the design. Use this table for the current release decision.
+
+| Milestone | Delivered | Evidence |
+| --- | --- | --- |
+| 0 · Foundation | Locked Rust workspace, private development stack, CI, one-command local demo | [Setup](LOCAL_DEVELOPMENT.md) |
+| 1 · Reservation core | Atomic group claims, idempotent replay, boarding and cancellation deadlines | [Safety boundary](RESERVATION_CORE.md) |
+| 2 · Mock payments | Signed notifications, leases, late refunds, exponential retry, circuit recovery, manual-review alert | [Payment policy](INTEGRATIONS.md) |
+| 3 · Events | Versioned Kafka outbox, replay-safe Redis invalidation, quarantine and rebuild | [Event pipeline](LOCAL_DEVELOPMENT.md#run-the-event-pipeline) |
+| 4 · Admission | Durable scoped tickets, global and train budgets, SSE reconnect and proof-of-work support | [Queue operations](LOCAL_DEVELOPMENT.md#operate-a-flash-sale) |
+| 5 · Measurement | Disk load, forced transport and storage faults, history and consistency audits | [Current results](RELEASE_VERIFICATION.md) · [Earlier drills](BACKEND_TESTING_REPORT.md) |
+| 6 · Release and recovery | Local writer reroute, PITR, kind with KEDA, Argo CD release renderer and tested Terraform backup policy | [Deployment](DEPLOYMENT.md) · [Recovery](RECOVERY.md) · [Vault](../ops/terraform/README.md) |
+| 7 · Railway rules | Segment reuse, General and Tatkal, RAC, FIFO waitlist promotion | [Rules](TATKAL_QUOTA.md) |
+| 8 · Handoff | Passenger journey with browser recovery, OpenAPI, runbooks, load evidence | [Demo](../README.md#quick-start) · [API contract](openapi.json) · [Improvement decisions](IMPROVEMENTS.md) |
+
+### Remaining release gates in order
+
+1. **Private staging.** Establish an approved AWS account and budget, network boundaries, least-privilege roles, secret storage, signed image promotion and an isolated database. Verify an Argo CD sync and rollback, edge TLS and access restrictions. Keep the guest issuer and synthetic timetable disabled. The current Terraform root provisions only the backup vault.
+2. **Independent recovery.** Exercise a failed machine and a partition with an external fencing mechanism. Restore from off-host WAL and base backups, verify the writer endpoint and check every acknowledged payment, claim and event. Measure detection, recovery and data loss. Abort promotion on uncertain ownership.
+3. **Identity and money.** Select identity and hosted payment test tenants. Verify account linking, key rotation and revocation, capture and settlement totals, duplicate notifications, late refunds and reconciliation with an independent ledger. Keep real funds disabled until sign-off.
+4. **Operational readiness.** Use separate generators and representative data to set an admission budget per release. Test the hosted edge, a long soak and failure headroom. Verify alert routing, responder permissions, recovery targets and a rollback with the on-call team.
+5. **Public experience.** Approve accurate operator contact, privacy, terms, support delivery and consent. Complete public indexing and accessibility checks on the chosen domain. The [launch checklist](LAUNCH_CHECKLIST.md) tracks conditional requirements and evidence.
 
 ## Goal and scope
 
-Build a production-minded backend for a flash-sale railway reservation system. The project's central claim will be **no conflicting seat allocations within a stated failure model**. Throughput and latency claims will come from reproducible tests, not the technology choices alone.
+Build a production-minded backend for a flash-sale railway reservation system. The project's central claim is **no conflicting seat allocations within a stated failure model**. Throughput and latency claims will come from reproducible tests, not the technology choices alone.
 
 The long-term workload to investigate is one million users in a waiting room during a ticket release. Waiting sessions, requests per second, admitted booking attempts, successful bookings, and passenger tickets are different metrics and must be reported separately. The system must shed or queue excess demand rather than assume unlimited database or payment capacity.
 
@@ -15,7 +39,7 @@ This is an independent educational design inspired by high-demand ticketing. It 
 - A passenger has one seat for the entire interval from boarding to destination; seats can be reused for non-overlapping intervals.
 - A reservation may contain one to six passengers; the first implementation allocates the complete group or none of it.
 - Authenticated booking, temporary holds, mock payment, confirmation, expiration, and cancellation.
-- One simple inventory policy initially. Waitlist, quotas, RAC, and more elaborate allocation rules are later milestones with explicitly defined semantics.
+- General and Tatkal inventory, FIFO waitlist offers, and a dedicated shared-berth coach for RAC.
 - One write region initially. Search and availability may be stale; successful holds and booking status use durable authoritative state.
 
 External payment, real passenger data, regulatory compliance, and production operations are outside the initial scope. Until they are addressed and validated, the project is a prototype rather than a production-ready ticketing service.
@@ -24,7 +48,7 @@ External payment, real passenger data, regulatory compliance, and production ope
 
 1. **Postgres owns allocations.** For every `(train run, seat, segment)`, at most one active claim may exist. Durable database constraints enforce this invariant even when requests, workers, or caches race.
 2. **The reservation operation has one transactional boundary.** Booking state, all required seat-segment claims, idempotency result, and outbox record commit together where applicable. External services are never called while the transaction is open.
-3. **Redis is an accelerator.** Its cached search results and seat candidates can be stale; losing Redis must not erase or create authoritative reservations. Redis TTL notifications do not decide hold expiration.
+3. **Redis is an accelerator.** Its cached availability counts can be stale; losing Redis must not erase or create authoritative reservations. Redis TTL notifications do not decide hold expiration.
 4. **Kafka distributes committed events.** A transactional outbox bridges Postgres and Kafka. Consumers deduplicate and handle replay; Kafka does not make external database or payment effects automatically exactly once.
 5. **Payment and booking are related state machines.** Unknown payment outcomes are reconciled; a late successful payment after release creates a refund obligation instead of resurrecting a booking.
 6. **Admission protects the system.** A waiting room enforces global and per-inventory budgets. Signed tokens are scoped and replay-controlled; signatures alone are insufficient.
@@ -44,7 +68,7 @@ External payment, real passenger data, regulatory compliance, and production ope
 
 The [launch checklist](LAUNCH_CHECKLIST.md) tracks acceptance for the backend, passenger frontend, identity and payments, and hosted deployment. Use its relevant section when each phase starts.
 
-## Milestones
+## Original milestones and historical progress
 
 Every milestone requires runnable documentation and meaningful checks. Keep unfinished behavior explicit. Estimates and throughput objectives are provisional until tested on documented hardware.
 
@@ -198,8 +222,8 @@ Pin compatible dependency and container versions during implementation. Validate
 
 ## Open decisions and constraints
 
-- Cloud provider, cloud budget, and supported failure/recovery objectives remain undecided.
-- Final hold length, payment grace period, queue fairness policy, passenger limits, and cancellation behavior need product decisions and tests.
+- AWS is the candidate for staging. Cloud budget, final topology and supported recovery objectives remain open.
+- Local policy uses a 120-second hold capped at the boarding cutoff. General groups have up to six passengers and Tatkal groups up to four. Revalidate the simulated cancellation and refund policies with the operator before launch.
 - Local resource limits may require running only the dependencies needed by the current milestone. Large-scale benchmarks require appropriately sized infrastructure and load generators.
 - Treat account credentials, secrets, passenger information, and payment data as sensitive. Use test fixtures and mock providers; never commit credentials.
 - Partitioning a Postgres table does not distribute writes across database servers. Design constraints and partition keys together; benchmark before adding shards.
