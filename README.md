@@ -54,7 +54,7 @@ flowchart LR
 
 ### Try a complete booking
 
-On Linux, install Git, Rust, CMake, a C/C++ toolchain, zlib development headers, Python 3 and PostgreSQL 17 server tools. Ensure `initdb`, `postgres` and `pg_isready` are on PATH. Run as an ordinary user.
+On Linux, install Git, Rust, CMake, a C/C++ toolchain, zlib development headers, Node.js 22, Python 3 and PostgreSQL 17 server tools. Ensure `initdb`, `postgres` and `pg_isready` are on PATH. Run as an ordinary user.
 
 ```sh
 git clone https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
@@ -62,7 +62,7 @@ cd railway-ticketing-platform
 python3 scripts/demo-local.py
 ```
 
-Open [Railpass](http://127.0.0.1:8080/). Choose a train, hold seats and complete mock checkout. **My trips** shows the booking, cancellation and refund status. Try the evening service for live admission. The launcher starts a private temporary database with seven days of synthetic trains. Ctrl+C stops the demo and discards its data. [Browser regression and waitlist walkthrough](docs/LOCAL_DEVELOPMENT.md#passenger-demo)
+Open [Railpass](http://127.0.0.1:8080/). Choose a train, sign up or continue as a guest, name the passengers and complete a simulated payment. **My trips** shows the booking, cancellation and refund status. Try the evening service for live admission. The launcher starts a private temporary database with seven days of synthetic trains. Ctrl+C stops the demo and discards its data. [Browser regression and waitlist walkthrough](docs/LOCAL_DEVELOPMENT.md#passenger-demo)
 
 ### Run the API with Compose
 
@@ -100,6 +100,10 @@ BOOKING_ID=$(
     python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
 )
 
+curl --fail-with-body --silent --show-error -X PUT "$API/v1/bookings/$BOOKING_ID/travellers" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"travellers":[{"name":"Asha Rao","age":31},{"name":"Dev Rao","age":4}]}' > /dev/null
+
 curl --fail-with-body --silent --show-error -X POST \
   -H "Authorization: Bearer $TOKEN" "$API/v1/bookings/$BOOKING_ID/checkout" |
   python3 -m json.tool
@@ -115,7 +119,7 @@ The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Pro
 
 | Check | Observed behavior |
 | --- | --- |
-| **49 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
+| **53 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
 | **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |

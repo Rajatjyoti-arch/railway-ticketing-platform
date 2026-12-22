@@ -21,6 +21,7 @@ pub(crate) fn routes() -> Router<Reservations> {
     Router::new()
         .route("/v1/admin/overview", get(overview))
         .route("/v1/admin/trains", post(create_train))
+        .route("/v1/admin/fares", get(fares))
         .route("/v1/admin/fares/{class}", put(set_fare))
         .route("/v1/admin/tatkal-eligibility", post(allow_tatkal))
 }
@@ -257,6 +258,16 @@ pub(crate) struct Fare {
     base_minor: i32,
     per_km_minor: i32,
     tatkal_percent: i32,
+}
+
+async fn fares(State(service): State<Reservations>) -> Result<Json<Value>, ApiError> {
+    let result = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_object_agg(travel_class,to_jsonb(f)-'travel_class'),'{}') FROM class_fares f",
+    )
+    .fetch_one(service.pool())
+    .await
+    .map_err(Error::from)?;
+    Ok(Json(result))
 }
 
 async fn set_fare(

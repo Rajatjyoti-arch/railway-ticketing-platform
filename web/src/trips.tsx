@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, change, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
+import { readTravellers, TravellerFields } from "./book";
+import { classes, day, people, quotas, rupees, status, time } from "./format";
+import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
+
+const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
+  trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
+
+export function TripList() {
+  const { profile, stations, expire } = useSite();
+  const [data, setData] = useState<Trips | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const action = useAction();
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const load = useCallback(() => api<Trips>("/v1/me/trips").then(next => { setData(next); setError(null); }, (cause: ApiError) => {
+    if (cause.status === 401) expire();
+    setError(cause);
+  }), [expire]);
+  useEffect(() => { if (profile) void load(); }, [profile, load]);
+  const active = data && (data.waiting.length > 0 || data.bookings.some(b => b.state === "HELD" || settling(b)));
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, 5000);
+    return () => clearInterval(timer);
+  }, [active, load]);
+  if (!profile) return <SignInFirst next="/trips" />;
+  const station = (code: string | null) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
+  return <div className="page">
+    <PageTitle page="My trips">My trips</PageTitle>
+    {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
+    <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
+    <Problem error={action.error} />
+    {!data && !error && <div className="loading" aria-hidden="true"><i /><i /></div>}
+    {data && !data.waiting.length && !data.bookings.length && <div className="empty"><p>You have no trips yet.</p>
+      <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>}
+    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id}>
+      <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
+        <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
+        <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
+      <p className="tag wait">Waiting with ticket {entry.ticket}</p>
+      {leaving === entry.id
+        ? <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
+            await api(`/v1/waitlist/${entry.id}/cancel`, { method: "POST" });
+            setLeaving(null);
+            await load();
+          })}>Give up my place</button><button type="button" autoFocus onClick={() => setLeaving(null)}>Keep waiting</button></div>
+        : <button type="button" onClick={() => setLeaving(entry.id)} aria-label={`Leave waitlist for ${station(entry.origin)} to ${station(entry.destination)}`}>Leave waitlist</button>}
+    </li>)}</ul></>}
+    {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{data.bookings.map(trip => {
+      const now = status(trip);
+      return <li key={trip.id}>
+        <div><h3><Link href={`/trip/${trip.id}`}>{station(trip.origin)} to {station(trip.destination)}</Link></h3>
+          <p>{trip.service_name ?? trip.service_code}, {trip.departure_at ? `${day(trip.departure_at)} at ${time(trip.departure_at)}` : day(`${trip.origin_date}T12:00:00+05:30`)}</p>
+          <p>{people(trip.passengers)}, {classes[trip.class]}{trip.pnr && `, PNR ${trip.pnr}`}</p></div>
+        <p className={`tag ${now.tone}`}>{now.text}</p>
+      </li>;
+    })}</ul></>}
+  </div>;
+}
+
+export function SignInFirst({ next }: { next: string }) {
+  return <div className="page narrow"><PageTitle page="Sign in">Sign in to continue</PageTitle>
+    <p>Your trips are linked to your account.</p>
+    <button type="button" className="primary" onClick={() => go(`/sign-in?next=${encodeURIComponent(next)}`)}>Sign in or create an account</button></div>;
+}
+
+export function Trip({ id }: { id: string }) {
+  const { profile, stations, expire } = useSite();
+  const [view, setView] = useState<{ booking: Booking; trip: TripBooking | undefined; skew: number } | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const action = useAction();
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const load = useCallback(async () => {
+    try {
+      // Sequential, so the payment shown is never older than the booking.
+      const booking = await api<Booking>(`/v1/bookings/${id}`);
+      const trips = await api<Trips>("/v1/me/trips");
+      setView({ booking, trip: trips.bookings.find(t => t.id === id), skew: Date.parse(trips.as_of) - Date.now() });
+      setError(null);
+    } catch (cause) {
+      const failure = cause as ApiError;
+      if (failure.status === 401) expire();
+      setError(failure);
+    }
+  }, [id, expire]);
+  useEffect(() => { if (profile) void load(); }, [profile, load]);
+  const waiting = view?.trip && (settling(view.trip) || (view.trip.state === "HELD" && view.trip.payment !== null));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => void load(), 1200);
+    return () => clearInterval(timer);
+  }, [waiting, load]);
+
+  if (!profile) return <SignInFirst next={`/trip/${id}`} />;
+  if (!view) return <div className="page narrow"><PageTitle page="Trip">{error?.status === 404 ? "Trip not found" : "Your trip"}</PageTitle>
+    {error?.status === 404 ? <><p>This booking does not exist, or it belongs to another account.</p>
+      <button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></>
+      : <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>}</div>;
+
+  const { booking, trip } = view;
+  const station = (code: string | null | undefined) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
+  const now = status(trip ?? { state: booking.state, payment: null });
+  const payable = booking.state === "HELD" && !trip?.payment;
+  const named = booking.travellers.length === booking.passengers;
+  const total = trip?.amount_minor ?? booking.fare_minor ?? booking.passengers * 10000;
+  const act = (kind: "checkout" | "cancel") => void action.run(async () => {
+    try { await change(id, kind); } finally { setConfirming(false); await load(); }
+  });
+  const heading = booking.state === "CONFIRMED" ? "You are booked" : payable ? (named ? "Pay to confirm your seats" : "Add passenger details") : now.text;
+
+  return <div className="page narrow">
+    <Link href="/trips" className="back">Back to my trips</Link>
+    <PageTitle page={heading}>{heading}</PageTitle>
+    <div role="status">{waiting && <p className="progress">{booking.state === "HELD" ? "Confirming your payment. This usually takes a few seconds." : "Your refund is being processed."}</p>}</div>
+    {payable && <Countdown until={Date.parse(booking.expires_at) - view.skew} onEnd={load} />}
+    <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
+    <Problem error={action.error} />
+
+    <article className={`ticket ${now.tone}`} aria-label="Ticket">
+      <header>
+        <div><h2>{trip?.service_name ?? trip?.service_code ?? "Train"}</h2>{trip && <p>{trip.service_code}</p>}</div>
+        {booking.pnr ? <p className="pnr"><span>PNR</span><b>{booking.pnr.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")}</b></p> : <p className={`tag ${now.tone}`}>{now.text}</p>}
+      </header>
+      {trip && <ol className="stops">
+        <li><b>{trip.departure_at ? time(trip.departure_at) : ""}</b><span>{station(trip.origin)}{trip.departure_at && <small>{day(trip.departure_at)}</small>}</span></li>
+        <li><b>{trip.destination_at ? time(trip.destination_at) : ""}</b><span>{station(trip.destination)}{trip.destination_at && <small>{day(trip.destination_at)}</small>}</span></li>
+      </ol>}
+      {named && !editing && <table><caption className="visually-hidden">Passengers</caption>
+        <thead><tr><th scope="col">Passenger</th><th scope="col">Age</th><th scope="col">{booking.shared_berth ? "Shared place" : "Seat"}</th></tr></thead>
+        <tbody>{booking.travellers.map((person, i) => <tr key={i}><td>{person.name}</td><td>{person.age}</td><td>{booking.seat_numbers[i]}</td></tr>)}</tbody></table>}
+      <dl>
+        <div><dt>Class</dt><dd>{classes[booking.class]}, {quotas[booking.quota]}</dd></div>
+        {!named && <div><dt>Seats</dt><dd>{booking.seat_numbers.join(", ")}</dd></div>}
+        <div className="total"><dt>Total fare</dt><dd>{rupees(total)}</dd></div>
+      </dl>
+    </article>
+
+    {payable && (!named || editing) && <form onSubmit={event => {
+      event.preventDefault();
+      const travellers = readTravellers(event.currentTarget, booking.passengers);
+      void action.run(async () => { await saveTravellers(id, travellers); setEditing(false); await load(); });
+    }}>
+      <TravellerFields count={booking.passengers} initial={booking.travellers} busy={action.busy} />
+      <button className="primary" disabled={action.busy}>Save passengers</button>
+    </form>}
+    {payable && named && !editing && <>
+      <p className="notice">Payments are simulated. No card is needed and no money moves.</p>
+      <div className="actions">
+        <button type="button" className="primary" disabled={action.busy} onClick={() => act("checkout")}>Pay {rupees(total)}</button>
+        <button type="button" disabled={action.busy} onClick={() => setEditing(true)}>Edit passengers</button>
+      </div></>}
+    {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}
+    {(payable || booking.state === "CONFIRMED") && (confirming
+      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : "Your seats will be released and your simulated payment refunded. You cannot undo this."}</p>
+        <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
+          <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
+      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => setConfirming(true)}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
+    {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
+  </div>;
+}
+
+function Countdown({ until, onEnd }: { until: number; onEnd: () => Promise<void> }) {
+  const [left, setLeft] = useState(() => until - Date.now());
+  const finished = useRef(false);
+  useEffect(() => {
+    finished.current = false;
+    const tick = () => {
+      const next = until - Date.now();
+      setLeft(next);
+      // Ask the server once the hold is over. It decides, not this clock.
+      if (next <= -1500 && !finished.current) { finished.current = true; void onEnd(); }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [until, onEnd]);
+  const seconds = Math.max(0, Math.ceil(left / 1000));
+  return <p className="countdown" role="timer">{seconds ? <>Held for <b>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</b></> : "This hold has ended."}</p>;
+}

@@ -1,0 +1,118 @@
+import { useState, type FormEvent } from "react";
+import { pending, session, submit, type Command, type Traveller } from "./api";
+import { classes, day, people, quotas, rupees, time } from "./format";
+import { choice } from "./search";
+import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
+
+export function TravellerFields({ count, initial, busy }: { count: number; initial?: Traveller[]; busy: boolean }) {
+  return <>{Array.from({ length: count }, (_, i) => <fieldset key={i} className="traveller" disabled={busy}>
+    <legend>Passenger {i + 1}</legend>
+    <label>Full name<input name={`name${i}`} required minLength={2} maxLength={80} autoComplete={i ? "off" : "name"} defaultValue={initial?.[i]?.name} /></label>
+    <label>Age<input name={`age${i}`} type="number" inputMode="numeric" required min={0} max={120} defaultValue={initial?.[i]?.age} /></label>
+  </fieldset>)}</>;
+}
+export function readTravellers(form: HTMLFormElement, count: number): Traveller[] {
+  const data = new FormData(form);
+  return Array.from({ length: count }, (_, i) => ({ name: String(data.get(`name${i}`)), age: Number(data.get(`age${i}`)) }));
+}
+
+export function owner(email: string | null | undefined) { return email ?? session.token; }
+
+export function Book() {
+  const { profile, stations, config } = useSite();
+  const [selected] = useState(choice.get);
+  const [note, setNote] = useState("");
+  const { busy, error, run } = useAction();
+  if (!selected) return <div className="page narrow"><PageTitle page="Book">Choose a train first</PageTitle>
+    <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>;
+
+  const { journey, passengers } = selected;
+  const station = (code: string) => stations.find(s => s.code === code)?.name ?? code;
+  const wait = selected.seats.waitlist_required || selected.seats.available_seats < passengers;
+  const minutes = Math.round((config?.hold_seconds ?? 300) / 60);
+  const held = pending.get();
+  const back = `/?${new URLSearchParams({ from: selected.from, to: selected.to, date: journey.origin_date, class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
+
+  const send = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const travellers = wait ? [] : readTravellers(event.currentTarget, passengers);
+    void run(async () => {
+      const command: Command = {
+        key: crypto.randomUUID(), owner: owner(profile?.email), gated: journey.gated, wait, travellers,
+        label: `${station(selected.from)} to ${station(selected.to)}`,
+        body: { run_id: journey.run_id, from_stop: journey.from_stop, to_stop: journey.to_stop, passengers, class: selected.class, quota: selected.quota },
+      };
+      setNote(wait ? "Joining the waitlist" : "Holding your seats");
+      try {
+        const result = await submit(command, setNote);
+        go(result.kind === "booking" ? `/trip/${result.id}` : "/trips", true);
+      } catch (cause) {
+        if (pending.get()) go("/recover", true);
+        throw cause;
+      }
+    });
+  };
+
+  return <div className="page split">
+    <div>
+      <Link href={back} className="back">Back to trains</Link>
+      <PageTitle page="Book">{wait ? "Join the waitlist" : "Who is travelling?"}</PageTitle>
+      {held ? <div className="problem"><p>An earlier request is unfinished. Check it before starting another.</p>
+        <button type="button" onClick={() => go("/recover")}>Check earlier request</button></div>
+      : !profile ? <div className="gate"><p>Sign in so your seats and ticket stay with you.</p>
+        <button type="button" className="primary" onClick={() => go("/sign-in?next=/book")}>Sign in or create an account</button></div>
+      : <form onSubmit={send}>
+        {wait ? <p>We will offer you {passengers === 1 ? "a seat" : `${passengers} seats together as one booking`} when enough are free.
+            The offer lasts {minutes} minutes and appears in My trips. We cannot message you yet, so keep checking.</p>
+          : <><p>Enter each name as it appears on the ID they will carry.</p>
+            <TravellerFields count={passengers} busy={busy} /></>}
+        <p role="status" className="progress">{busy && note}</p>
+        <Problem error={error} />
+        <button className="primary" disabled={busy}>{wait ? "Join waitlist" : `Hold ${passengers === 1 ? "seat" : `${passengers} seats`} for ${minutes} minutes`}</button>
+      </form>}
+    </div>
+    <aside className="summary" aria-label="Your journey">
+      <h2>{journey.service_name ?? journey.service_code}</h2>
+      <ol className="stops">
+        <li><b>{time(journey.departure_at!)}</b><span>{station(selected.from)}<small>{day(journey.departure_at!)}</small></span></li>
+        <li><b>{time(journey.destination_at!)}</b><span>{station(selected.to)}<small>{day(journey.destination_at!)}</small></span></li>
+      </ol>
+      <dl>
+        <div><dt>Class</dt><dd>{classes[selected.class]}, {quotas[selected.quota]}</dd></div>
+        <div><dt>Travelling</dt><dd>{people(passengers)}</dd></div>
+        <div className="total"><dt>Total fare</dt><dd>{rupees(journey.fares[selected.class]![selected.quota] * passengers)}</dd></div>
+      </dl>
+    </aside>
+  </div>;
+}
+
+/** Reached after a lost answer. The saved key makes sending again safe. */
+export function Recover() {
+  const { profile } = useSite();
+  const [command, setCommand] = useState(pending.get);
+  const [note, setNote] = useState("");
+  const { busy, error, run } = useAction();
+  if (!command) return <div className="page narrow"><PageTitle page="Check request">Nothing is waiting</PageTitle>
+    <p>Your requests are all finished.</p><button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></div>;
+  const forget = () => { pending.clear(); setCommand(null); };
+  const mine = profile && command.owner === owner(profile.email);
+  return <div className="page narrow">
+    <PageTitle page="Check request">We did not get an answer</PageTitle>
+    <p>Your request for {command.label} may already have gone through.</p>
+    {!profile ? <><p>Sign in to the same account to check it.</p>
+        <button type="button" className="primary" onClick={() => go("/sign-in?next=/recover")}>Sign in</button></>
+      : !mine ? <><p>It belongs to a different sign-in, so it cannot be sent from this one.</p>
+        <button type="button" className="primary" onClick={forget}>Forget this request</button></>
+      : <><p>Checking uses the same request number, so you will not be booked twice.</p>
+        <p role="status" className="progress">{busy && note}</p>
+        <Problem error={error} />
+        <div className="actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => void run(async () => {
+            setNote("Checking your request");
+            const result = await submit(command, setNote);
+            go(result.kind === "booking" ? `/trip/${result.id}` : "/trips", true);
+          })}>Check request</button>
+          <button type="button" disabled={busy} onClick={() => go("/trips")}>View my trips</button>
+        </div></>}
+  </div>;
+}

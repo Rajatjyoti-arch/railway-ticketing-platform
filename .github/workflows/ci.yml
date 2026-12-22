@@ -77,10 +77,20 @@ jobs:
 
       - name: Verify OpenAPI coverage
         run: python3 scripts/check-contract.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the passenger site
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+          npm run build
       - name: Passenger recovery and accessibility in Chromium
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_demo
           BIND_ADDR: 127.0.0.1:18053
+          RAILWAY_BIN: target/debug/railway-api
         run: |
           psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_demo'
           npm ci --prefix scripts/browser --ignore-scripts

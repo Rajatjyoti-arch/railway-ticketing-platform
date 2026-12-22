@@ -4,7 +4,7 @@ Use the [project README](../README.md) for the short booking demo. This guide co
 
 ## Passenger demo
 
-On Linux, use Python 3, Cargo, the build prerequisites below and native PostgreSQL 17 server tools on PATH. If needed, run `export PATH="$(pg_config --bindir):$PATH"`. The demo runs as an ordinary user. The API serves embedded HTML, CSS, SVG and JavaScript. No Node build is needed to use it.
+On Linux, use Python 3, Cargo, the build prerequisites below and native PostgreSQL 17 server tools on PATH. If needed, run `export PATH="$(pg_config --bindir):$PATH"`. The demo runs as an ordinary user. The launcher also needs Node.js 22 with npm, and builds the React site in `web/`. Set `RAILWAY_WEB_DIR` to a finished build to skip that step.
 
 ```sh
 python3 scripts/demo-local.py --port 18053
@@ -12,9 +12,28 @@ python3 scripts/demo-local.py --port 18053
 
 Open [Railpass on port 18053](http://127.0.0.1:18053/). The launcher starts a private temporary PostgreSQL cluster on a Unix socket. Ctrl+C stops both processes and discards those fixtures. It ignores an inherited database or Redis URL. Set `RAILWAY_BIN` only when using a known prebuilt binary.
 
-For an existing **disposable local** PostgreSQL database, use `cargo run --locked -p railway-api -- demo` with the local DATABASE_URL. This alternative persists demo rows. It seeds three services in each direction for the next seven origin dates, inserting inventory only for new runs. Restart to extend the window. Use a separate database for real data. Default API mode excludes both the web routes and the guest issuer.
+For an existing **disposable local** PostgreSQL database, run `npm ci && npm run build` in `web/`, then `cargo run --locked -p railway-api -- demo` from the repository root with the local DATABASE_URL. This alternative persists demo rows. It seeds three services in each direction for the next seven origin dates, inserting inventory only for new runs. Restart to extend the window. Use a separate database for real data. Default API mode excludes the guest issuer, and serves the site only when `WEB_DIR` names a build.
 
-The demo uses a random one-hour guest bearer session in this tab’s session storage. Every guest is locally eligible for Tatkal and fares are simulated at ₹100 per passenger. No personal or card details are collected. Ending a session discards access to its trips. To exercise a waitlist, hold all six General Sleeper seats on Sunset Rajdhani. In a separate private window, join the waitlist for the same trip. Release the first hold, then open My trips in the second window to see the new offer.
+For frontend work, keep the API running on port 8080 and run `npm run dev` in `web/`.
+
+Create an account or continue as a guest. Both use a one-hour bearer session in this tab’s session storage. Guests are eligible for Tatkal, and signing out discards access to their trips. New accounts need `allow-tatkal` or an administrator. Fares are samples based on class and distance, and no card details are collected. To exercise a waitlist, hold all six General Sleeper seats on Sunset Rajdhani. In a separate private window, join the waitlist for the same trip. Release the first hold, then open My trips in the second window to see the new offer.
+
+### Accounts and administration
+
+Grant the first administrator from the command line after they create an account. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
+
+```sh
+cargo run --locked -p railway-api -- grant-admin you@example.com
+```
+
+There is no email service yet, so addresses are not verified and a forgotten password cannot be reset by the passenger.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
+| `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
+| `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
+| `WEB_DIR` | unset | Serve a built site from this directory |
 
 ### Browser regression
 
@@ -27,7 +46,7 @@ npm test --prefix scripts/browser
 python3 scripts/check-contract.py
 ```
 
-Set `CHROME_BIN` to an existing Chromium executable to skip the browser download. See [the HTTP contract](openapi.json) for requests, responses and error examples. The contract excludes the local-only guest issuer.
+Set `RAILWAY_BIN` and the demo’s `DATABASE_URL` to include the administration checks. Set `CHROME_BIN` to an existing Chromium executable to skip the browser download. See [the HTTP contract](openapi.json) for requests, responses and error examples. The contract excludes the local-only guest issuer.
 
 ## Requirements for Compose
 

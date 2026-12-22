@@ -33,7 +33,8 @@ def child(command, env, stop_signal):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Set RAILWAY_BIN to an existing railway-api executable to skip the Cargo build.",
+        epilog="Set RAILWAY_BIN to an existing railway-api executable to skip the Cargo build,\n"
+               "and RAILWAY_WEB_DIR to a built site to skip the npm build.",
     )
     parser.add_argument("--port", type=int, default=8080, help="HTTP port on 127.0.0.1 (default 8080)")
     args = parser.parse_args()
@@ -45,6 +46,9 @@ def main():
     tools = ["initdb", "postgres", "pg_isready"]
     if not binary:
         tools.append("cargo")
+    site = ROOT / "web/dist"
+    if not os.getenv("RAILWAY_WEB_DIR"):
+        tools.append("npm")
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         parser.error("Missing tools on PATH: " + ", ".join(missing))
@@ -52,6 +56,11 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "-p", "railway-api", "--target-dir", "target"],
                        cwd=ROOT, check=True)
         binary = ROOT / "target/debug/railway-api"
+    if os.getenv("RAILWAY_WEB_DIR"):
+        site = Path(os.environ["RAILWAY_WEB_DIR"]).resolve()
+    else:
+        for command in (["npm", "ci", "--ignore-scripts"], ["npm", "run", "build"]):
+            subprocess.run(command, cwd=ROOT / "web", check=True)
     if not Path(binary).is_file() or not os.access(binary, os.X_OK):
         parser.error("RAILWAY_BIN must point to an executable railway-api binary")
 
@@ -90,7 +99,8 @@ def main():
             if stopping:
                 return
             url = "postgres://rail_demo@localhost:5432/postgres?" + urlencode({"host": tmp})
-            api_env = dict(env, DATABASE_URL=url, BIND_ADDR=f"127.0.0.1:{args.port}", RUST_LOG="warn")
+            api_env = dict(env, DATABASE_URL=url, BIND_ADDR=f"127.0.0.1:{args.port}", RUST_LOG="warn",
+                           WEB_DIR=str(site))
             print("Synthetic demo. Press Ctrl+C to stop and discard this session.", flush=True)
             with child([Path(binary).resolve(), "demo"], api_env, signal.SIGTERM) as api:
                 while not stopping:
