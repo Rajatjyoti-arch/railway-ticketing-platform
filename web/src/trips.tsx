@@ -47,6 +47,7 @@ export function TripList() {
           })}>Give up my place</button><button type="button" autoFocus onClick={() => setLeaving(null)}>Keep waiting</button></div>
         : <button type="button" onClick={() => setLeaving(entry.id)} aria-label={`Leave waitlist for ${station(entry.origin)} to ${station(entry.destination)}`}>Leave waitlist</button>}
     </li>)}</ul></>}
+    {profile.email && <p className="hint order-last">Your account ID is {profile.account_id}. Staff may ask for it when they check your identity.</p>}
     {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{data.bookings.map(trip => {
       const now = status(trip);
       return <li key={trip.id}>

@@ -38,7 +38,7 @@ export function SignIn() {
     {config?.demo && <div className="notice"><p>This is a demo with made-up trains.</p>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const { token } = await api<{ token: string }>("/demo/session", { method: "POST", headers: { "X-Rail-Demo": "1" } });
-        signIn(token, { name: "Guest", email: null, is_admin: false });
+        signIn(token, await api<Profile>("/v1/me", { headers: { Authorization: `Bearer ${token}` } }));
         go(next, true);
       })}>Continue as a guest</button></div>}
   </div>;

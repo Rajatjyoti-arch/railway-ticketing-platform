@@ -131,11 +131,13 @@ function Tatkal() {
     <p>Check the passenger’s identity first. Only allowed accounts can book Tatkal seats.</p>
     <form onSubmit={event => {
       event.preventDefault();
-      const email = String(new FormData(event.currentTarget).get("email"));
+      const form = new FormData(event.currentTarget);
+      const email = String(form.get("email")), account_id = String(form.get("account")).trim();
       setSaved("");
-      void run(async () => { await api("/v1/admin/tatkal-eligibility", { method: "POST", body: { email } }); setSaved(`${email} can now book Tatkal.`); });
+      void run(async () => { await api("/v1/admin/tatkal-eligibility", { method: "POST", body: { email, account_id } }); setSaved(`${email} can now book Tatkal.`); });
     }}>
-      <label>Account email<input name="email" type="email" required /></label>
+      <div className="fields"><label>Account email<input name="email" type="email" required /></label>
+        <label>Account ID, shown in their My trips<input name="account" required pattern="[0-9a-fA-F\-]{36}" title="36 letters, digits and hyphens" /></label></div>
       <Problem error={error} /><button className="primary" disabled={busy}>Allow Tatkal</button>
     </form><p role="status">{saved}</p>
   </section>;

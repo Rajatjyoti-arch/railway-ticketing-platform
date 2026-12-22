@@ -214,7 +214,9 @@ async function main() {
       await admin.getByRole("link", { name: "Sign in", exact: true }).click();
       await register(admin, "Oper Ator");
       await admin.waitForURL(base + "/");
-      execFileSync(process.env.RAILWAY_BIN, ["grant-admin", `oper-${unique}@example.com`]);
+      await admin.getByRole("link", { name: "My trips", exact: true }).click();
+      const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
+      execFileSync(process.env.RAILWAY_BIN, ["grant-admin", `oper-${unique}@example.com`, account]);
       await admin.reload();
       await admin.getByRole("link", { name: "Administration" }).click();
       await heading(admin, "Upcoming trains");

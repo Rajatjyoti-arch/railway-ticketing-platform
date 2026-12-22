@@ -8,7 +8,7 @@ Schedule a maintenance window for this upgrade. Drain and stop old API and relay
 
 `railway-api migrate` applies pending migrations on its own connection. It has no statement timeout, so long index builds can finish, and it gives up after waiting 30 seconds for a lock. Repeating it is safe. With `AUTO_MIGRATE=false`, the API, relay and operator commands refuse to start when the database lacks one of their migrations or a checksum differs. The Kubernetes manifests set this and run `migrate` in an API init container.
 
-A binary accepts a database that is **newer** than itself, so the previous image can restart after a rollback. This is only safe when each migration keeps the previous release working. Add columns and indexes first, and remove or rename things one release later. Migrations 0014 and 0015 do not meet this rule and still need the maintenance window above.
+A binary accepts a database that is **newer** than itself, so the previous image can restart after a rollback. This is only safe when each migration keeps the previous release working. Add columns and indexes first, and remove or rename things one release later. The release before migration 0020 charges a flat ₹100 per passenger, so stop new sales before rolling back past it. Migrations 0014 and 0015 do not meet this rule and still need the maintenance window above.
 
 ## Writer readiness and deployment
 

@@ -42,6 +42,7 @@ pub(crate) struct Login {
 
 #[derive(Serialize, FromRow)]
 pub(crate) struct Profile {
+    pub account_id: Uuid,
     pub name: String,
     pub email: Option<String>,
     pub is_admin: bool,
@@ -182,22 +183,26 @@ pub async fn login(pool: &PgPool, email: &str, password: &str) -> Result<(Uuid, 
 
 async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
     let found = sqlx::query_as(
-        "SELECT display_name AS name,email,is_admin FROM accounts WHERE owner_id=$1",
+        "SELECT owner_id AS account_id,display_name AS name,email,is_admin FROM accounts WHERE owner_id=$1",
     )
     .bind(owner)
     .fetch_optional(pool)
     .await?;
     // Operator-issued and demo sessions have no account row.
     Ok(found.unwrap_or(Profile {
+        account_id: owner,
         name: "Guest".into(),
         email: None,
         is_admin: false,
     }))
 }
 
-pub async fn grant_admin(pool: &PgPool, email: &str) -> Result<(), Error> {
-    let changed = sqlx::query("UPDATE accounts SET is_admin=true WHERE email=$1")
+/// Emails are not verified, so an address alone does not prove who registered it.
+/// The person must also give the account ID shown only while they are signed in.
+pub async fn grant_admin(pool: &PgPool, email: &str, account: Uuid) -> Result<(), Error> {
+    let changed = sqlx::query("UPDATE accounts SET is_admin=true WHERE email=$1 AND owner_id=$2")
         .bind(normal_email(email)?)
+        .bind(account)
         .execute(pool)
         .await?;
     if changed.rows_affected() == 0 {

@@ -106,10 +106,10 @@ async fn main() -> Result<(), WorkerError> {
             .map_err(|error| format!("Tatkal eligibility failed: {error:?}"))?;
         return Ok(());
     }
-    if let [command, email] = &args[..]
+    if let [command, email, account] = &args[..]
         && command == "grant-admin"
     {
-        railway_api::accounts::grant_admin(&pool, email)
+        railway_api::accounts::grant_admin(&pool, email, account.parse()?)
             .await
             .map_err(|error| format!("admin grant failed: {error:?}"))?;
         return Ok(());
@@ -148,7 +148,7 @@ async fn main() -> Result<(), WorkerError> {
     }
     if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL ACCOUNT_ID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }

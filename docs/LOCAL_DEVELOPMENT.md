@@ -20,10 +20,10 @@ Create an account or continue as a guest. Both use a one-hour bearer session in 
 
 ### Accounts and administration
 
-Grant the first administrator from the command line after they create an account. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
+Grant the first administrator from the command line after they create an account. Because addresses are not verified, the command also needs the account ID shown in their My trips page. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
 
 ```sh
-cargo run --locked -p railway-api -- grant-admin you@example.com
+cargo run --locked -p railway-api -- grant-admin you@example.com ACCOUNT_ID
 ```
 
 There is no email service yet, so addresses are not verified and a forgotten password cannot be reset by the passenger.

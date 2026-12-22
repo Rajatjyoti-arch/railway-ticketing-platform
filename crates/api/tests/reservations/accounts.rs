@@ -131,12 +131,14 @@ fn train(origin: &str) -> Value {
 async fn administrators_publish_a_train_that_passengers_book_with_names_fare_and_pnr() {
     let f = Fixture::new(1, 120).await;
     let (app, pool) = (app(&f), f.service.pool());
-    let (_, admin) = accounts::register(pool, "Op Erator", "op@example.com", "long enough 1")
-        .await
-        .unwrap();
-    let (_, buyer) = accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
-        .await
-        .unwrap();
+    let (admin_id, admin) =
+        accounts::register(pool, "Op Erator", "op@example.com", "long enough 1")
+            .await
+            .unwrap();
+    let (buyer_id, buyer) =
+        accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+            .await
+            .unwrap();
     let publish = |token: String, body: Value| {
         let app = app.clone();
         async move { call(&app, "POST", "/v1/admin/trains", Some(&token), Some(body)).await }
@@ -155,7 +157,12 @@ async fn administrators_publish_a_train_that_passengers_book_with_names_fare_and
             StatusCode::FORBIDDEN
         );
     }
-    accounts::grant_admin(pool, "OP@example.com").await.unwrap();
+    // An address registered by someone else must not receive the role.
+    let other = accounts::grant_admin(pool, "OP@example.com", Uuid::new_v4()).await;
+    assert!(matches!(other, Err(Error::NotFound)));
+    accounts::grant_admin(pool, "OP@example.com", admin_id)
+        .await
+        .unwrap();
     let (status, created) = publish(admin.clone(), train("2030-02-01")).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(
@@ -254,7 +261,7 @@ async fn administrators_publish_a_train_that_passengers_book_with_names_fare_and
     let row = row.iter().find(|t| t["service_code"] == "RX101").unwrap();
     assert_eq!((&row["seats"], &row["confirmed"]), (&json!(14), &json!(2)));
     assert_eq!(seen["paid_minor"], 55000);
-    let email = json!({"email":"asha@example.com"});
+    let email = json!({"email":"asha@example.com","account_id":buyer_id});
     let path = "/v1/admin/tatkal-eligibility";
     let (status, _) = call(&app, "POST", path, Some(&admin), Some(email)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

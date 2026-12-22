@@ -1,6 +1,6 @@
 export type ClassCode = "SL" | "2S" | "FC" | "3E" | "3A" | "2A" | "CC" | "EC" | "1A";
 export type Quota = "GENERAL" | "TATKAL";
-export interface Profile { name: string; email: string | null; is_admin: boolean }
+export interface Profile { account_id: string; name: string; email: string | null; is_admin: boolean }
 export interface Station { code: string; name: string }
 export interface Config { demo: boolean; payments: string; hold_seconds: number }
 export interface Journey {

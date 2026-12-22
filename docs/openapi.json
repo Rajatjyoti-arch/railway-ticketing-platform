@@ -42,7 +42,7 @@
     "/v1/admin/fares/{class}": {"put": {"operationId":"setFare","summary":"Set a class price for future holds","parameters":[{"in":"path","name":"class","required":true,"schema":{"$ref":"#/components/schemas/Class"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fare"}}}},
       "responses":{"200":{"description":"Saved price.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fare"}}}},"400":{"$ref":"#/components/responses/BadInput"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
     "/v1/admin/tatkal-eligibility": {"post": {"operationId":"allowTatkal","summary":"Allow an account to book Tatkal",
-      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["email"],"properties":{"email":{"type":"string","format":"email"}}}}}},
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["email","account_id"],"properties":{"email":{"type":"string","format":"email"},"account_id":{"$ref":"#/components/schemas/Id"}}}}}},
       "responses":{"204":{"description":"Allowed."},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"404":{"$ref":"#/components/responses/Missing"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
     "/v1/runs/{id}/availability": {
       "get": {
@@ -290,7 +290,7 @@
       },
       "ClassPrice": {"type":"object","required":["GENERAL","TATKAL"],"properties":{"GENERAL":{"type":"integer","minimum":1},"TATKAL":{"type":"integer","minimum":1}}},
       "Traveller": {"type":"object","required":["name","age"],"properties":{"name":{"type":"string","minLength":2,"maxLength":80},"age":{"type":"integer","minimum":0,"maximum":120}}},
-      "Profile": {"type":"object","required":["name","email","is_admin"],"properties":{"name":{"type":"string"},"email":{"type":["string","null"]},"is_admin":{"type":"boolean"}}},
+      "Profile": {"type":"object","required":["account_id","name","email","is_admin"],"properties":{"account_id":{"$ref":"#/components/schemas/Id"},"name":{"type":"string"},"email":{"type":["string","null"]},"is_admin":{"type":"boolean"}}},
       "SignedIn": {
         "type":"object","required":["token","profile"],
         "properties":{"token":{"$ref":"#/components/schemas/Hex"},"profile":{"$ref":"#/components/schemas/Profile"}}

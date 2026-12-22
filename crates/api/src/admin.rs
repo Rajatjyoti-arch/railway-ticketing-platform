@@ -306,6 +306,7 @@ async fn set_fare(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Eligible {
     email: String,
+    account_id: Uuid,
 }
 
 async fn allow_tatkal(
@@ -314,12 +315,14 @@ async fn allow_tatkal(
     Json(input): Json<Eligible>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = service.pool().begin().await.map_err(Error::from)?;
-    let account: Uuid = sqlx::query_scalar("SELECT owner_id FROM accounts WHERE email=$1")
-        .bind(input.email.trim().to_lowercase())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(Error::from)?
-        .ok_or(Error::NotFound)?;
+    let account: Uuid =
+        sqlx::query_scalar("SELECT owner_id FROM accounts WHERE email=$1 AND owner_id=$2")
+            .bind(input.email.trim().to_lowercase())
+            .bind(input.account_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(Error::from)?
+            .ok_or(Error::NotFound)?;
     sqlx::query("INSERT INTO tatkal_eligible_accounts VALUES($1) ON CONFLICT DO NOTHING")
         .bind(account)
         .execute(&mut *tx)

@@ -36,6 +36,7 @@ form > *, form label { width: 100%; }
 form > button { width: auto; }
 form label { display: grid; gap: .3rem; font-weight: 600; }
 form label > * { font-weight: 400; }
+.order-last { order: 1; }
 .hint, .note { color: var(--soft); font-size: .975rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
 
