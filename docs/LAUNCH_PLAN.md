@@ -82,3 +82,25 @@ Work stays on `claude/practical-ptolemy-z047t2`, with small commits pushed after
 - On AWS: a complete test booking, a restart mid-payment, a backup restore, and a check that the database is not public.
 
 **Morning report:** the site link if deployed, what works, what doesn't, test results, security findings, estimated monthly cost, and your next steps.
+
+---
+
+## Progress on 22 December 2026
+
+| Step | Status |
+| --- | --- |
+| 1. Review fixes | Done. An API init container runs `migrate`, instead of a separate Job, so ordering is automatic |
+| 2. Backend and database | Done, with email and password sign-in instead of Cognito. Holds last 5 minutes, configurable to 10 |
+| 3. Stripe | Deferred by the owner. Payments are simulated |
+| 4. Frontend | Done. The old demo page is removed |
+| 5. AWS | Deferred by the owner. Nothing was created |
+| 6. Reviews | Built-in security, design and accessibility reviews done. No external skill links were supplied |
+
+### Needed before real passengers
+
+- Permission to sell the tickets, real fares and a refund policy
+- A payment provider and a verified merchant account
+- An email or SMS service, for address verification, password reset, tickets and waitlist offers
+- Hosting with HTTPS, backups, alerts and a tested restore. Behind CloudFront, the per-client limits need changing first, because `TRUSTED_PROXY_IP` accepts one fixed proxy address
+- Sign-up protection, because each new account gets its own hold allowance
+- Privacy, terms and support pages, a data retention policy for passenger names, and an independent security test

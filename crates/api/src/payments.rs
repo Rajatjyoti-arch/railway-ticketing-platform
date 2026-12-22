@@ -40,6 +40,9 @@ impl Reservations {
                 .fetch_optional(&mut *tx)
                 .await?
         {
+            // Dropping the transaction would release the booking lock a little later,
+            // and the expiry worker skips locked bookings.
+            tx.commit().await?;
             return Ok(payment);
         }
         let (valid, named): (bool, bool) = sqlx::query_as(
