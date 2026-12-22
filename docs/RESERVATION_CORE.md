@@ -54,7 +54,9 @@ Mock checkout serializes settlement and cancellation on the booking row. Ordinar
 - Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](../README.md#run-the-event-pipeline).
 - The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
 - SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
-- Startup applies embedded migrations for local development. Production migration rollout and roles need a separate deployment design.
+- Startup applies embedded migrations by default. Set `AUTO_MIGRATE=false` to check them instead, and run `railway-api migrate` before a release. See [schema releases](OPERATIONS.md#schema-releases).
+- An account may keep two unpaid holds and two waiting entries per train. Further new commands return `409 account_limit`. Replays and waitlist promotions are exempt. A new account starts with a fresh allowance, so public sales still need a waiting room and sign-up controls.
+- Search, availability, booking and queue routes each allow 120 requests per second per client address and API instance, ahead of the shared concurrency limits.
 
 ## Verification
 

@@ -73,7 +73,7 @@ podman-compose up -d postgres
 podman-compose ps
 ```
 
-With Docker Compose, use `docker compose` in place of `podman-compose`. Once PostgreSQL is healthy, start the API. It applies the migrations at startup.
+With Docker Compose, use `docker compose` in place of `podman-compose`. Once PostgreSQL is healthy, start the API. By default it applies the migrations at startup.
 
 ```sh
 export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
@@ -115,11 +115,11 @@ The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Pro
 
 | Check | Observed behavior |
 | --- | --- |
-| **46 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, retries, expiry, quota release and waitlist order. |
+| **49 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
 | **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |
-| **Kubernetes and KEDA** | Replaced an API replica, kept a paid booking across rollout and rollback, scaled the API and Kafka projectors and recovered the Redis projection in kind. |
+| **Kubernetes and KEDA** | Replaced an API replica, kept a paid booking across a configuration rollout and rollback of one image, scaled the API and Kafka projectors and recovered the Redis projection in kind. |
 | **Writer reroute** | Shut down the primary, verified WAL replay, established a replacement synchronous standby and accepted a fresh write without restarting the API. |
 
 [GitHub CI run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122968585) · [Kubernetes smoke run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122967632) · [Testing commands](docs/BACKEND_TESTING.md) · [Operations runbook](docs/OPERATIONS.md)

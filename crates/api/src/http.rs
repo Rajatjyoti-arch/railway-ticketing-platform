@@ -65,10 +65,16 @@ pub fn router(
             post(callback).layer(Extension(Arc::new(key))),
         );
     }
-    let writes = writes.layer(middleware::from_fn_with_state(
-        Arc::new(Semaphore::new(32)),
-        limit,
-    ));
+    let writes = writes
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Semaphore::new(32)),
+            limit,
+        ))
+        // One client must not occupy the shared slots, signed in or not.
+        .layer(middleware::from_fn_with_state(
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy)),
+            crate::traffic::limit_peer,
+        ));
     Router::new()
         .merge(writes)
         .merge(queue)
@@ -249,6 +255,11 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "cancellation_closed",
                 "Cancellation has closed at the boarding stop",
+            ),
+            Error::AccountLimit => (
+                StatusCode::CONFLICT,
+                "account_limit",
+                "Pay for or release an existing request on this train first",
             ),
             Error::QuotaClosed => (
                 StatusCode::CONFLICT,

@@ -24,6 +24,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args: ["publish-outbox"]
           env:
+            - {name: AUTO_MIGRATE, value: "false"}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: {name: railway-connections, key: DATABASE_URL}

@@ -1,10 +1,10 @@
 mod demo;
 use railway_api::{
-    MIGRATOR,
     availability::{self, AvailabilityCache},
     events::{Projector, Relay, WorkerError},
     http,
     reservation::Reservations,
+    schema,
 };
 use sqlx::postgres::PgPoolOptions;
 use std::{net::SocketAddr, time::Duration};
@@ -39,6 +39,15 @@ async fn main() -> Result<(), WorkerError> {
         return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
     }
     let database_url = std::env::var("DATABASE_URL")?;
+    if args == ["migrate"] {
+        return schema::apply(&database_url.parse()?).await;
+    }
+    // Deployments apply schema changes once with `migrate`. Local runs stay one step.
+    let auto_migrate = match std::env::var("AUTO_MIGRATE").as_deref() {
+        Ok("true") | Err(std::env::VarError::NotPresent) => true,
+        Ok("false") => false,
+        _ => return Err("AUTO_MIGRATE must be true or false".into()),
+    };
     let sandbox = args == ["demo"];
     if sandbox {
         let address: SocketAddr = std::env::var("BIND_ADDR")
@@ -47,7 +56,11 @@ async fn main() -> Result<(), WorkerError> {
         demo::validate(address, &database_url)?;
     }
     let pool = database_pool(12).connect(&database_url).await?;
-    MIGRATOR.run(&pool).await?;
+    if auto_migrate {
+        schema::apply(&database_url.parse()?).await?;
+    } else {
+        schema::verify(&pool).await?;
+    }
     if args == ["publish-outbox"] {
         let relay = Relay::new(pool, &std::env::var("KAFKA_BROKERS")?, topic)?;
         let publish = async {
@@ -127,7 +140,7 @@ async fn main() -> Result<(), WorkerError> {
     }
     if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [demo | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -221,6 +234,12 @@ async fn main() -> Result<(), WorkerError> {
             }
         }
     });
+    let reads = availability::router(pool.clone(), cache)
+        .merge(railway_api::search::router(pool.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            std::sync::Arc::new(railway_api::traffic::PeerLimits::new(trusted_proxy)),
+            railway_api::traffic::limit_peer,
+        ));
     let app = http::router(
         service,
         webhook_key,
@@ -228,9 +247,8 @@ async fn main() -> Result<(), WorkerError> {
         queue_pool.clone(),
         trusted_proxy,
     )
-    .merge(availability::router(pool.clone(), cache));
-    let app =
-        railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
+    .merge(reads);
+    let app = railway_api::metrics::instrument(app);
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
         eprintln!("Passenger demo ready at http://{address} (synthetic data, mock payments)");

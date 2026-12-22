@@ -83,6 +83,19 @@ impl Reservations {
         if inserted == 1 {
             crate::reservation::require_bookable(&mut tx, &request).await?;
             quota::check(&mut tx, owner, &request).await?;
+            crate::reservation::lock_account(&mut tx, owner, request.run_id).await?;
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                 AND state='WAITING' AND boarding_deadline>clock_timestamp()",
+            )
+            .bind(owner)
+            .bind(request.run_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if waiting >= self.account_limit {
+                return Err(Error::AccountLimit);
+            }
             let capacity: i64 = sqlx::query_scalar(
                 "SELECT greatest(count(*) FILTER(WHERE rac_berth IS NULL),
                                  count(*) FILTER(WHERE rac_berth IS NOT NULL AND $2))

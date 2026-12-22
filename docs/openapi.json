@@ -275,12 +275,12 @@
       },
       "Availability": {
         "type": "object",
-        "required": ["available_seats","as_of"],
+        "required": ["available_seats","waitlist_required","as_of"],
         "properties": {
           "available_seats": {"type":"integer","minimum":0},
-          "as_of": {"type":"string","format":"date-time"}
+          "waitlist_required":{"type":"boolean","description":"Someone is already queued for an overlapping journey. A direct hold is refused even when seats are free, so join the waitlist."}, "as_of": {"type":"string","format":"date-time"}
         },
-        "examples": [{"available_seats":20,"as_of":"2029-12-31T12:00:00Z"}]
+        "examples": [{"available_seats":20,"waitlist_required":false,"as_of":"2029-12-31T12:00:00Z"}]
       },
       "Challenge": {
         "type": "object",
@@ -442,7 +442,7 @@
         "type": "object",
         "required": ["code","message"],
         "properties": {
-          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
+          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
           "message": {"type":"string"}
         },
         "examples": [{"code":"inventory_busy","message":"retry the original hold using the same idempotency key and admission grant"}]

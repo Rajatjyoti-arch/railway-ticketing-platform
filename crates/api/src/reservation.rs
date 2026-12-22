@@ -69,6 +69,7 @@ pub enum Error {
     QuotaClosed,
     BookingClosed,
     CancellationClosed,
+    AccountLimit,
     QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
@@ -84,10 +85,14 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+/// Unpaid holds, and separately waiting entries, one account may keep per train.
+pub const ACCOUNT_LIMIT: i64 = 2;
+
 #[derive(Clone)]
 pub struct Reservations {
     pool: PgPool,
     hold_seconds: i32,
+    pub(crate) account_limit: i64,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
 }
 
@@ -101,8 +106,14 @@ impl Reservations {
         Ok(Self {
             pool,
             hold_seconds,
+            account_limit: ACCOUNT_LIMIT,
             provider_breaker: Default::default(),
         })
+    }
+
+    pub fn with_account_limit(mut self, limit: i64) -> Self {
+        self.account_limit = limit;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -207,6 +218,19 @@ impl Reservations {
             quota::check(&mut tx, owner, &request).await?;
             crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
             if waiter.is_none() {
+                lock_account(&mut tx, owner, request.run_id).await?;
+                let active: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                     AND state='HELD' AND expires_at>clock_timestamp()",
+                )
+                .bind(owner)
+                .bind(request.run_id)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if active >= self.account_limit {
+                    return Err(Error::AccountLimit);
+                }
                 crate::admission::redeem(&mut tx, &request, owner, grant).await?;
             }
             if !claim_group(&mut tx, id, &request, shared).await? {
@@ -355,6 +379,21 @@ impl Reservations {
         tx.commit().await?;
         Ok(ids.len())
     }
+}
+
+/// Serialize one account's new commands on a train so parallel requests cannot
+/// each observe a count below the limit. Take this before claiming any seats.
+pub(crate) async fn lock_account(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    run: Uuid,
+) -> Result<(), Error> {
+    let key = (owner.as_u128() ^ run.as_u128().rotate_left(64)) as i64;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn require_bookable(

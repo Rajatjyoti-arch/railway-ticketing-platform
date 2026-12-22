@@ -13,6 +13,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet};
 use tower::ServiceExt;
 use uuid::Uuid;
+#[path = "reservations/account_limits.rs"]
+mod account_limits;
 #[path = "reservations/availability.rs"]
 mod availability;
 #[path = "reservations/ownership.rs"]
@@ -80,7 +82,10 @@ impl Fixture {
         Self {
             admin,
             schema,
-            service: Reservations::new(pool, hold_seconds).unwrap(),
+            service: Reservations::new(pool, hold_seconds)
+                .unwrap()
+                // Most tests drive many bookings through one owner.
+                .with_account_limit(i64::MAX),
             run,
             owner: Uuid::new_v4(),
         }

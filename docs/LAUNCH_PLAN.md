@@ -1,6 +1,6 @@
 # Launch plan
 
-> Approved 2026-12-22. Work on branch `claude/practical-ptolemy-z047t2`. Do not create AWS resources until the owner has stated a monthly limit in the session. Use Stripe test mode only.
+> Approved 2026-12-22. Work on branch `claude/practical-ptolemy-z047t2`. **Updated the same day: the owner deferred Stripe and AWS.** Skip steps 3 and 5. Payments stay simulated, and email and password sign-in replaces Cognito.
 
 ## Context
 

@@ -1,0 +1,163 @@
+use super::{Arc, Barrier, Body, Error, Fixture, JoinSet, Request, StatusCode, Uuid, to_bytes};
+use axum::{Router, extract::ConnectInfo, middleware};
+use railway_api::{
+    reservation::ACCOUNT_LIMIT,
+    schema,
+    traffic::{PeerLimits, limit_peer},
+};
+use std::net::SocketAddr;
+use tower::ServiceExt;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires PostgreSQL"]
+async fn parallel_holds_stop_at_the_account_limit_without_blocking_replays_or_others() {
+    let f = Fixture::new(40, 120).await;
+    let service = f.service.clone().with_account_limit(ACCOUNT_LIMIT);
+    let barrier = Arc::new(Barrier::new(10));
+    let mut tasks = JoinSet::new();
+    for i in 0..10 {
+        let (service, barrier) = (service.clone(), barrier.clone());
+        let (owner, request) = (f.owner, f.request(0, 3, 2));
+        tasks.spawn(async move {
+            barrier.wait().await;
+            let key = format!("hoard-{i}");
+            (key.clone(), service.hold(owner, &key, request).await)
+        });
+    }
+    let mut held = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        match result.unwrap() {
+            (key, Ok(booking)) => held.push((key, booking.id)),
+            // Contention on the same lowest seats is retryable, not a grant.
+            (_, Err(Error::AccountLimit | Error::AllocationBusy)) => {}
+            (_, other) => panic!("unexpected result {other:?}"),
+        }
+    }
+    assert_eq!(held.len() as i64, ACCOUNT_LIMIT);
+    let (key, id) = &held[0];
+    let replay = service.hold(f.owner, key, f.request(0, 3, 2)).await;
+    assert_eq!(replay.unwrap().id, *id);
+    let next = || service.hold(f.owner, "next", f.request(0, 3, 2));
+    assert!(matches!(next().await, Err(Error::AccountLimit)));
+    service
+        .hold(Uuid::new_v4(), "other", f.request(0, 3, 2))
+        .await
+        .unwrap();
+    // Releasing or outliving a hold gives the allowance back.
+    service.cancel(f.owner, *id).await.unwrap();
+    next().await.unwrap();
+    f.force_due(held[1].1).await;
+    service
+        .hold(f.owner, "after expiry", f.request(0, 3, 2))
+        .await
+        .unwrap();
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn waiting_groups_are_limited_and_visible_in_availability() {
+    let f = Fixture::new(6, 120).await;
+    let service = f.service.clone().with_account_limit(ACCOUNT_LIMIT);
+    let blocker = service
+        .hold(Uuid::new_v4(), "one seat", f.request(0, 2, 1))
+        .await
+        .unwrap();
+    let app = railway_api::availability::router(f.service.pool().clone(), None);
+    let read = |from: i32, to: i32| {
+        let path = format!(
+            "/v1/runs/{}/availability?from_stop={from}&to_stop={to}",
+            f.run
+        );
+        let app = app.clone();
+        async move {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let body = app.oneshot(request).await.unwrap().into_body();
+            let bytes = to_bytes(body, 4096).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (
+                value["available_seats"].as_i64().unwrap(),
+                value["waitlist_required"].as_bool().unwrap(),
+            )
+        }
+    };
+    assert_eq!(read(0, 2).await, (5, false));
+    let join =
+        |key: &'static str| service.join_waitlist(f.owner, key, f.request(0, 2, 6), None, false);
+    let first = join("a").await.unwrap();
+    join("b").await.unwrap();
+    assert!(matches!(join("c").await, Err(Error::AccountLimit)));
+    assert_eq!(join("a").await.unwrap().id, first.id);
+    // Five seats are free, yet the queued group of six goes first.
+    assert_eq!(read(0, 2).await, (5, true));
+    assert_eq!(read(2, 3).await, (6, false));
+    assert!(matches!(
+        service
+            .hold(Uuid::new_v4(), "skip", f.request(0, 2, 1))
+            .await,
+        Err(Error::Unavailable)
+    ));
+    // Promotion is exempt from the direct hold limit.
+    f.force_due(blocker.id).await;
+    service.expire_due().await.unwrap();
+    service.promote_waiters().await.unwrap();
+    let offered = service.waitlist_status(f.owner, first.id).await.unwrap();
+    assert_eq!(offered.state, "OFFERED");
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn schema_check_accepts_a_newer_database_and_refuses_an_older_one() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    schema::verify(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
+         VALUES (999999,'future release',true,'\\x00',0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    schema::verify(pool).await.unwrap();
+    let options = std::env::var("DATABASE_URL")
+        .unwrap()
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", f.schema.as_str())]);
+    schema::apply(&options).await.unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=19")
+        .execute(pool)
+        .await
+        .unwrap();
+    let error = schema::verify(pool).await.unwrap_err().to_string();
+    assert!(error.contains("missing migration 19"), "{error}");
+    f.clean().await;
+}
+
+#[tokio::test]
+async fn one_noisy_client_is_limited_while_another_continues() {
+    let app = Router::new()
+        .route("/", axum::routing::get(|| async { "ok" }))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(PeerLimits::new(None)),
+            limit_peer,
+        ));
+    let send = |ip: [u8; 4]| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::get("/").body(Body::empty()).unwrap();
+            let peer = ConnectInfo(SocketAddr::from((ip, 4000)));
+            request.extensions_mut().insert(peer);
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+    let mut refused = 0;
+    for _ in 0..200 {
+        if send([192, 0, 2, 1]).await == StatusCode::TOO_MANY_REQUESTS {
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    assert_eq!(send([192, 0, 2, 2]).await, StatusCode::OK);
+}

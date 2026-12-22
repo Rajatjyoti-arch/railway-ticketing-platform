@@ -127,7 +127,7 @@ async function search() {
       const params = new URLSearchParams({ from_stop: r.from_stop, to_stop: r.to_stop, class: input.class, quota });
       const result = await api(`/v1/runs/${r.run_id}/availability?${params}`);
       return {
-        ...r, left: result.available_seats,
+        ...r, left: result.available_seats, queued: result.waitlist_required,
         minutes: (Date.parse(r.destination_at) - Date.parse(r.departure_at)) / 60000,
         opens: quota === "TATKAL" && r.tatkal_opens[input.class]
       };
@@ -166,10 +166,10 @@ function renderResults() {
     const times = block(clock(run.departure_at, trip.from), track, clock(run.destination_at, trip.to));
     times.className = "times";
     const future = run.opens && Date.parse(run.opens) > Date.now();
-    const wait = run.left < Number(trip.passengers);
+    const wait = run.queued || run.left < Number(trip.passengers);
     const price = node("p");
     price.append(node("b", fare(trip.passengers)), node("span",
-      future ? "Tatkal closed" : `${run.left} seats left`, run.left <= 6 ? "low" : ""));
+      future ? "Tatkal closed" : run.queued ? "Waitlist open" : `${run.left} seats left`, run.left <= 6 ? "low" : ""));
     const action = button(future ? "Opening" : wait ? "Waitlist" : "Reserve",
       () => review(run, trip, wait, future), wait || future ? "" : "primary");
     const reserve = block(price, action);

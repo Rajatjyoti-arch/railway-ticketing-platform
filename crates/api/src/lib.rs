@@ -10,6 +10,7 @@ pub mod metrics;
 pub mod payment_provider;
 pub mod payments;
 pub mod queue_stream;
+pub mod schema;
 pub mod search;
 pub mod sessions;
 pub mod telemetry;

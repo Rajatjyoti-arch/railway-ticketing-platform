@@ -104,8 +104,12 @@ struct Journey {
 #[derive(Serialize, Deserialize)]
 struct Count {
     available_seats: i64,
+    waitlist_required: bool,
     as_of: chrono::DateTime<chrono::Utc>,
 }
+
+// Route length, free seats, whether anyone is queued, and the read time.
+type Snapshot = (i32, i64, bool, chrono::DateTime<chrono::Utc>);
 
 #[derive(Clone)]
 struct Reads {
@@ -159,7 +163,7 @@ async fn read(
     let Ok(_read) = state.database_reads.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let result: Result<Option<(i32, i64, chrono::DateTime<chrono::Utc>)>, _> = sqlx::query_as(
+    let result: Result<Option<Snapshot>, _> = sqlx::query_as(
         // Subtract occupied numbers once per run. A correlated anti-join
         // can scan all claims per seat when a new sale lacks statistics.
         "SELECT r.stop_count,
@@ -174,7 +178,12 @@ async fn read(
                SELECT c.seat_no FROM seat_segment_claims c
                WHERE c.run_id=$1 AND c.segment >= $2 AND c.segment < $3
              ) free_seats
-         ) END, statement_timestamp() FROM train_runs r WHERE r.id=$1",
+         ) END,
+         -- Same rule as waitlist::priority: anyone queued for an overlapping
+         -- journey goes first, so a direct hold would be refused.
+         EXISTS(SELECT 1 FROM active_waiters w WHERE w.run_id=$1 AND w.travel_class=$4
+           AND w.quota=$5 AND w.from_stop<$3 AND w.to_stop>$2),
+         statement_timestamp() FROM train_runs r WHERE r.id=$1",
     )
     .bind(run)
     .bind(q.from_stop)
@@ -185,11 +194,12 @@ async fn read(
     .await;
     drop(_read);
     let count = match result {
-        Ok(Some((stops, _, _))) if q.to_stop >= stops => {
+        Ok(Some((stops, ..))) if q.to_stop >= stops => {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        Ok(Some((_, available_seats, as_of))) => Count {
+        Ok(Some((_, available_seats, waitlist_required, as_of))) => Count {
             available_seats,
+            waitlist_required,
             as_of,
         },
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
