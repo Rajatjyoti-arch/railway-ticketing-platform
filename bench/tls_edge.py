@@ -243,7 +243,7 @@ def main():
     api = Path(os.environ.get("RAILWAY_BIN", "target/release/railway-api")).resolve()
     nginx = os.environ.get("NGINX_BIN", "nginx")
     db = base + ("&" if "?" in base else "?") + urlencode({"options[search_path]": schema})
-    env = dict(os.environ, DATABASE_URL=db, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture",
+    env = dict(os.environ, DATABASE_URL=db, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture", REQUIRE_TRAVELLERS="false",
                QUEUE_MAX_STREAMS=str(args.connections), QUEUE_STREAM_MAX_AGE_SECONDS="120")
 
     if args.socket_peer_only:

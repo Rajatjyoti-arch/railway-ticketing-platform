@@ -56,6 +56,9 @@ pub struct Booking {
     pub seat_numbers: Vec<i32>,
     pub shared_berth: bool,
     pub rac_places: serde_json::Value,
+    pub fare_minor: Option<i64>,
+    pub pnr: Option<String>,
+    pub travellers: serde_json::Value,
 }
 
 #[derive(Debug)]
@@ -70,6 +73,11 @@ pub enum Error {
     BookingClosed,
     CancellationClosed,
     AccountLimit,
+    TravellersRequired,
+    EmailTaken,
+    LoginFailed,
+    SignInBusy,
+    AdminOnly,
     QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
@@ -93,6 +101,7 @@ pub struct Reservations {
     pool: PgPool,
     hold_seconds: i32,
     pub(crate) account_limit: i64,
+    pub(crate) require_travellers: bool,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
 }
 
@@ -107,12 +116,19 @@ impl Reservations {
             pool,
             hold_seconds,
             account_limit: ACCOUNT_LIMIT,
+            require_travellers: false,
             provider_breaker: Default::default(),
         })
     }
 
     pub fn with_account_limit(mut self, limit: i64) -> Self {
         self.account_limit = limit;
+        self
+    }
+
+    /// Refuse checkout until every passenger has a name and age.
+    pub fn require_travellers(mut self, required: bool) -> Self {
+        self.require_travellers = required;
         self
     }
 
@@ -240,7 +256,9 @@ impl Reservations {
             }
             // Set the deadline after claims are acquired, not before contention waits.
             let updated = sqlx::query(
-                "UPDATE bookings SET expires_at = least(booking_cutoff(run_id,from_stop),
+                "UPDATE bookings SET
+                    fare_minor=passengers*journey_fare(run_id,from_stop,to_stop,travel_class,quota),
+                    expires_at = least(booking_cutoff(run_id,from_stop),
                     clock_timestamp() + make_interval(secs => $2::double precision))
                  WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()",
             )
@@ -270,7 +288,9 @@ impl Reservations {
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         sqlx::query_as(
             "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state, b.travel_class, b.quota,
-                    b.version, b.expires_at,b.shared_berth,
+                    b.version, b.expires_at,b.shared_berth,b.fare_minor,b.pnr,
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object('name',p.full_name,'age',p.age) ORDER BY p.position)
+                        FROM booking_passengers p WHERE p.booking_id=b.id),'[]'::jsonb) AS travellers,
                     COALESCE((SELECT jsonb_agg(jsonb_build_object('seat_no',s.seat_no,'berth',s.rac_berth,'half',s.rac_half) ORDER BY s.seat_no)
                         FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                         WHERE bs.booking_id=b.id AND b.shared_berth AND s.rac_berth IS NOT NULL),'[]'::jsonb) AS rac_places,

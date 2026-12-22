@@ -164,7 +164,7 @@ def main():
             return f"http://127.0.0.1:{port}", f"127.0.0.1:{port}"
         url, address = local_endpoint()
         db_url = base + ("&" if "?" in base else "?") + urlencode({"options[search_path]":schema})
-        env = dict(os.environ, DATABASE_URL=db_url, BIND_ADDR=address, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
+        env = dict(os.environ, DATABASE_URL=db_url, BIND_ADDR=address, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture", REQUIRE_TRAVELLERS="false")
         env.pop("REDIS_URL", None)
         env.pop("TRUSTED_PROXY_IP", None)
         if args.peers > 1:

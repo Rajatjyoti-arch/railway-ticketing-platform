@@ -1,0 +1,276 @@
+//! Email and password sign-in. Sessions are the same opaque bearer tokens the CLI issues.
+use crate::{
+    http::ApiError,
+    reservation::{Error, Reservations},
+    sessions,
+};
+use argon2::{
+    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::{SaltString, rand_core::OsRng},
+};
+use axum::{
+    Extension, Json,
+    extract::{Request, State},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, PgPool};
+use std::{sync::LazyLock, time::Duration};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+const FREE_ATTEMPTS: i32 = 5;
+// Each hash uses about 19 MiB and a full core. Bound both across all requests.
+static HASHING: Semaphore = Semaphore::const_new(2);
+static UNKNOWN_ACCOUNT: LazyLock<String> = LazyLock::new(|| hash("no such account"));
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Registration {
+    name: String,
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Login {
+    email: String,
+    password: String,
+}
+
+#[derive(Serialize, FromRow)]
+pub(crate) struct Profile {
+    pub name: String,
+    pub email: Option<String>,
+    pub is_admin: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SignedIn {
+    pub token: String,
+    pub profile: Profile,
+}
+
+fn hash(password: &str) -> String {
+    Argon2::default()
+        .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+        .expect("default Argon2 parameters are valid")
+        .to_string()
+}
+
+fn matches(password: &str, stored: &str) -> bool {
+    PasswordHash::new(stored).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let permit = tokio::time::timeout(Duration::from_secs(3), HASHING.acquire())
+        .await
+        .map_err(|_| Error::SignInBusy)?
+        .expect("semaphore stays open");
+    let result = tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Error::SignInBusy);
+    drop(permit);
+    result
+}
+
+fn normal_email(raw: &str) -> Result<String, Error> {
+    let email = raw.trim().to_lowercase();
+    let valid = email.len() <= 254
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && email.split_once('@').is_some_and(|(user, host)| {
+            !user.is_empty()
+                && !host.contains('@')
+                && host.contains('.')
+                && host.split('.').all(|label| !label.is_empty())
+        });
+    if valid {
+        Ok(email)
+    } else {
+        Err(Error::Invalid("enter a valid email address"))
+    }
+}
+
+/// Trim a person's name and collapse inner spaces.
+pub(crate) fn clean_name(raw: &str) -> Result<String, Error> {
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !(2..=80).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(Error::Invalid("names must contain 2 to 80 characters"));
+    }
+    Ok(name)
+}
+
+pub async fn register(
+    pool: &PgPool,
+    name: &str,
+    email: &str,
+    password: &str,
+) -> Result<(Uuid, String), Error> {
+    let (name, email) = (clean_name(name)?, normal_email(email)?);
+    if password.chars().count() < 10 || password.len() > 128 {
+        return Err(Error::Invalid("use a password of 10 to 128 characters"));
+    }
+    let secret = password.to_owned();
+    let hashed = off_thread(move || hash(&secret)).await?;
+    let owner = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO accounts(owner_id,email,display_name,password_hash) VALUES($1,$2,$3,$4)
+         ON CONFLICT (email) DO NOTHING",
+    )
+    .bind(owner)
+    .bind(email)
+    .bind(name)
+    .bind(hashed)
+    .execute(pool)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(Error::EmailTaken);
+    }
+    Ok((owner, sessions::issue(pool, owner).await?))
+}
+
+/// Unknown, wrong and paused sign-ins give one answer, so it reveals no accounts.
+pub async fn login(pool: &PgPool, email: &str, password: &str) -> Result<(Uuid, String), Error> {
+    if password.len() > 128 {
+        return Err(Error::LoginFailed);
+    }
+    let email = normal_email(email)?;
+    let account: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT owner_id,password_hash,coalesce(locked_until>clock_timestamp(),false)
+         FROM accounts WHERE email=$1",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await?;
+    let (owner, stored, locked) = match account {
+        Some((owner, stored, locked)) => (Some(owner), stored, locked),
+        None => (None, UNKNOWN_ACCOUNT.clone(), false),
+    };
+    let secret = password.to_owned();
+    let correct = off_thread(move || matches(&secret, &stored)).await?;
+    let Some(owner) = owner.filter(|_| !locked) else {
+        return Err(Error::LoginFailed);
+    };
+    if !correct {
+        sqlx::query(
+            "UPDATE accounts SET failed_logins=failed_logins+1, locked_until=
+                CASE WHEN failed_logins+1>=$2 THEN clock_timestamp()+interval '1 minute' END
+             WHERE owner_id=$1",
+        )
+        .bind(owner)
+        .bind(FREE_ATTEMPTS)
+        .execute(pool)
+        .await?;
+        return Err(Error::LoginFailed);
+    }
+    sqlx::query(
+        "UPDATE accounts SET failed_logins=0,locked_until=NULL WHERE owner_id=$1 AND failed_logins>0",
+    )
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    Ok((owner, sessions::issue(pool, owner).await?))
+}
+
+async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
+    let found = sqlx::query_as(
+        "SELECT display_name AS name,email,is_admin FROM accounts WHERE owner_id=$1",
+    )
+    .bind(owner)
+    .fetch_optional(pool)
+    .await?;
+    // Operator-issued and demo sessions have no account row.
+    Ok(found.unwrap_or(Profile {
+        name: "Guest".into(),
+        email: None,
+        is_admin: false,
+    }))
+}
+
+pub async fn grant_admin(pool: &PgPool, email: &str) -> Result<(), Error> {
+    let changed = sqlx::query("UPDATE accounts SET is_admin=true WHERE email=$1")
+        .bind(normal_email(email)?)
+        .execute(pool)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+pub(crate) async fn register_route(
+    State(service): State<Reservations>,
+    Json(input): Json<Registration>,
+) -> Result<Json<SignedIn>, ApiError> {
+    let pool = service.pool();
+    let (owner, token) = register(pool, &input.name, &input.email, &input.password).await?;
+    let profile = profile(pool, owner).await?;
+    Ok(Json(SignedIn { token, profile }))
+}
+
+pub(crate) async fn login_route(
+    State(service): State<Reservations>,
+    Json(input): Json<Login>,
+) -> Result<Json<SignedIn>, ApiError> {
+    let pool = service.pool();
+    let (owner, token) = login(pool, &input.email, &input.password).await?;
+    let profile = profile(pool, owner).await?;
+    Ok(Json(SignedIn { token, profile }))
+}
+
+pub(crate) async fn me(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+) -> Result<Json<Profile>, ApiError> {
+    Ok(Json(profile(service.pool(), owner).await?))
+}
+
+/// Runs after authentication and reads the role each time, so removal is immediate.
+pub(crate) async fn require_admin(
+    State(pool): State<PgPool>,
+    Extension(owner): Extension<Uuid>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match profile(&pool, owner).await {
+        Ok(profile) if profile.is_admin => next.run(request).await,
+        Ok(_) => ApiError::from(Error::AdminOnly).into_response(),
+        Err(error) => ApiError::from(error).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emails_and_names_are_normalized_or_rejected() {
+        assert_eq!(
+            normal_email(" Asha@Example.COM ").unwrap(),
+            "asha@example.com"
+        );
+        for bad in ["", "a", "a@b", "@b.co", "a@@b.co", "a b@c.co", "a@b..co"] {
+            assert!(normal_email(bad).is_err(), "{bad}");
+        }
+        assert_eq!(clean_name("  Asha   Rao ").unwrap(), "Asha Rao");
+        assert!(clean_name("A").is_err());
+        assert!(clean_name("A\u{7}bc").is_err());
+    }
+
+    #[test]
+    fn hashes_are_salted_and_verify_only_the_same_password() {
+        let (a, b) = (hash("correct horse"), hash("correct horse"));
+        assert_ne!(a, b);
+        assert!(matches("correct horse", &a));
+        assert!(!matches("wrong horse", &a));
+        assert!(!matches("correct horse", "not a hash"));
+    }
+}

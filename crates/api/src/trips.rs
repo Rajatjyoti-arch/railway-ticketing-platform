@@ -17,12 +17,13 @@ pub(crate) async fn recent(
     let result = sqlx::query_scalar(
         "WITH latest AS (
             SELECT id, run_id, from_stop, to_stop, passengers, travel_class, quota, state,
-                   expires_at, created_at, shared_berth
+                   expires_at, created_at, shared_berth, fare_minor, pnr
             FROM bookings WHERE owner_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
         ), trips AS (
             SELECT b.id, b.run_id, b.state, b.passengers, b.travel_class AS class, b.quota,
-                   b.expires_at, b.created_at, b.shared_berth, r.service_code, r.origin_date,
+                   b.expires_at, b.created_at, b.shared_berth, b.fare_minor, b.pnr, r.service_code, r.service_name, r.origin_date,
                    a.station_code AS origin, z.station_code AS destination, a.departure_at,
+                   z.departure_at AS destination_at,
                    p.state AS payment, p.amount_minor,
                    ARRAY(SELECT s.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                        WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth
@@ -33,7 +34,7 @@ pub(crate) async fn recent(
             LEFT JOIN payments p ON p.booking_id=b.id
         ), waiting AS (
             SELECT w.id, w.ticket, w.passengers, w.travel_class AS class, w.quota,
-                   r.service_code, r.origin_date, a.station_code AS origin, z.station_code AS destination
+                   r.service_code, r.service_name, r.origin_date, a.station_code AS origin, z.station_code AS destination
             FROM waitlist_entries w JOIN train_runs r ON r.id=w.run_id
             LEFT JOIN run_stops a ON a.run_id=w.run_id AND a.stop_index=w.from_stop
             LEFT JOIN run_stops z ON z.run_id=w.run_id AND z.stop_index=w.to_stop

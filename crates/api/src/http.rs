@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -49,6 +49,7 @@ pub fn router(
         ));
     let protected = Router::new()
         .route("/v1/me/trips", get(crate::trips::recent))
+        .route("/v1/me", get(crate::accounts::me))
         .route("/v1/session", delete(sign_out))
         .route("/v1/holds", post(hold))
         .route("/v1/waitlist", post(join_waitlist))
@@ -57,7 +58,22 @@ pub fn router(
         .route("/v1/bookings/{id}", get(booking))
         .route("/v1/bookings/{id}/cancel", post(cancel))
         .route("/v1/bookings/{id}/checkout", post(checkout))
+        .route("/v1/bookings/{id}/travellers", put(crate::passengers::put))
+        .merge(
+            crate::admin::routes().route_layer(middleware::from_fn_with_state(
+                service.pool().clone(),
+                crate::accounts::require_admin,
+            )),
+        )
         .route_layer(auth);
+    // Password guessing gets a much smaller allowance than ordinary requests.
+    let sign_in = Router::new()
+        .route("/v1/auth/register", post(crate::accounts::register_route))
+        .route("/v1/auth/login", post(crate::accounts::login_route))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).budget(30, 60)),
+            crate::traffic::limit_peer,
+        ));
     let mut writes = protected;
     if let Some(key) = webhook_key {
         writes = writes.route(
@@ -77,6 +93,7 @@ pub fn router(
         ));
     Router::new()
         .merge(writes)
+        .merge(sign_in)
         .merge(queue)
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
@@ -260,6 +277,31 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "account_limit",
                 "Pay for or release an existing request on this train first",
+            ),
+            Error::TravellersRequired => (
+                StatusCode::CONFLICT,
+                "travellers_required",
+                "Enter a name and age for every passenger before paying",
+            ),
+            Error::EmailTaken => (
+                StatusCode::CONFLICT,
+                "email_taken",
+                "An account already uses this email. Sign in instead",
+            ),
+            Error::LoginFailed => (
+                StatusCode::UNAUTHORIZED,
+                "login_failed",
+                "Email or password is incorrect. After repeated attempts, wait a minute",
+            ),
+            Error::SignInBusy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sign_in_busy",
+                "Sign-in is busy. Try again in a moment",
+            ),
+            Error::AdminOnly => (
+                StatusCode::FORBIDDEN,
+                "admin_only",
+                "This account is not an administrator",
             ),
             Error::QuotaClosed => (
                 StatusCode::CONFLICT,

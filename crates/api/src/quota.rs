@@ -106,10 +106,23 @@ pub async fn configure(
     seats: &[i32],
 ) -> Result<DateTime<Utc>, Error> {
     let mut tx = pool.begin().await?;
+    let opening = configure_on(&mut tx, run, class, from, to, seats).await?;
+    tx.commit().await?;
+    Ok(opening)
+}
+
+pub(crate) async fn configure_on(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+    class: TravelClass,
+    from: i32,
+    to: i32,
+    seats: &[i32],
+) -> Result<DateTime<Utc>, Error> {
     let (origin, stops): (NaiveDate, i32) =
         sqlx::query_as("SELECT origin_date,stop_count FROM train_runs WHERE id=$1 FOR UPDATE")
             .bind(run)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(Error::NotFound)?;
     if from < 0 || to <= from || to >= stops || seats.is_empty() {
@@ -127,7 +140,7 @@ pub async fn configure(
     .bind(from)
     .bind(to)
     .bind(opening)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if created == 0 {
@@ -142,7 +155,7 @@ pub async fn configure(
     .bind(run)
     .bind(class.code())
     .bind(seats)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if changed != seats.len() as u64 {
@@ -150,7 +163,6 @@ pub async fn configure(
             "Tatkal seats must be distinct, unused, full seats of the selected class",
         ));
     }
-    tx.commit().await?;
     Ok(opening)
 }
 

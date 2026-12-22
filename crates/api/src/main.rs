@@ -106,6 +106,14 @@ async fn main() -> Result<(), WorkerError> {
             .map_err(|error| format!("Tatkal eligibility failed: {error:?}"))?;
         return Ok(());
     }
+    if let [command, email] = &args[..]
+        && command == "grant-admin"
+    {
+        railway_api::accounts::grant_admin(&pool, email)
+            .await
+            .map_err(|error| format!("admin grant failed: {error:?}"))?;
+        return Ok(());
+    }
     if let [command, run, class, from, to, seats @ ..] = &args[..]
         && command == "configure-tatkal"
     {
@@ -140,7 +148,7 @@ async fn main() -> Result<(), WorkerError> {
     }
     if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -168,7 +176,17 @@ async fn main() -> Result<(), WorkerError> {
         .map(|address| address.parse())
         .transpose()?;
     let queue_pool = database_pool(5).connect(&database_url).await?;
-    let service = Reservations::new(pool.clone(), 120).expect("valid configured hold lifetime");
+    let hold_seconds = std::env::var("HOLD_SECONDS")
+        .unwrap_or_else(|_| "300".into())
+        .parse()?;
+    let require_travellers = match std::env::var("REQUIRE_TRAVELLERS").as_deref() {
+        Ok("true") | Err(std::env::VarError::NotPresent) => true,
+        Ok("false") => false,
+        _ => return Err("REQUIRE_TRAVELLERS must be true or false".into()),
+    };
+    let service = Reservations::new(pool.clone(), hold_seconds)
+        .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
+        .require_travellers(require_travellers);
     let sweeper = service.clone();
     let expiry = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -182,6 +200,18 @@ async fn main() -> Result<(), WorkerError> {
                 Ok(count) if count > 0 => tracing::info!(count, "holds expired"),
                 Err(error) => tracing::error!(?error, "expiry pass failed"),
                 _ => {}
+            }
+        }
+    });
+    let cleanup_pool = pool.clone();
+    let cleanup = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            match railway_api::maintenance::purge(&cleanup_pool).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "expired records removed"),
+                Err(error) => tracing::error!(%error, "cleanup failed"),
             }
         }
     });
@@ -248,13 +278,20 @@ async fn main() -> Result<(), WorkerError> {
         trusted_proxy,
     )
     .merge(reads);
-    let app = railway_api::metrics::instrument(app);
+    let app = railway_api::metrics::instrument(
+        app.merge(railway_api::web::config(sandbox, hold_seconds)),
+    );
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
         eprintln!("Passenger demo ready at http://{address} (synthetic data, mock payments)");
         app
     } else {
         app
+    };
+    let site = std::env::var_os("WEB_DIR").or_else(|| sandbox.then(|| "web/dist".into()));
+    let app = match site {
+        Some(directory) => app.merge(railway_api::web::site(directory.as_ref())?),
+        None => app,
     };
     let result = axum::serve(
         listener,
@@ -265,6 +302,8 @@ async fn main() -> Result<(), WorkerError> {
         streams.stop();
     })
     .await;
+    cleanup.abort();
+    let _ = cleanup.await;
     backlog_sampler.abort();
     let _ = backlog_sampler.await;
     notifications.abort();

@@ -27,6 +27,8 @@ auth="Authorization: Bearer $token"
 forward
 id=$(curl -fsS -H "$auth" -H 'Idempotency-Key: kind-rollback' -H 'Content-Type: application/json' \
     -d "{\"run_id\":\"$run\",\"from_stop\":0,\"to_stop\":3,\"passengers\":2}" "$api/v1/holds" | jq -er .id)
+curl -fsS -X PUT -H "$auth" -H 'Content-Type: application/json' \
+    -d '{"travellers":[{"name":"Test One","age":30},{"name":"Test Two","age":31}]}' "$api/v1/bookings/$id/travellers"
 curl -fsS -X POST -H "$auth" "$api/v1/bookings/$id/checkout"
 for _ in {1..30}; do
     if booking | jq -e '.state == "CONFIRMED"' >/dev/null; then break; fi

@@ -25,8 +25,9 @@ impl Reservations {
     #[tracing::instrument(name = "payment.checkout", skip_all)]
     pub async fn checkout(&self, owner: Uuid, id: Uuid) -> Result<Payment, Error> {
         let mut tx = self.pool().begin().await?;
-        let (state, passengers): (String, i32) = sqlx::query_as(
-            "SELECT state, passengers FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+        let (state, amount): (String, i64) = sqlx::query_as(
+            "SELECT state, coalesce(fare_minor, passengers*10000::bigint)
+             FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",
         )
         .bind(owner)
         .bind(id)
@@ -41,13 +42,19 @@ impl Reservations {
         {
             return Ok(payment);
         }
-        let valid: bool =
-            sqlx::query_scalar("SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() FROM bookings WHERE id=$1")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let (valid, named): (bool, bool) = sqlx::query_as(
+            "SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp(),
+                (SELECT count(*) FROM booking_passengers p WHERE p.booking_id=b.id)=passengers
+             FROM bookings b WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         if state != "HELD" || !valid {
             return Err(Error::TransitionConflict);
+        }
+        if self.require_travellers && !named {
+            return Err(Error::TravellersRequired);
         }
         let payment = sqlx::query_as(
             "INSERT INTO payments (booking_id, attempt_id, amount_minor, state)
@@ -55,7 +62,7 @@ impl Reservations {
         )
         .bind(id)
         .bind(Uuid::new_v4())
-        .bind(i64::from(passengers) * 10000)
+        .bind(amount)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

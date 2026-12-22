@@ -145,7 +145,7 @@ def main():
                 f"-k {shlex.quote(str(sock))} -h {shlex.quote(listen)} -p {pg_port}","start")
         processes=[]
         def start_api(url):
-            env = dict(os.environ, DATABASE_URL=url, BIND_ADDR=f"127.0.0.1:{api_port}",
+            env = dict(os.environ, DATABASE_URL=url, BIND_ADDR=f"127.0.0.1:{api_port}", REQUIRE_TRAVELLERS="false",
                        RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
             for key in ("REDIS_URL", "KAFKA_BROKERS", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
                 env.pop(key, None)

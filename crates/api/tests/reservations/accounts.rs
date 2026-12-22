@@ -1,0 +1,346 @@
+use super::{Body, Error, Fixture, Request, StatusCode, Uuid, http, to_bytes};
+use axum::Router;
+use railway_api::{accounts, maintenance, passengers::Traveller};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+fn app(f: &Fixture) -> Router {
+    let pool = f.service.pool().clone();
+    http::router(
+        f.service.clone().require_travellers(true),
+        None,
+        Default::default(),
+        pool.clone(),
+        None,
+    )
+    .merge(railway_api::search::router(pool))
+}
+
+async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    request = request.header("idempotency-key", Uuid::new_v4().to_string());
+    let body = match body {
+        Some(value) => {
+            request = request.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn traveller(name: &str, age: i16) -> Traveller {
+    Traveller {
+        name: name.into(),
+        age,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn sign_in_hides_which_accounts_exist_and_pauses_guessing() {
+    let f = Fixture::new(1, 120).await;
+    let app = app(&f);
+    let person =
+        json!({"name":" Asha  Rao ","email":"Asha@Example.com","password":"long enough 1"});
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/v1/auth/register",
+        None,
+        Some(person.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["profile"]["name"], "Asha Rao");
+    assert_eq!(body["profile"]["email"], "asha@example.com");
+    let token = body["token"].as_str().unwrap().to_owned();
+    let (_, me) = call(&app, "GET", "/v1/me", Some(&token), None).await;
+    assert_eq!(me, body["profile"]);
+    let stored: String = sqlx::query_scalar("SELECT password_hash FROM accounts")
+        .fetch_one(f.service.pool())
+        .await
+        .unwrap();
+    assert!(stored.starts_with("$argon2id$") && !stored.contains("long enough"));
+    let (status, body) = call(&app, "POST", "/v1/auth/register", None, Some(person)).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::CONFLICT, &json!("email_taken"))
+    );
+    let short = json!({"name":"Bo","email":"b@example.com","password":"short"});
+    let (status, _) = call(&app, "POST", "/v1/auth/register", None, Some(short)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let login = |email: &str, password: &str| {
+        let body = json!({"email":email,"password":password});
+        let app = app.clone();
+        async move { call(&app, "POST", "/v1/auth/login", None, Some(body)).await }
+    };
+    let unknown = login("nobody@example.com", "long enough 1").await;
+    let mut wrong = (StatusCode::OK, Value::Null);
+    for _ in 0..5 {
+        wrong = login("asha@example.com", "wrong password").await;
+    }
+    assert_eq!(unknown.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(unknown, wrong);
+    // The right password is refused with the same answer during the pause.
+    assert_eq!(login("asha@example.com", "long enough 1").await, unknown);
+    sqlx::query("UPDATE accounts SET locked_until=now()-interval '1 second'")
+        .execute(f.service.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        login("ASHA@example.com", "long enough 1").await.0,
+        StatusCode::OK
+    );
+    f.clean().await;
+}
+
+fn train(origin: &str) -> Value {
+    json!({
+        "service_code":"RX101","service_name":"River Express","origin_date":origin,
+        "stops":[
+            {"station_code":"AAA","station_name":"Alpha","departure_at":format!("{origin}T06:00:00+05:30"),"distance_km":0},
+            {"station_code":"BBB","station_name":"Beta","departure_at":format!("{origin}T09:00:00+05:30"),"distance_km":200},
+            {"station_code":"CCC","station_name":"Gamma","departure_at":format!("{origin}T12:00:00+05:30"),"distance_km":500}],
+        "coaches":[{"class":"SL","seats":10,"tatkal_seats":2},{"class":"3A","seats":4}]
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn administrators_publish_a_train_that_passengers_book_with_names_fare_and_pnr() {
+    let f = Fixture::new(1, 120).await;
+    let (app, pool) = (app(&f), f.service.pool());
+    let (_, admin) = accounts::register(pool, "Op Erator", "op@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let (_, buyer) = accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let publish = |token: String, body: Value| {
+        let app = app.clone();
+        async move { call(&app, "POST", "/v1/admin/trains", Some(&token), Some(body)).await }
+    };
+    assert_eq!(
+        publish(admin.clone(), train("2030-02-01")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for path in ["/v1/admin/overview"] {
+        assert_eq!(
+            call(&app, "GET", path, None, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, "GET", path, Some(&buyer), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    accounts::grant_admin(pool, "OP@example.com").await.unwrap();
+    let (status, created) = publish(admin.clone(), train("2030-02-01")).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        publish(admin.clone(), train("2030-02-01")).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut backwards = train("2030-02-02");
+    backwards["stops"][2]["distance_km"] = json!(100);
+    assert_eq!(
+        publish(admin.clone(), backwards).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (_, found) = call(
+        &app,
+        "GET",
+        "/v1/search?from=AAA&to=CCC&origin_date=2030-02-01",
+        None,
+        None,
+    )
+    .await;
+    let journey = &found["journeys"][0];
+    assert_eq!(journey["service_name"], "River Express");
+    assert_eq!(journey["distance_km"], 500);
+    // 5000 + 45*500 = 27500 paise. Tatkal adds 30 percent, then rounds up to 500.
+    assert_eq!(
+        journey["fares"]["SL"],
+        json!({"GENERAL":27500,"TATKAL":36000})
+    );
+    let (_, stations) = call(&app, "GET", "/v1/stations", None, None).await;
+    assert_eq!(stations["stations"].as_array().unwrap().len(), 3);
+
+    let hold = json!({"run_id":created["run_id"],"from_stop":0,"to_stop":2,"passengers":2});
+    let (status, held) = call(&app, "POST", "/v1/holds", Some(&buyer), Some(hold)).await;
+    assert_eq!(status, StatusCode::OK, "{held}");
+    assert_eq!(held["fare_minor"], 55000);
+    let booking = format!("/v1/bookings/{}", held["id"].as_str().unwrap());
+    // A later price change must not alter an existing hold.
+    let price = json!({"base_minor":9999,"per_km_minor":99,"tatkal_percent":30});
+    let (status, _) = call(&app, "PUT", "/v1/admin/fares/SL", Some(&admin), Some(price)).await;
+    assert_eq!(status, StatusCode::OK);
+    let checkout = format!("{booking}/checkout");
+    let (status, body) = call(&app, "POST", &checkout, Some(&buyer), None).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::CONFLICT, &json!("travellers_required"))
+    );
+
+    let put = |token: String, body: Value| {
+        let (app, path) = (app.clone(), format!("{booking}/travellers"));
+        async move {
+            call(
+                &app,
+                "PUT",
+                &path,
+                Some(&token),
+                Some(json!({"travellers":body})),
+            )
+            .await
+        }
+    };
+    let one = json!([{"name":"Asha Rao","age":31}]);
+    let two = json!([{"name":"Asha Rao","age":31},{"name":"Dev  Rao","age":4}]);
+    assert_eq!(put(buyer.clone(), one).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        put(admin.clone(), two.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, saved) = put(buyer.clone(), two.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["travellers"][1], json!({"name":"Dev Rao","age":4}));
+    let (status, payment) = call(&app, "POST", &checkout, Some(&buyer), None).await;
+    assert_eq!(
+        (status, &payment["amount_minor"]),
+        (StatusCode::OK, &json!(55000))
+    );
+    assert_eq!(put(buyer.clone(), two).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&app, "GET", &booking, Some(&buyer), None).await.1["pnr"],
+        Value::Null
+    );
+    f.service.payment_tick(&f.payments(false)).await.unwrap();
+    let (_, ticket) = call(&app, "GET", &booking, Some(&buyer), None).await;
+    assert_eq!(ticket["state"], "CONFIRMED");
+    let pnr = ticket["pnr"].as_str().unwrap();
+    assert!(pnr.len() == 10 && pnr.bytes().all(|b| b.is_ascii_digit()));
+    // Names stay out of the event stream.
+    let leaked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE payload::text ILIKE '%rao%'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(leaked, 0);
+    let (_, seen) = call(&app, "GET", "/v1/admin/overview", Some(&admin), None).await;
+    let row = &seen["trains"].as_array().unwrap();
+    let row = row.iter().find(|t| t["service_code"] == "RX101").unwrap();
+    assert_eq!((&row["seats"], &row["confirmed"]), (&json!(14), &json!(2)));
+    assert_eq!(seen["paid_minor"], 55000);
+    let email = json!({"email":"asha@example.com"});
+    let path = "/v1/admin/tatkal-eligibility";
+    let (status, _) = call(&app, "POST", path, Some(&admin), Some(email)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(f.count("tatkal_eligible_accounts").await, 1);
+    assert_eq!(f.count("admin_actions").await, 3);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn names_cannot_change_while_checkout_commits() {
+    let f = Fixture::new(8, 120).await;
+    let service = f.service.clone().require_travellers(true);
+    let held = service
+        .hold(f.owner, "race", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    service
+        .set_travellers(f.owner, held.id, &[traveller("First Name", 30)])
+        .await
+        .unwrap();
+    // Hold the booking lock as checkout does, and commit its payment while the edit waits.
+    let mut tx = f.service.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM bookings WHERE id=$1 FOR UPDATE")
+        .bind(held.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO payments(booking_id,attempt_id,amount_minor,state) VALUES($1,$2,10000,'PENDING')")
+        .bind(held.id)
+        .bind(Uuid::new_v4())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (editor, owner) = (service.clone(), f.owner);
+    let edit = tokio::spawn(async move {
+        editor
+            .set_travellers(owner, held.id, &[traveller("Second Name", 40)])
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!edit.is_finished());
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        edit.await.unwrap(),
+        Err(Error::TransitionConflict)
+    ));
+    let kept = service.get(f.owner, held.id).await.unwrap();
+    assert_eq!(kept.travellers[0]["name"], "First Name");
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn cleanup_removes_only_finished_old_records() {
+    let f = Fixture::new(2, 120).await;
+    let pool = f.service.pool();
+    let live = railway_api::sessions::issue(pool, f.owner).await.unwrap();
+    railway_api::sessions::issue(pool, f.owner).await.unwrap();
+    sqlx::query("UPDATE api_sessions SET expires_at=now()-interval '2 days' WHERE token_hash<>sha256($1::text::bytea)")
+        .bind(&live)
+        .execute(pool)
+        .await
+        .unwrap();
+    f.service
+        .hold(f.owner, "a", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    f.service
+        .hold(f.owner, "b", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outbox_events SET created_at=now()-interval '90 days'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE outbox_events SET published_at=now()-interval '40 days'
+         WHERE event_id=(SELECT event_id FROM outbox_events LIMIT 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(maintenance::purge(pool).await.unwrap(), 2);
+    assert_eq!(f.count("api_sessions").await, 1);
+    assert_eq!(f.count("outbox_events").await, 1, "unpublished events stay");
+    assert_eq!(f.count("bookings").await, 2);
+    f.clean().await;
+}

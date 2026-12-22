@@ -15,6 +15,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 #[path = "reservations/account_limits.rs"]
 mod account_limits;
+#[path = "reservations/accounts.rs"]
+mod accounts;
 #[path = "reservations/availability.rs"]
 mod availability;
 #[path = "reservations/ownership.rs"]

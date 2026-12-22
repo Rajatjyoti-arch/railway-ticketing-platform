@@ -30,12 +30,39 @@ struct Journey {
     destination_at: Option<chrono::DateTime<chrono::Utc>>,
     gated: bool,
     tatkal_opens: serde_json::Value,
+    service_name: Option<String>,
+    distance_km: Option<i32>,
+    fares: serde_json::Value,
+}
+
+#[derive(Serialize, FromRow)]
+struct Station {
+    code: String,
+    name: String,
 }
 
 pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/search", get(search))
+        .route("/v1/stations", get(stations))
         .with_state((pool, Arc::new(Semaphore::new(4))))
+}
+
+async fn stations(State((pool, permits)): State<(PgPool, Arc<Semaphore>)>) -> Response {
+    let Ok(_permit) = permits.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let rows: Result<Vec<Station>, _> =
+        sqlx::query_as("SELECT code,name FROM stations ORDER BY name,code LIMIT 10000")
+            .fetch_all(&pool)
+            .await;
+    match rows {
+        Ok(rows) => Json(serde_json::json!({"stations": rows})).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "station list failed");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
 }
 
 async fn search(
@@ -58,7 +85,12 @@ async fn search(
       EXISTS(SELECT 1 FROM sales s WHERE s.run_id=r.id) AS gated,
       coalesce((SELECT jsonb_object_agg(p.travel_class,p.opens_at) FROM tatkal_pools p
          WHERE p.run_id=r.id AND p.released_at IS NULL AND p.from_stop<=a.stop_index
-           AND p.to_stop>=b.stop_index),'{}') AS tatkal_opens
+           AND p.to_stop>=b.stop_index),'{}') AS tatkal_opens,
+      r.service_name,b.distance_km-a.distance_km AS distance_km,
+      coalesce((SELECT jsonb_object_agg(c.travel_class,jsonb_build_object(
+           'GENERAL',journey_fare(r.id,a.stop_index,b.stop_index,c.travel_class,'GENERAL'),
+           'TATKAL',journey_fare(r.id,a.stop_index,b.stop_index,c.travel_class,'TATKAL')))
+         FROM (SELECT DISTINCT travel_class FROM seats s WHERE s.run_id=r.id) c),'{}') AS fares
       FROM train_runs r JOIN run_stops a ON a.run_id=r.id
       JOIN run_stops b ON b.run_id=r.id AND b.stop_index>a.stop_index
       WHERE a.station_code=$1 AND b.station_code=$2 AND r.origin_date=$3 AND ($4::uuid IS NULL OR r.id>$4)
