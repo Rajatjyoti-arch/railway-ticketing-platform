@@ -165,8 +165,21 @@ async function main() {
     await heading(second, "Add passenger details");
     await nameAll(second, ["Meera Das"]);
     await button(second, "Save passengers").click();
+    await button(second, "Pay ₹705").waitFor();
+    // The payment settles between the page's two reads, so the first one is stale.
+    const booking = /\/v1\/bookings\/[0-9a-f-]{36}$/;
+    let stale = false;
+    await second.route(booking, async route => {
+      const response = await route.fetch();
+      if (stale) return route.fulfill({ response });
+      stale = true;
+      await second.waitForTimeout(1500);
+      await route.fulfill({ response, json: { ...await response.json(), state: "HELD", pnr: null } });
+    });
     await button(second, "Pay ₹705").click();
     await heading(second, "You are booked");
+    assert(stale);
+    await second.unroute(booking);
     await inspect(second, "ticket-mobile");
     console.log("Waiting room, waitlist offer and mobile payment passed.");
 

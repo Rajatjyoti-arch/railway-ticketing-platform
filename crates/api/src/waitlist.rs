@@ -39,6 +39,27 @@ impl Reservations {
         if key.is_empty() || key.len() > 128 || !key.is_ascii() {
             return Err(Error::Invalid("invalid idempotency key"));
         }
+        // Refuse what cannot succeed before waiting for the train's lock, so refused
+        // requests never delay real ones. Both rules are checked again under the lock.
+        let (known, active, gated): (bool, i64, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM waitlist_entries WHERE owner_id=$1 AND idempotency_key=$3),
+                (SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2
+                    AND state='HELD' AND expires_at>clock_timestamp())
+              + (SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2
+                    AND state='WAITING' AND boarding_deadline>clock_timestamp()),
+                EXISTS(SELECT 1 FROM sales WHERE run_id=$2)",
+        )
+        .bind(owner)
+        .bind(request.run_id)
+        .bind(key)
+        .fetch_one(self.pool())
+        .await?;
+        if !known && active >= self.account_limit {
+            return Err(Error::AccountLimit);
+        }
+        if !known && gated && grant.is_none() {
+            return Err(Error::AdmissionRequired);
+        }
         let mut tx = self.pool().begin().await?;
         let stops: i32 =
             sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id=$1 FOR UPDATE")

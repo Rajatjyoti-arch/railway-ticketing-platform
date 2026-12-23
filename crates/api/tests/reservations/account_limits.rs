@@ -250,3 +250,39 @@ async fn unused_turns_free_waiting_room_places_and_trains_share_the_budget() {
     assert_eq!(state, "ADMITTED");
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn refused_waitlist_requests_do_not_wait_for_the_train() {
+    let f = Fixture::new(4, 120).await;
+    let service = f.service.clone().with_account_limit(ACCOUNT_LIMIT);
+    for key in ["one", "two"] {
+        let held = service.hold(f.owner, key, f.request(0, 3, 1)).await;
+        held.unwrap();
+    }
+    let mut busy = f.service.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM train_runs WHERE id=$1 FOR UPDATE")
+        .bind(f.run)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let join = service.join_waitlist(f.owner, "three", f.request(0, 3, 1), None, false);
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(2), join).await;
+    assert!(matches!(refused, Ok(Err(Error::AccountLimit))));
+    busy.rollback().await.unwrap();
+
+    admission::enable(f.service.pool(), f.run, 1, 10)
+        .await
+        .unwrap();
+    let mut busy = f.service.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM train_runs WHERE id=$1 FOR UPDATE")
+        .bind(f.run)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let join = service.join_waitlist(Uuid::new_v4(), "four", f.request(0, 3, 1), None, false);
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(2), join).await;
+    assert!(matches!(refused, Ok(Err(Error::AdmissionRequired))));
+    busy.rollback().await.unwrap();
+    f.clean().await;
+}

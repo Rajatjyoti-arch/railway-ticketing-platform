@@ -103,7 +103,9 @@ export function Trip({ id }: { id: string }) {
   useEffect(() => { if (profile) void load(); }, [profile, load]);
   // With Stripe, an opened payment waits for the customer until they approve the card.
   const unapproved = stripeKey !== null && !approved && view?.booking.state === "HELD" && view.trip?.payment === "PENDING";
-  const waiting = !unapproved && view?.trip && (settling(view.trip) || (view.trip.state === "HELD" && view.trip.payment !== null));
+  // The booking can change between the two reads. Read again until they agree.
+  const waiting = !unapproved && view?.trip && (settling(view.trip) || view.trip.state !== view.booking.state
+    || (view.trip.state === "HELD" && view.trip.payment !== null));
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => void load(), 1200);
