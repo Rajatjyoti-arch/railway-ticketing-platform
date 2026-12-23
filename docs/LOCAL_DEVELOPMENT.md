@@ -34,6 +34,7 @@ There is no email service yet, so addresses are not verified and a forgotten pas
 | --- | --- | --- |
 | `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
 | `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
+| `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
 | `WEB_DIR` | unset | Serve a built site from this directory |
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
@@ -212,7 +213,7 @@ Search accepts uppercase station codes and the train's origin date. Results cont
 curl 'http://127.0.0.1:8080/v1/search?from=NDLS&to=HWH&origin_date=2030-01-01'
 ```
 
-A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service can offer the entire group a normal hold. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
+A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service offers a group the seats that are free as a normal hold, and the rest of the group keeps its place as a separate waiting entry. The list accepts up to 60% of a class's berths in AC classes and 30% in others, and at least 12 passengers. With `WAITLIST_RULES=whole-groups` it offers only entire groups. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
 
 Add `?accept_rac=true` to the waitlist request to accept a shared berth in the demo's dedicated RAC coach. Each RAC berth has two separately claimable places per route segment. `shared_berth` and `rac_places` in the booking identify the accommodation. The demo charges the same fixed fare. An upgrade atomically acquires full seats and releases shared claims, preserves the booking, payment and original deadline, and emits one versioned event. For overlapping journeys, older eligible entries take precedence for their resource type. Disjoint trips may proceed. Head-of-line blocking of smaller groups is an explicit fairness choice.
 
