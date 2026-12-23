@@ -530,3 +530,46 @@ async fn cancelled_payments_cannot_pile_up_for_the_shared_worker() {
     f.service.checkout(f.owner, last.unwrap()).await.unwrap();
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_new_password_signs_out_everyone_who_knew_the_old_one() {
+    let f = Fixture::new(1, 120).await;
+    let (app, pool) = (app(&f), f.service.pool());
+    let network = std::net::Ipv4Addr::LOCALHOST.into();
+    let (_, mine) = accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let (_, stolen) = accounts::login(pool, "asha@example.com", "long enough 1", network)
+        .await
+        .unwrap();
+    let path = "/v1/me/password";
+    for (current, new, expected) in [
+        (
+            "not the password",
+            "long enough 2",
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("long enough 1", "short", StatusCode::BAD_REQUEST),
+        ("long enough 1", "long enough 2", StatusCode::OK),
+    ] {
+        let body = json!({"current":current,"new":new});
+        let (status, answer) = call(&app, "PUT", path, Some(&mine), Some(body)).await;
+        assert_eq!(status, expected);
+        if status == StatusCode::OK {
+            let fresh = answer["token"].as_str().unwrap();
+            let (status, _) = call(&app, "GET", "/v1/me", Some(fresh), None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+    for old in [&mine, &stolen] {
+        let (status, _) = call(&app, "GET", "/v1/me", Some(old), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let old = accounts::login(pool, "asha@example.com", "long enough 1", network).await;
+    assert!(matches!(old, Err(Error::LoginFailed)));
+    accounts::login(pool, "asha@example.com", "long enough 2", network)
+        .await
+        .unwrap();
+    f.clean().await;
+}

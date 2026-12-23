@@ -52,6 +52,7 @@ pub fn router(
         .route("/v1/me/trips", get(crate::trips::recent))
         .route("/v1/me", get(crate::accounts::me))
         .route("/v1/session", delete(sign_out))
+        .route("/v1/me/password", put(crate::accounts::password_route))
         .route("/v1/holds", post(hold))
         .route("/v1/waitlist", post(join_waitlist))
         .route("/v1/waitlist/{id}", get(waitlist))

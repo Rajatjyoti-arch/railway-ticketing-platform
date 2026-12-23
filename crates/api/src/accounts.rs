@@ -118,6 +118,13 @@ pub(crate) fn clean_name(raw: &str) -> Result<String, Error> {
     Ok(name)
 }
 
+fn check_password(password: &str) -> Result<(), Error> {
+    if password.chars().count() < 10 || password.len() > 128 {
+        return Err(Error::Invalid("use a password of 10 to 128 characters"));
+    }
+    Ok(())
+}
+
 pub async fn register(
     pool: &PgPool,
     name: &str,
@@ -125,9 +132,7 @@ pub async fn register(
     password: &str,
 ) -> Result<(Uuid, String), Error> {
     let (name, email) = (clean_name(name)?, normal_email(email)?);
-    if password.chars().count() < 10 || password.len() > 128 {
-        return Err(Error::Invalid("use a password of 10 to 128 characters"));
-    }
+    check_password(password)?;
     let secret = password.to_owned();
     let hashed = off_thread(move || hash(&secret)).await?;
     let owner = Uuid::new_v4();
@@ -195,6 +200,37 @@ pub async fn login(
         .execute(pool)
         .await?;
     Ok((owner, sessions::issue(pool, owner).await?))
+}
+
+/// Ends every other session, so whoever learned the old password is signed out.
+pub async fn change_password(
+    pool: &PgPool,
+    owner: Uuid,
+    current: &str,
+    new: &str,
+    network: IpAddr,
+) -> Result<String, Error> {
+    check_password(new)?;
+    let email: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE owner_id=$1")
+        .bind(owner)
+        .fetch_optional(pool)
+        .await?;
+    // Signing in again also limits guesses made from a stolen session.
+    login(pool, &email.ok_or(Error::NotFound)?, current, network).await?;
+    let secret = new.to_owned();
+    let hashed = off_thread(move || hash(&secret)).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE accounts SET password_hash=$2 WHERE owner_id=$1")
+        .bind(owner)
+        .bind(hashed)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM api_sessions WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(sessions::issue(pool, owner).await?)
 }
 
 async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
@@ -275,6 +311,26 @@ pub(crate) async fn login_route(
     let pool = service.pool();
     let network = client.map_or(Ipv4Addr::UNSPECIFIED.into(), |Extension(client)| client.0);
     let (owner, token) = login(pool, &input.email, &input.password, network).await?;
+    let profile = profile(pool, owner).await?;
+    Ok(Json(SignedIn { token, profile }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NewPassword {
+    current: String,
+    new: String,
+}
+
+pub(crate) async fn password_route(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+    client: Option<Extension<ClientNetwork>>,
+    Json(input): Json<NewPassword>,
+) -> Result<Json<SignedIn>, ApiError> {
+    let pool = service.pool();
+    let network = client.map_or(Ipv4Addr::UNSPECIFIED.into(), |Extension(client)| client.0);
+    let token = change_password(pool, owner, &input.current, &input.new, network).await?;
     let profile = profile(pool, owner).await?;
     Ok(Json(SignedIn { token, profile }))
 }
