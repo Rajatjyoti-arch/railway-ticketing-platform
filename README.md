@@ -8,7 +8,9 @@ A Rust backend for railway flash sales inspired by Tatkal. Passengers can search
 
 [OpenAPI reference](docs/openapi.json) · [Release verification](docs/RELEASE_VERIFICATION.md) · [Deployment profiles](docs/DEPLOYMENT.md) · [Roadmap](docs/PROJECT_PLAN.md)
 
-![Railpass passenger demo with three Delhi to Howrah trains, departure times, fares and live seat counts](docs/images/railpass.png)
+![Railpass search from Howrah Junction to New Delhi beside a map of India drawn from its railway stations](docs/images/railpass.png)
+
+The site can search [9,883 Indian stations and 15,159 running trains](docs/TIMETABLE.md), loaded with one command. [Railway practice](docs/RAILWAY_PRACTICE.md) explains the design choices taken from Indian Railways and China's 12306. Railpass is independent and cannot issue real railway tickets.
 
 ## Benchmark results
 
