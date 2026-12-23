@@ -43,3 +43,29 @@ export function SignIn() {
       })}>Continue as a guest</button></div>}
   </div>;
 }
+
+export function ChangePassword() {
+  const { signIn } = useSite();
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState(false);
+  const { busy, error, run } = useAction();
+  return <section><h2>Password</h2>
+    <p role="status">{done && "Password changed. Every other device is signed out."}</p>
+    {!open ? <button type="button" onClick={() => { setOpen(true); setDone(false); }}>Change password</button>
+      : <form onSubmit={event => {
+        event.preventDefault();
+        const body = Object.fromEntries(new FormData(event.currentTarget));
+        void run(async () => {
+          const result = await api<{ token: string; profile: Profile }>("/v1/me/password", { method: "PUT", body });
+          signIn(result.token, result.profile);
+          setOpen(false);
+          setDone(true);
+        });
+      }}>
+        <label>Current password<input name="current" type="password" required maxLength={128} autoComplete="current-password" /></label>
+        <label>New password<input name="new" type="password" required minLength={10} maxLength={128} autoComplete="new-password" /></label>
+        <Problem error={error} />
+        <button className="primary" disabled={busy}>Change password</button>
+      </form>}
+  </section>;
+}

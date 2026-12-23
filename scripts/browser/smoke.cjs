@@ -262,7 +262,14 @@ async function main() {
       await admin.goto(`${base}/?from=NDLS&to=HWH&date=${day}`);
       await heading(admin, "River Express");
       assert.equal(await admin.locator(".timetable li").count(), 4);
-      console.log("Administration passed.");
+      await admin.getByRole("link", { name: "My trips", exact: true }).click();
+      await button(admin, "Change password").click();
+      await admin.getByLabel("Current password").fill(password);
+      await admin.getByLabel("New password").fill(`${password} again`);
+      await button(admin, "Change password").click();
+      await admin.getByText("Every other device is signed out.").waitFor();
+      await inspect(admin, "password");
+      console.log("Administration and password change passed.");
     }
     assert.deepEqual(errors, []);
     console.log("Every page passed axe and fits its screen.");
