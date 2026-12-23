@@ -76,7 +76,7 @@ form label > * { font-weight: 400; }
 .board-names label { min-width: 0; }
 .station { position: relative; min-width: 0; }
 .station > label { display: block; font-size: .975rem; font-weight: 600; }
-.station input { border: 0; border-bottom: 4px solid var(--board-ink); border-radius: 0; background: none; padding: 0 4.5rem 0 0; min-height: 0; font: 850 clamp(1.8rem, 1rem + 2.6vw, 3.1rem)/1.3 var(--display); font-stretch: 84%; text-overflow: ellipsis; cursor: text; }
+.station input { border: 0; border-bottom: 4px solid var(--board-ink); border-radius: 0; background: none; padding: 0 4.5rem 0 0; min-height: 0; font: 850 clamp(1.8rem, 1rem + 2.6vw, 3.1rem)/1.3 var(--display); font-stretch: max(50%, calc(84% - var(--long) * 4%)); font-size: calc(clamp(1.8rem, 1rem + 2.6vw, 3.1rem) * max(.55, 1 - var(--long) * .024)); line-height: 4rem; text-overflow: ellipsis; cursor: text; }
 .station input::selection { background: var(--board-ink); color: var(--board); }
 .station [aria-invalid="true"] { border-bottom-style: dashed; }
 .station .code { position: absolute; right: 0; bottom: .95rem; font: 750 1.05rem/1 var(--display); }
@@ -213,8 +213,7 @@ input[type="checkbox"] { width: 1.3rem; height: 1.3rem; min-height: 0; margin: 0
   .timetable li { grid-template-columns: minmax(0, 1fr) auto; gap: 1rem; }
   .clock { display: none; }
   .timetable li:first-child { border: 0; }
-  /* Real boards squeeze long names to fit. The variable width axis does the same. */
-  .station input { font-stretch: 62%; }
+  .station input { font-stretch: max(50%, calc(66% - var(--long) * 4%)); font-size: calc(2rem * max(.42, 1 - var(--long) * .024)); line-height: 3rem; }
   .mapped { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .network { height: 22rem; order: 1; margin: 0; }
   .run { grid-column: 1 / -1; grid-row: 2; }

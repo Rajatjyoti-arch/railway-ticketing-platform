@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Station } from "./api";
 
 /** The exact code first, then names with a word that starts with the text, busiest first. */
@@ -28,6 +28,8 @@ export function StationField({ label, stations, value, invalid, onChange }: {
     <label htmlFor={id}>{label}</label>
     <input id={id} role="combobox" autoComplete="off" spellCheck={false} aria-expanded={open} aria-autocomplete="list"
       aria-controls={`${id}-list`} aria-activedescendant={open && found[active] ? `${id}-${active}` : undefined}
+      // Real boards squeeze long names to fit, and so does the variable width of this typeface.
+      style={{ "--long": Math.max(0, (text ?? chosen?.name ?? "").length - 11) } as CSSProperties}
       aria-invalid={invalid} value={text ?? chosen?.name ?? ""} onFocus={e => e.target.select()}
       onChange={e => { setText(e.target.value); setActive(0); }} onBlur={() => setText(null)}
       onKeyDown={e => {
