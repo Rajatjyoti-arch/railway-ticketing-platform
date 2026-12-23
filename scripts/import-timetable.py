@@ -54,15 +54,19 @@ SPELLED = {"SF": "Superfast", "EXP": "Express", "SPL": "Special", "H": "Holiday"
 CAPITALS = {"AC", "MEMU", "DEMU", "EMU", "MMTS", "KSR", "SMVT", "BG", "MG"}
 
 
+def readable(text):
+    words = [w if w.upper() in CAPITALS else SPELLED.get(w.upper(), w.capitalize() if w.isupper() else w)
+             for w in text.split()]
+    return " ".join(words)[:80]
+
+
 def name_of(train):
     """'Howrah Jn New Delhi KOLKATA RAJDHANI' becomes 'Kolkata Rajdhani'."""
     name = " ".join(train["train_name"].split())
     ends = f"{train['origin_name']} {train['destination_name']} "
     if name.lower().startswith(ends.lower()):
         name = name[len(ends):]
-    words = [w if w.upper() in CAPITALS else SPELLED.get(w.upper(), w.capitalize() if w.isupper() else w)
-             for w in name.split()]
-    return " ".join(words)[:80]
+    return readable(name)
 
 
 def minutes(clock):
@@ -115,7 +119,7 @@ def main():
         if s["station_status"] != "ACTIVE" or not code_ok.match(code):
             continue
         places[code] = (s["latitude"], s["longitude"]) if s["latitude"] else None
-        station_rows.append((code, " ".join(s["station_name"].split())[:80], s["state"],
+        station_rows.append((code, readable(s["station_name"]), s["state"],
                              *(places[code] or (None, None))))
     service_rows, stop_rows, skipped, assumed = [], [], 0, 0
     for t in trains:
@@ -134,14 +138,15 @@ def main():
         assumed += guessed
         service_rows.append((number, name_of(t), t["train_type"], days, "{%s}" % ",".join(classes), guessed))
         stop_rows += [(number, i, *stop) for i, stop in enumerate(stops)]
-    script = ("\\set ON_ERROR_STOP on\nBEGIN;\nCREATE TEMP TABLE incoming(LIKE stations) ON COMMIT DROP;\n"
+    script = ("\\set ON_ERROR_STOP on\nBEGIN;\nCREATE TEMP TABLE incoming(LIKE stations INCLUDING DEFAULTS) ON COMMIT DROP;\n"
               + copy("incoming", "code,name,state,latitude,longitude", station_rows)
               + "INSERT INTO stations SELECT * FROM incoming ON CONFLICT (code) DO UPDATE SET name=excluded.name,\n"
                 "  state=excluded.state,latitude=excluded.latitude,longitude=excluded.longitude;\n"
                 "DELETE FROM services;\n"
               + copy("services", "number,name,kind,days,classes,classes_assumed", service_rows)
               + copy("service_stops", "number,stop_index,station_code,arrives,departs,distance_km", stop_rows)
-              + "COMMIT;\nANALYZE stations; ANALYZE services; ANALYZE service_stops;\n")
+              + "UPDATE stations s SET trains=(SELECT count(DISTINCT number) FROM service_stops p WHERE p.station_code=s.code);\n"
+                "COMMIT;\nANALYZE stations; ANALYZE services; ANALYZE service_stops;\n")
     subprocess.run(["psql", "-XqAt", os.environ["DATABASE_URL"]], input=script, text=True, check=True)
     bookable = sum(row[4] != "{}" for row in service_rows)
     print(f"{len(station_rows)} stations and {len(service_rows)} trains with {len(stop_rows)} stops. "

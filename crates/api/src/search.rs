@@ -45,6 +45,7 @@ struct Station {
     state: Option<String>,
     latitude: Option<f32>,
     longitude: Option<f32>,
+    trains: i32,
 }
 
 pub fn router(pool: PgPool) -> Router {
@@ -73,7 +74,7 @@ async fn stations(State((pool, permits)): State<(PgPool, Arc<Semaphore>)>) -> Re
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let rows: Result<Vec<Station>, _> = sqlx::query_as(
-        "SELECT code,name,state,latitude,longitude FROM stations ORDER BY name,code LIMIT 10000",
+        "SELECT code,name,state,latitude,longitude,trains FROM stations ORDER BY name,code LIMIT 10000",
     )
     .fetch_all(&pool)
     .await;
