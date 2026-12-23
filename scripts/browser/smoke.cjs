@@ -50,6 +50,11 @@ async function register(page, name) {
   await button(page, "Create account").click();
 }
 
+async function goTo(page, code) {
+  const field = page.getByRole("combobox", { name: "To", exact: true });
+  await field.fill(code);
+  await field.press("Enter");
+}
 async function choose(page, count, action) {
   await page.getByRole("combobox", { name: "Passengers", exact: true }).selectOption(String(count));
   await button(page, action).click();
@@ -185,14 +190,14 @@ async function main() {
 
     // Search controls
     await second.getByRole("link", { name: "Find a train", exact: true }).click();
-    await second.getByRole("combobox", { name: "To", exact: true }).selectOption("NDLS");
+    await goTo(second, "NDLS");
     await second.getByText("Choose two different stations to see trains.").waitFor();
     assert.equal(await second.locator(".timetable li").count(), 0);
-    await second.getByRole("combobox", { name: "To", exact: true }).selectOption("HWH");
+    await goTo(second, "HWH");
     await heading(second, "Ganga Express");
     assert.equal(await second.locator(".times small").count(), 2);
     const day = new Date(Date.now() + 3 * 86400000).toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" });
-    await second.getByLabel("Train date").fill(day);
+    await second.getByLabel("Travel date").fill(day);
     await second.getByRole("combobox", { name: "Class", exact: true }).selectOption("3A");
     await second.getByLabel("Tatkal").check();
     await second.getByText(/Tatkal opens .* at 10:00/).first().waitFor();

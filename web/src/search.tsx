@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
-import { go, PageTitle, Problem, usePath, useSite } from "./state";
+import { NetworkMap, StationField } from "./stations";
+import { go, PageTitle, Problem, useAction, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
 export const choice = {
@@ -20,7 +21,7 @@ export function Search() {
     return stations.some(s => s.code === wanted) ? wanted! : stations.some(s => s.code === fallback) ? fallback : stations[0]?.code ?? "";
   };
   const from = code("from", "NDLS"), to = code("to", "HWH");
-  const today = isoDay(Date.now()), last = isoDay(Date.now() + 120 * DAY);
+  const today = isoDay(Date.now()), last = isoDay(Date.now() + 60 * DAY);
   const asked = query.get("date") ?? "";
   const date = /^\d{4}-\d\d-\d\d$/.test(asked) && asked >= today && asked <= last ? asked : isoDay(Date.now() + DAY);
   const travelClass = (query.get("class") ?? "") in classes ? query.get("class") as ClassCode : "SL";
@@ -28,6 +29,8 @@ export function Search() {
   const most = quota === "TATKAL" ? 4 : 6;
   const passengers = Math.min(most, Math.max(1, Number.parseInt(query.get("passengers") ?? "1") || 1));
   const same = from === to;
+  // A handful of demo stations would not draw a country.
+  const mapped = stations.length > 1000;
 
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
@@ -64,25 +67,18 @@ export function Search() {
 
   return <>
     <section className="board" aria-label="Search">
+      <div className={mapped ? "board-row mapped" : "board-row"}>
       <div className="board-face">
         <h1 className="visually-hidden">Find a train</h1>
         <div className="board-names">
-          <label><span>From</span>
-            <select value={from} onChange={e => update({ from: e.target.value })}>
-              {stations.map(s => <option key={s.code} value={s.code}>{s.name}</option>)}
-            </select>
-          </label>
+          <StationField label="From" stations={stations} value={from} invalid={same} onChange={value => update({ from: value })} />
           <button type="button" className="swap" onClick={() => update({ from: to, to: from })} aria-label="Swap stations">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
           </button>
-          <label><span>To</span>
-            <select value={to} onChange={e => update({ to: e.target.value })} aria-invalid={same}>
-              {stations.map(s => <option key={s.code} value={s.code}>{s.name}</option>)}
-            </select>
-          </label>
+          <StationField label="To" stations={stations} value={to} invalid={same} onChange={value => update({ to: value })} />
         </div>
         <div className="board-details">
-          <label><span>Train date</span>
+          <label><span>Travel date</span>
             <input type="date" value={date} min={today} max={last} required onChange={e => { if (e.target.validity.valid && e.target.value) update({ date: e.target.value }); }} />
           </label>
           <label><span>Class</span>
@@ -102,6 +98,8 @@ export function Search() {
           </fieldset>
         </div>
       </div>
+      {mapped && <NetworkMap stations={stations} from={from} to={to} />}
+      </div>
     </section>
 
     <section className="page" aria-label="Trains">
@@ -115,15 +113,18 @@ export function Search() {
           {config?.demo && " The demo timetable covers the next seven days."}</p>}
         {!rows && !error && <div className="loading" aria-hidden="true"><i /><i /><i /></div>}
         {rows && rows.length > 0 && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
-          passengers={passengers} from={from} to={to} onRetry={() => setAttempt(n => n + 1)} />}
+          passengers={passengers} from={from} to={to} onRetry={() => setAttempt(n => n + 1)}
+          onClass={value => update({ class: value })} />}
+        {rows && !config?.demo && <Unreserved key={`${from}${to}${date}`} from={from} to={to} date={date} />}
       </>}
     </section>
   </>;
 }
 
 /** All trains share one clock, so an overnight journey visibly crosses midnight. */
-function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRetry }: {
+function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRetry, onClass }: {
   rows: Row[]; date: string; travelClass: ClassCode; quota: Quota; passengers: number; from: string; to: string; onRetry: () => void;
+  onClass: (value: ClassCode) => void;
 }) {
   const midnight = Date.parse(`${date}T00:00:00+05:30`);
   const latest = Math.max(...rows.map(r => Date.parse(r.journey.destination_at!)));
@@ -150,6 +151,8 @@ function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRet
       const wait = seats && (seats.waitlist_required || seats.available_seats < passengers);
       const later = isoDay(arrives) !== isoDay(leaves);
       const name = journey.service_name ?? journey.service_code;
+      const others = (Object.entries(journey.fares) as [ClassCode, Record<Quota, number>][])
+        .filter(([code, fare]) => code !== travelClass && fare[quota]).sort((a, b) => a[1][quota] - b[1][quota]);
       return <li key={journey.run_id}>
         <div className="train"><h3>{name}</h3><p>{journey.service_code}{journey.gated && <span>Opens through a waiting room</span>}</p></div>
         <div className="run">
@@ -159,6 +162,9 @@ function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRet
             {ticks.filter(h => h && h % 24 === 0).map(h => <s key={h} style={{ left: `${h / hours * 100}%` }} />)}
             <i style={{ left: place(Date.parse(leaves)), right: `calc(100% - ${place(Date.parse(arrives))})` }} />
           </div>
+          {others.length > 0 && <div className="others"><span>Also</span>{others.map(([code, fare]) =>
+            <button type="button" key={code} onClick={() => onClass(code)} aria-label={`${code} ${rupees(fare[quota] * passengers)}, show ${classes[code]} on this date`}>
+              {code} <b>{rupees(fare[quota] * passengers)}</b></button>)}</div>}
         </div>
         <div className="offer">
           <p><b>{rupees(journey.fares[travelClass]![quota] * passengers)}</b><span>for {people(passengers)}</span></p>
@@ -174,6 +180,32 @@ function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRet
       </li>;
     })}</ul>
   </div>;
+}
+
+/** Tickets for these trains are sold only at stations, so they load when asked for. */
+function Unreserved({ from, to, date }: { from: string; to: string; date: string }) {
+  const [trains, setTrains] = useState<Journey[] | null>(null);
+  const { busy, error, run } = useAction();
+  const load = () => void run(async () => {
+    const found: Journey[] = [];
+    let after: string | null = null;
+    do {
+      const page: { journeys: Journey[]; next_after: string | null } = await api(`/v1/search?${new URLSearchParams({
+        from, to, origin_date: date, unreserved: "true", ...(after && { after }) })}`);
+      found.push(...page.journeys);
+      after = page.next_after;
+    } while (after);
+    setTrains(found.sort((a, b) => a.departure_at!.localeCompare(b.departure_at!)));
+  });
+  return <section className="unreserved"><h2>Local and passenger trains</h2>
+    <p>These trains have no reserved seats. Buy a ticket at the station.</p>
+    <Problem error={error} />
+    {!trains ? <button type="button" disabled={busy} onClick={load}>Show local and passenger trains</button>
+      : trains.length === 0 ? <p>None run between these stations on this date.</p>
+      : <div className="scroll" tabIndex={0} role="region" aria-label="Local and passenger trains"><table><thead><tr><th scope="col">Train</th><th scope="col">Leaves</th><th scope="col">Arrives</th></tr></thead>
+        <tbody>{trains.map(t => <tr key={t.run_id}><td>{t.service_name} <span>{t.service_code}</span></td>
+          <td>{time(t.departure_at!)}</td><td>{time(t.destination_at!)}</td></tr>)}</tbody></table></div>}
+  </section>;
 }
 
 export function NotFound() {
