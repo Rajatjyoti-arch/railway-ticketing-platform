@@ -2,7 +2,7 @@ export type ClassCode = "SL" | "2S" | "FC" | "3E" | "3A" | "2A" | "CC" | "EC" | 
 export type Quota = "GENERAL" | "TATKAL";
 export interface Profile { account_id: string; name: string; email: string | null; is_admin: boolean }
 export interface Station { code: string; name: string }
-export interface Config { demo: boolean; payments: string; hold_seconds: number }
+export interface Config { demo: boolean; payments: "simulated" | "stripe"; stripe_key: string | null; hold_seconds: number }
 export interface Journey {
   run_id: string; from_stop: number; to_stop: number; service_code: string; service_name: string | null;
   origin_date: string; departure_at: string | null; destination_at: string | null; gated: boolean;
@@ -187,6 +187,10 @@ export async function submit(command: Command, onWait: (text: string) => void): 
 
 export const saveTravellers = (id: string, travellers: Traveller[]) =>
   api<Booking>(`/v1/bookings/${id}/travellers`, { method: "PUT", body: { travellers } });
+
+/** Safe to repeat: the server resumes one payment per booking. */
+export const openPayment = (id: string) =>
+  api<{ client_secret?: string }>(`/v1/bookings/${id}/checkout`, { method: "POST" });
 
 /** Never repeat a payment or cancellation automatically. Read the booking instead. */
 export async function change(id: string, action: "checkout" | "cancel") {

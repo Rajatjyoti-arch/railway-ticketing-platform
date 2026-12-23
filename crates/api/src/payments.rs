@@ -21,6 +21,15 @@ pub struct Payment {
     pub state: String,
 }
 
+/// `Payment`, plus what the browser needs to collect a card.
+#[derive(Serialize)]
+pub struct Checkout {
+    #[serde(flatten)]
+    pub payment: Payment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+}
+
 impl Reservations {
     #[tracing::instrument(name = "payment.checkout", skip_all)]
     pub async fn checkout(&self, owner: Uuid, id: Uuid) -> Result<Payment, Error> {
@@ -72,6 +81,89 @@ impl Reservations {
         Ok(payment)
     }
 
+    /// Start or resume a payment. With Stripe this also returns the secret that
+    /// opens the card form, until the customer has approved the payment.
+    pub async fn open_payment(&self, owner: Uuid, id: Uuid) -> Result<Checkout, Error> {
+        let payment = self.checkout(owner, id).await?;
+        let Some(stripe) = self.stripe.as_ref().filter(|_| payment.state == "PENDING") else {
+            return Ok(Checkout {
+                payment,
+                client_secret: None,
+            });
+        };
+        let reference = match self.stored_reference(payment.attempt_id).await? {
+            Some(reference) => reference,
+            None => {
+                let created = stripe
+                    .create(PaymentOrder {
+                        attempt_id: payment.attempt_id,
+                        amount_minor: payment.amount_minor,
+                        currency: CURRENCY,
+                    })
+                    .await?;
+                // Nobody can approve it until the reference is stored and returned. If
+                // the hold has ended meanwhile, the empty payment simply stays unused.
+                self.record_reference(id, &created).await?;
+                created
+            }
+        };
+        let client_secret = stripe.client_secret(&reference).await?;
+        if client_secret.is_none() {
+            // Already approved, so have the worker finish it now.
+            self.wake_payment(&reference).await?;
+        }
+        Ok(Checkout {
+            payment,
+            client_secret,
+        })
+    }
+
+    async fn stored_reference(&self, attempt: Uuid) -> Result<Option<String>, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT provider_ref FROM payments WHERE attempt_id=$1")
+                .bind(attempt)
+                .fetch_one(self.pool())
+                .await?,
+        )
+    }
+
+    async fn record_reference(&self, booking: Uuid, reference: &str) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await?;
+        // Lock the booking first to serialize with cancellation and expiry.
+        sqlx::query("SELECT id FROM bookings WHERE id=$1 FOR UPDATE")
+            .bind(booking)
+            .execute(&mut *tx)
+            .await?;
+        let stored = sqlx::query(
+            "UPDATE payments p SET provider_ref=$2,
+                 charge_started_at=coalesce(p.charge_started_at,clock_timestamp())
+             FROM bookings b WHERE p.booking_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
+               AND coalesce(p.provider_ref,$2)=$2
+               AND b.state='HELD' AND b.expires_at>clock_timestamp()",
+        )
+        .bind(booking)
+        .bind(reference)
+        .execute(&mut *tx)
+        .await?;
+        if stored.rows_affected() == 0 {
+            return Err(Error::TransitionConflict);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Settle this payment on the next pass instead of after its retry delay.
+    pub async fn wake_payment(&self, reference: &str) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE payments SET retry_count=0,retry_after=clock_timestamp()
+             WHERE provider_ref=$1 AND state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')",
+        )
+        .bind(reference)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Called by the mock provider transport. A callback only requests a ledger lookup.
     pub async fn enqueue_callback(&self, event: Uuid, attempt: Uuid) -> Result<(), Error> {
         let saved: Option<Uuid> = sqlx::query_scalar(
@@ -86,7 +178,16 @@ impl Reservations {
         match saved {
             None => Err(Error::NotFound),
             Some(id) if id != attempt => Err(Error::KeyConflict),
-            Some(_) => Ok(()),
+            Some(_) => {
+                sqlx::query(
+                    "UPDATE payments SET retry_after=clock_timestamp() WHERE attempt_id=$1
+                     AND state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')",
+                )
+                .bind(attempt)
+                .execute(self.pool())
+                .await?;
+                Ok(())
+            }
         }
     }
 
@@ -137,7 +238,13 @@ impl Reservations {
                 }
             }
             ("REVIEW_REQUIRED", Outcome::Captured) => "REFUND_PENDING",
-            ("REVIEW_REQUIRED", Outcome::Refunded) => "REFUNDED",
+            ("PENDING" | "REVIEW_REQUIRED", Outcome::Refunded) => {
+                // Refunded directly with the provider before it settled here.
+                if state == "HELD" {
+                    transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
+                }
+                "REFUNDED"
+            }
             ("PENDING" | "REVIEW_REQUIRED", Outcome::Declined) => {
                 if state == "HELD" {
                     transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
@@ -305,8 +412,11 @@ impl Reservations {
         provider: &impl PaymentProvider,
     ) -> Result<bool, Error> {
         let mut observation = provider.observe(order.attempt_id).await?;
+        let outcome = observation.as_ref().map(|found| found.outcome);
         let mut sent = false;
-        match (state, &observation) {
+        match (state, outcome) {
+            // Checkout opens the payment, so there is nothing to approve yet.
+            ("PENDING", None) if provider.customer_approves() => return Ok(false),
             ("PENDING", None) => {
                 if !self.record_dispatch(order.attempt_id, lease).await? {
                     return Ok(false);
@@ -314,11 +424,24 @@ impl Reservations {
                 provider.capture(order).await?;
                 sent = true;
             }
-            ("REVIEW_REQUIRED", None) => {
+            ("PENDING", Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
+                if !self.record_dispatch(order.attempt_id, lease).await? {
+                    // The seats are gone. Withdraw before the customer can be charged.
+                    observation = provider.close_unsubmitted(order).await?;
+                } else if outcome == Some(Outcome::Authorized) {
+                    provider.capture(order).await?;
+                    sent = true;
+                } else {
+                    return Ok(false);
+                }
+            }
+            ("REVIEW_REQUIRED", None | Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
                 observation = provider.close_unsubmitted(order).await?;
             }
-            ("REFUND_PENDING", Some(found)) if found.outcome == Outcome::Captured => {
-                if found.amount_minor != order.amount_minor || found.currency != order.currency {
+            ("REFUND_PENDING", Some(Outcome::Captured)) => {
+                if observation.as_ref().is_some_and(|found| {
+                    found.amount_minor != order.amount_minor || found.currency != order.currency
+                }) {
                     return Err(Error::TransitionConflict);
                 }
                 provider.refund(order).await?;

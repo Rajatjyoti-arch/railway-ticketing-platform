@@ -44,7 +44,7 @@ function App() {
       {siteError ? <div className="page narrow"><Problem error={{ message: siteError }}><button type="button" onClick={reload}>Try again</button></Problem></div>
         : ready && <Page path={path} />}
     </main>
-    <footer className="site-foot"><p>{config?.demo ? "Demo site with made-up trains and fares." : "Test site. Fares are samples."} Payments are simulated. Times are India time. Not connected to Indian Railways or IRCTC.</p></footer>
+    <footer className="site-foot"><p>{config?.demo ? "Demo site with made-up trains and fares." : "Test site. Fares are samples."}{config?.payments === "simulated" && " Payments are simulated."} Times are India time. Not connected to Indian Railways or IRCTC.</p></footer>
   </>;
 }
 

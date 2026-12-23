@@ -1,7 +1,7 @@
 //! Serves the built passenger site beside the API, so the browser stays on one origin.
 use axum::{
     Json, Router,
-    extract::Request,
+    extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -10,14 +10,15 @@ use axum::{
 use std::path::Path;
 use tower_http::services::{ServeDir, ServeFile};
 
-pub fn config(demo: bool, hold_seconds: i32) -> Router {
+pub fn config(demo: bool, hold_seconds: i32, stripe_key: Option<&str>) -> Router {
     let body = serde_json::json!({
-        "demo": demo, "payments": "simulated", "hold_seconds": hold_seconds
+        "demo": demo, "payments": if stripe_key.is_some() { "stripe" } else { "simulated" },
+        "stripe_key": stripe_key, "hold_seconds": hold_seconds
     });
     Router::new().route("/v1/config", get(|| async { Json(body) }))
 }
 
-pub fn site(directory: &Path) -> Result<Router, String> {
+pub fn site(directory: &Path, stripe: bool) -> Result<Router, String> {
     let index = directory.join("index.html");
     if !index.is_file() {
         return Err(format!(
@@ -29,10 +30,14 @@ pub fn site(directory: &Path) -> Result<Router, String> {
     let files = ServeDir::new(directory).fallback(ServeFile::new(index));
     Ok(Router::new()
         .fallback_service(files)
-        .layer(middleware::from_fn(browser_policy)))
+        .layer(middleware::from_fn_with_state(stripe, browser_policy)))
 }
 
-async fn browser_policy(request: Request, next: Next) -> Response {
+const POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+// The card form is Stripe's own page inside a frame, so card numbers never reach this site.
+const STRIPE_POLICY: &str = "default-src 'self'; script-src 'self' https://js.stripe.com https://*.js.stripe.com; connect-src 'self' https://api.stripe.com; frame-src https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+async fn browser_policy(State(stripe): State<bool>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = ["/v1/", "/health/", "/demo/", "/metrics"]
         .iter()
@@ -59,7 +64,7 @@ async fn browser_policy(request: Request, next: Next) -> Response {
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            if stripe { STRIPE_POLICY } else { POLICY },
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -84,10 +89,10 @@ mod tests {
     async fn pages_fall_back_to_the_site_but_missing_apis_and_assets_do_not() {
         let dir = std::env::temp_dir().join(format!("rail-site-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("assets")).unwrap();
-        assert!(site(&dir).is_err());
+        assert!(site(&dir, false).is_err());
         std::fs::write(dir.join("index.html"), "<title>site</title>").unwrap();
         std::fs::write(dir.join("assets/app-1.js"), "1").unwrap();
-        let app = site(&dir).unwrap();
+        let app = site(&dir, false).unwrap();
         for (path, status, cache) in [
             ("/", 200, "no-cache"),
             ("/trips/anything", 200, "no-cache"),

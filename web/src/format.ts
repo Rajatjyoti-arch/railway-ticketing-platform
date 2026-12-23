@@ -21,7 +21,7 @@ export const quotas: Record<Quota, string> = { GENERAL: "General", TATKAL: "Tatk
 
 export function status(trip: Pick<TripBooking, "state" | "payment">): { text: string; tone: "go" | "wait" | "stop" } {
   if (trip.state === "CONFIRMED") return { text: "Confirmed", tone: "go" };
-  if (trip.state === "HELD") return trip.payment ? { text: "Confirming payment", tone: "wait" } : { text: "Held, not paid", tone: "wait" };
+  if (trip.state === "HELD") return trip.payment ? { text: "Payment not finished", tone: "wait" } : { text: "Held, not paid", tone: "wait" };
   const ended = trip.state === "CANCELLED" ? "Cancelled" : "Hold ended";
   if (trip.payment === "REFUND_PENDING") return { text: `${ended}, refund on its way`, tone: "wait" };
   if (trip.payment === "REFUNDED") return { text: `${ended}, refunded`, tone: "stop" };

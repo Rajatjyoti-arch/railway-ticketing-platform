@@ -23,7 +23,7 @@
         }
       }
     },
-    "/v1/config": {"get": {"operationId":"config","summary":"Read site settings","security":[],"responses":{"200":{"description":"Demo mode, payment mode and hold length.","content":{"application/json":{"schema":{"type":"object","required":["demo","payments","hold_seconds"],"properties":{"demo":{"type":"boolean"},"payments":{"type":"string","enum":["simulated"]},"hold_seconds":{"type":"integer"}}}}}}}}},
+    "/v1/config": {"get": {"operationId":"config","summary":"Read site settings","security":[],"responses":{"200":{"description":"Demo mode, payment mode and hold length.","content":{"application/json":{"schema":{"type":"object","required":["demo","payments","stripe_key","hold_seconds"],"properties":{"demo":{"type":"boolean"},"payments":{"type":"string","enum":["simulated","stripe"]},"stripe_key":{"type":["string","null"],"description":"Stripe publishable key when Stripe is on."},"hold_seconds":{"type":"integer"}}}}}}}}},
     "/v1/stations": {"get": {"operationId":"stations","summary":"List stations by name","security":[],"responses":{"200":{"description":"At most 10,000 stations.","content":{"application/json":{"schema":{"type":"object","required":["stations"],"properties":{"stations":{"type":"array","items":{"type":"object","required":["code","name"],"properties":{"code":{"$ref":"#/components/schemas/Station"},"name":{"type":"string"}}}}}}}}},"429":{"$ref":"#/components/responses/Limited"},"503":{"description":"Station list unavailable."}}}},
     "/v1/auth/register": {"post": {"operationId":"register","summary":"Create an account and sign in","security":[],
       "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name","email","password"],"properties":{"name":{"type":"string"},"email":{"type":"string","format":"email"},"password":{"type":"string","minLength":10,"maxLength":128}}}}}},
@@ -187,7 +187,7 @@
         "description":"Repeat this call to check settlement. Wait for the booking to become CONFIRMED before treating seats as ticketed.",
         "parameters":[{"$ref":"#/components/parameters/Id"}],
         "responses":{
-          "200":{"description":"Payment attempt in INR minor units.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Payment"}}}},
+          "200":{"description":"Payment attempt in INR minor units. With Stripe, client_secret opens the card form until the customer approves.","content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/Payment"},{"type":"object","properties":{"client_secret":{"type":"string"}}}]}}}},
           "400":{"$ref":"#/components/responses/BadInput"}, "401":{"$ref":"#/components/responses/Unauthorized"}, "404":{"$ref":"#/components/responses/Missing"},
           "409":{"$ref":"#/components/responses/Conflict"}, "429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}
         }
@@ -215,6 +215,10 @@
         }
       }
     },
+    "/v1/stripe/webhooks": {"post": {"operationId":"stripeEvent","summary":"Receive a signed Stripe event","description":"Present only when Stripe is on. The event wakes the payment worker, which reads the real state from Stripe.","security":[],
+      "parameters":[{"in":"header","name":"Stripe-Signature","required":true,"schema":{"type":"string"}}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object"}}}},
+      "responses":{"204":{"description":"Accepted. Unknown payments are ignored."},"400":{"description":"The signature is missing, wrong or older than five minutes."},"429":{"$ref":"#/components/responses/Limited"},"503":{"$ref":"#/components/responses/Unavailable"}}}},
     "/v1/mock/webhooks": {
       "post": {
         "operationId":"mockCallback", "summary":"Queue a mock ledger lookup when MOCK_WEBHOOK_KEY is configured",

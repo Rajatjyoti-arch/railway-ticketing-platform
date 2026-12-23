@@ -27,6 +27,8 @@ mod payment_resilience;
 mod quota_histories;
 #[path = "reservations/readiness.rs"]
 mod readiness;
+#[path = "reservations/stripe.rs"]
+mod stripe;
 #[path = "reservations/trips.rs"]
 mod trips;
 

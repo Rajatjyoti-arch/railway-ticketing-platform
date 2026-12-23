@@ -17,6 +17,7 @@ tracing-subscriber.workspace = true
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
 argon2 = { version = "0.5", features = ["std"] }
 tower-http = { version = "0.6", features = ["fs"] }
 rdkafka = { version = "0.40", features = ["cmake-build"] }

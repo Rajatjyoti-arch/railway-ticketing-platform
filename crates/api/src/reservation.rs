@@ -105,6 +105,7 @@ pub struct Reservations {
     hold_seconds: i32,
     pub(crate) account_limit: i64,
     pub(crate) require_travellers: bool,
+    pub(crate) stripe: Option<std::sync::Arc<crate::stripe::StripeProvider>>,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
 }
 
@@ -120,6 +121,7 @@ impl Reservations {
             hold_seconds,
             account_limit: ACCOUNT_LIMIT,
             require_travellers: false,
+            stripe: None,
             provider_breaker: Default::default(),
         })
     }
@@ -132,6 +134,11 @@ impl Reservations {
     /// Refuse checkout until every passenger has a name and age.
     pub fn require_travellers(mut self, required: bool) -> Self {
         self.require_travellers = required;
+        self
+    }
+
+    pub fn with_stripe(mut self, stripe: std::sync::Arc<crate::stripe::StripeProvider>) -> Self {
+        self.stripe = Some(stripe);
         self
     }
 

@@ -3,6 +3,7 @@ use railway_api::{
     availability::{self, AvailabilityCache},
     events::{Projector, Relay, WorkerError},
     http,
+    payment_provider::{MockProvider, Provider},
     reservation::Reservations,
     schema,
 };
@@ -163,6 +164,22 @@ async fn main() -> Result<(), WorkerError> {
         Ok("capture") | Err(std::env::VarError::NotPresent) => false,
         _ => return Err("MOCK_PAYMENT_OUTCOME must be capture or decline".into()),
     };
+    let stripe = match std::env::var("PAYMENT_PROVIDER").as_deref() {
+        Ok("simulated") | Err(std::env::VarError::NotPresent) => None,
+        Ok("stripe") if sandbox => return Err("the demo uses simulated payments".into()),
+        Ok("stripe") => {
+            let settings = railway_api::stripe::Settings {
+                secret_key: std::env::var("STRIPE_SECRET_KEY")?,
+                publishable_key: std::env::var("STRIPE_PUBLISHABLE_KEY")?,
+                webhook_secret: std::env::var("STRIPE_WEBHOOK_SECRET")?,
+                allow_live: std::env::var("STRIPE_ALLOW_LIVE").as_deref() == Ok("true"),
+                api_base: std::env::var("STRIPE_API_BASE").ok(),
+            };
+            let provider = railway_api::stripe::StripeProvider::new(pool.clone(), settings)?;
+            Some(std::sync::Arc::new(provider))
+        }
+        _ => return Err("PAYMENT_PROVIDER must be simulated or stripe".into()),
+    };
     let max_streams = std::env::var("QUEUE_MAX_STREAMS")
         .unwrap_or_else(|_| "128".into())
         .parse()?;
@@ -187,6 +204,10 @@ async fn main() -> Result<(), WorkerError> {
     let service = Reservations::new(pool.clone(), hold_seconds)
         .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
         .require_travellers(require_travellers);
+    let service = match &stripe {
+        Some(stripe) => service.with_stripe(stripe.clone()),
+        None => service,
+    };
     let sweeper = service.clone();
     let expiry = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -217,7 +238,10 @@ async fn main() -> Result<(), WorkerError> {
         }
     });
     let payments = service.clone();
-    let payment_provider = railway_api::payment_provider::MockProvider::new(pool.clone(), decline);
+    let payment_provider = match &stripe {
+        Some(stripe) => Provider::Stripe(stripe.clone()),
+        None => Provider::Simulated(MockProvider::new(pool.clone(), decline)),
+    };
     let worker = tokio::spawn(async move {
         loop {
             match payments.payment_tick(&payment_provider).await {
@@ -279,9 +303,11 @@ async fn main() -> Result<(), WorkerError> {
         trusted_proxy,
     )
     .merge(reads);
-    let app = railway_api::metrics::instrument(
-        app.merge(railway_api::web::config(sandbox, hold_seconds)),
-    );
+    let app = railway_api::metrics::instrument(app.merge(railway_api::web::config(
+        sandbox,
+        hold_seconds,
+        stripe.as_ref().map(|s| s.publishable_key()),
+    )));
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
         eprintln!("Passenger demo ready at http://{address} (synthetic data, mock payments)");
@@ -291,7 +317,10 @@ async fn main() -> Result<(), WorkerError> {
     };
     let site = std::env::var_os("WEB_DIR").or_else(|| sandbox.then(|| "web/dist".into()));
     let app = match site {
-        Some(directory) => app.merge(railway_api::web::site(directory.as_ref())?),
+        Some(directory) => app.merge(railway_api::web::site(
+            directory.as_ref(),
+            stripe.is_some(),
+        )?),
         None => app,
     };
     let result = axum::serve(

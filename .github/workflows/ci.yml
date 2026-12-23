@@ -104,3 +104,10 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "http://$BIND_ADDR/health/ready"
           npm test --prefix scripts/browser
+      - name: Card payment flow against a local imitation
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_cards
+          RAILWAY_BIN: target/debug/railway-api
+        run: |
+          psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_cards'
+          node scripts/browser/stripe.cjs

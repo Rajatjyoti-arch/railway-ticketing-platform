@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, change, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
+import { api, ApiError, change, openPayment, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
 import { readTravellers, TravellerFields } from "./book";
 import { classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
+import { CardForm } from "./stripe";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
   trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
@@ -76,7 +77,10 @@ export function SignInFirst({ next }: { next: string }) {
 }
 
 export function Trip({ id }: { id: string }) {
-  const { profile, stations, expire } = useSite();
+  const { profile, stations, expire, config } = useSite();
+  const stripeKey = config?.stripe_key ?? null;
+  const [secret, setSecret] = useState<string | null>(null);
+  const [approved, setApproved] = useState(false);
   const [view, setView] = useState<{ booking: Booking; trip: TripBooking | undefined; skew: number } | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -97,7 +101,9 @@ export function Trip({ id }: { id: string }) {
     }
   }, [id, expire]);
   useEffect(() => { if (profile) void load(); }, [profile, load]);
-  const waiting = view?.trip && (settling(view.trip) || (view.trip.state === "HELD" && view.trip.payment !== null));
+  // With Stripe, an opened payment waits for the customer until they approve the card.
+  const unapproved = stripeKey !== null && !approved && view?.booking.state === "HELD" && view.trip?.payment === "PENDING";
+  const waiting = !unapproved && view?.trip && (settling(view.trip) || (view.trip.state === "HELD" && view.trip.payment !== null));
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => void load(), 1200);
@@ -113,12 +119,19 @@ export function Trip({ id }: { id: string }) {
   const { booking, trip } = view;
   const station = (code: string | null | undefined) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
   const now = status(trip ?? { state: booking.state, payment: null });
-  const payable = booking.state === "HELD" && !trip?.payment;
+  const payable = booking.state === "HELD" && (!trip?.payment || unapproved);
   const named = booking.travellers.length === booking.passengers;
   const total = trip?.amount_minor ?? booking.fare_minor ?? booking.passengers * 10000;
   const act = (kind: "checkout" | "cancel") => void action.run(async () => {
     try { await change(id, kind); } finally { setConfirming(false); await load(); }
   });
+  const openCard = async () => {
+    const { client_secret } = await openPayment(id);
+    setSecret(client_secret ?? null);
+    // Nothing left to approve, so the server is already finishing this payment.
+    if (!client_secret) setApproved(true);
+    await load();
+  };
   const heading = booking.state === "CONFIRMED" ? "You are booked" : payable ? (named ? "Pay to confirm your seats" : "Add passenger details") : now.text;
 
   return <div className="page narrow">
@@ -157,14 +170,17 @@ export function Trip({ id }: { id: string }) {
       <button className="primary" disabled={action.busy}>Save passengers</button>
     </form>}
     {payable && named && !editing && <>
-      <p className="notice">Payments are simulated. No card is needed and no money moves.</p>
+      {!stripeKey && <p className="notice">Payments are simulated. No card is needed and no money moves.</p>}
+      {stripeKey?.startsWith("pk_test_") && <p className="notice">Stripe test mode. Use a Stripe test card. No money moves.</p>}
+      {stripeKey && secret && <CardForm publishableKey={stripeKey} secret={secret} amount={total} onApproved={openCard} />}
       <div className="actions">
-        <button type="button" className="primary" disabled={action.busy} onClick={() => act("checkout")}>Pay {rupees(total)}</button>
-        <button type="button" disabled={action.busy} onClick={() => setEditing(true)}>Edit passengers</button>
+        {!(stripeKey && secret) && <button type="button" className="primary" disabled={action.busy}
+          onClick={() => stripeKey ? void action.run(openCard) : act("checkout")}>{stripeKey ? "Continue to payment" : `Pay ${rupees(total)}`}</button>}
+        {!trip?.payment && <button type="button" disabled={action.busy} onClick={() => setEditing(true)}>Edit passengers</button>}
       </div></>}
     {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}
     {(payable || booking.state === "CONFIRMED") && (confirming
-      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : "Your seats will be released and your simulated payment refunded. You cannot undo this."}</p>
+      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : "Your seats will be released and your payment refunded. You cannot undo this."}</p>
         <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
       : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => setConfirming(true)}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}

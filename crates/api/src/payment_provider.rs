@@ -13,6 +13,10 @@ pub struct PaymentOrder {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
+    /// Nothing is approved yet, and the customer may still act.
+    AwaitingCustomer,
+    /// The customer approved the amount, but it has not been taken.
+    Authorized,
     Captured,
     Declined,
     Refunded,
@@ -29,12 +33,19 @@ pub enum ProviderError {
     Unavailable,
     Ledger(sqlx::Error),
     UnrecognizedOutcome,
+    /// The provider answered and declined to do this. Retrying unchanged will not help.
+    Refused,
 }
 
 // Capture and refund each use the attempt ID in their own idempotency namespace.
 // A timeout leaves the outcome unknown. Only a verified terminal observation may
 // advance the booking, and lookup must resolve the original attempt after a restart.
 pub trait PaymentProvider: Send + Sync {
+    /// Whether the customer must approve each payment with the provider directly.
+    /// The worker then waits for approval instead of capturing on its own.
+    fn customer_approves(&self) -> bool {
+        false
+    }
     fn capture(
         &self,
         order: PaymentOrder,
@@ -132,5 +143,48 @@ impl PaymentProvider for MockProvider {
         .await
         .map_err(ProviderError::Ledger)?;
         Ok(())
+    }
+}
+
+/// The provider this deployment uses, chosen once at startup.
+pub enum Provider {
+    Simulated(MockProvider),
+    Stripe(std::sync::Arc<crate::stripe::StripeProvider>),
+}
+
+impl PaymentProvider for Provider {
+    fn customer_approves(&self) -> bool {
+        matches!(self, Self::Stripe(_))
+    }
+
+    async fn capture(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+        match self {
+            Self::Simulated(provider) => provider.capture(order).await,
+            Self::Stripe(provider) => provider.capture(order).await,
+        }
+    }
+
+    async fn observe(&self, attempt: Uuid) -> Result<Option<Observation>, ProviderError> {
+        match self {
+            Self::Simulated(provider) => provider.observe(attempt).await,
+            Self::Stripe(provider) => provider.observe(attempt).await,
+        }
+    }
+
+    async fn close_unsubmitted(
+        &self,
+        order: PaymentOrder,
+    ) -> Result<Option<Observation>, ProviderError> {
+        match self {
+            Self::Simulated(provider) => provider.close_unsubmitted(order).await,
+            Self::Stripe(provider) => provider.close_unsubmitted(order).await,
+        }
+    }
+
+    async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+        match self {
+            Self::Simulated(provider) => provider.refund(order).await,
+            Self::Stripe(provider) => provider.refund(order).await,
+        }
     }
 }

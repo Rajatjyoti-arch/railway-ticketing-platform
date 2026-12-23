@@ -17,6 +17,7 @@ pub mod queue_stream;
 pub mod schema;
 pub mod search;
 pub mod sessions;
+pub mod stripe;
 pub mod telemetry;
 pub mod traffic;
 mod trips;

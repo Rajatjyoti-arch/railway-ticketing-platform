@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{payments::Payment, sessions};
+use crate::{payments::Checkout, sessions};
 use axum::{
     Extension,
     body::Bytes,
@@ -80,6 +80,9 @@ pub fn router(
             "/v1/mock/webhooks",
             post(callback).layer(Extension(Arc::new(key))),
         );
+    }
+    if service.stripe.is_some() {
+        writes = writes.route("/v1/stripe/webhooks", post(stripe_event));
     }
     let writes = writes
         .layer(middleware::from_fn_with_state(
@@ -157,8 +160,8 @@ async fn checkout(
     State(service): State<Reservations>,
     Extension(owner): Extension<Uuid>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Payment>, ApiError> {
-    Ok(Json(service.checkout(owner, id).await?))
+) -> Result<Json<Checkout>, ApiError> {
+    Ok(Json(service.open_payment(owner, id).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -187,6 +190,26 @@ async fn callback(
         .enqueue_callback(notice.event_id, notice.attempt_id)
         .await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn stripe_event(
+    State(service): State<Reservations>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let stripe = service.stripe.as_ref().ok_or(Error::NotFound)?;
+    let signature = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp();
+    let Ok(changed) = stripe.changed_payment(signature, &body, now) else {
+        return Ok(StatusCode::BAD_REQUEST);
+    };
+    if let Some(reference) = changed {
+        service.wake_payment(&reference).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ready(State(service): State<Reservations>) -> Response {
