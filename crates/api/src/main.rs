@@ -6,8 +6,9 @@ use railway_api::{
     payment_provider::{MockProvider, Provider},
     reservation::Reservations,
     schema,
+    traffic::{AddressSource, TrustedProxy},
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{net::SocketAddr, time::Duration};
 
 #[tokio::main]
@@ -39,9 +40,15 @@ async fn main() -> Result<(), WorkerError> {
         };
         return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
     }
-    let database_url = std::env::var("DATABASE_URL")?;
+    // Without a URL, use PGHOST, PGUSER, PGPASSWORD and the other standard variables,
+    // so a stored password never has to be pasted into an address.
+    let database: PgConnectOptions = match std::env::var("DATABASE_URL") {
+        Ok(url) => url.parse()?,
+        Err(_) if std::env::var_os("PGHOST").is_some() => PgConnectOptions::new(),
+        Err(_) => return Err("set DATABASE_URL, or PGHOST and its related variables".into()),
+    };
     if args == ["migrate"] {
-        return schema::apply(&database_url.parse()?).await;
+        return schema::apply(&database).await;
     }
     // Deployments apply schema changes once with `migrate`. Local runs stay one step.
     let auto_migrate = match std::env::var("AUTO_MIGRATE").as_deref() {
@@ -54,11 +61,11 @@ async fn main() -> Result<(), WorkerError> {
         let address: SocketAddr = std::env::var("BIND_ADDR")
             .unwrap_or_else(|_| "127.0.0.1:8080".into())
             .parse()?;
-        demo::validate(address, &database_url)?;
+        demo::validate(address, &database)?;
     }
-    let pool = database_pool(12).connect(&database_url).await?;
+    let pool = database_pool(12).connect_with(database.clone()).await?;
     if auto_migrate {
-        schema::apply(&database_url.parse()?).await?;
+        schema::apply(&database).await?;
     } else {
         schema::verify(&pool).await?;
     }
@@ -188,11 +195,28 @@ async fn main() -> Result<(), WorkerError> {
         .parse()?;
     let streams =
         railway_api::queue_stream::QueueStreams::new(max_streams, Duration::from_secs(max_age))?;
-    let trusted_proxy = std::env::var("TRUSTED_PROXY_IP")
-        .ok()
-        .map(|address| address.parse())
-        .transpose()?;
-    let queue_pool = database_pool(5).connect(&database_url).await?;
+    let address_source = match std::env::var("CLIENT_ADDRESS_HEADER").as_deref() {
+        Ok("x-real-ip") | Err(std::env::VarError::NotPresent) => AddressSource::RealIp,
+        Ok("cloudfront-viewer-address") => AddressSource::CloudFront,
+        _ => {
+            return Err(
+                "CLIENT_ADDRESS_HEADER must be x-real-ip or cloudfront-viewer-address".into(),
+            );
+        }
+    };
+    let trusted_proxy = match std::env::var("TRUSTED_PROXY_IP") {
+        Ok(network) => Some(
+            TrustedProxy::new(&network, address_source)
+                .ok_or("TRUSTED_PROXY_IP must be an address or a network such as 10.0.0.0/16")?,
+        ),
+        Err(_) => None,
+    };
+    let events_published = match std::env::var("EVENT_PIPELINE").as_deref() {
+        Ok("kafka") | Err(std::env::VarError::NotPresent) => true,
+        Ok("off") => false,
+        _ => return Err("EVENT_PIPELINE must be kafka or off".into()),
+    };
+    let queue_pool = database_pool(5).connect_with(database).await?;
     let hold_seconds = std::env::var("HOLD_SECONDS")
         .unwrap_or_else(|_| "300".into())
         .parse()?;
@@ -230,7 +254,7 @@ async fn main() -> Result<(), WorkerError> {
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         loop {
             interval.tick().await;
-            match railway_api::maintenance::purge(&cleanup_pool).await {
+            match railway_api::maintenance::purge(&cleanup_pool, events_published).await {
                 Ok(0) => {}
                 Ok(count) => tracing::info!(count, "expired records removed"),
                 Err(error) => tracing::error!(%error, "cleanup failed"),

@@ -17,10 +17,9 @@ use uuid::Uuid;
 
 pub fn validate(
     address: SocketAddr,
-    database: &str,
+    database: &PgConnectOptions,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let db = database.parse::<PgConnectOptions>()?;
-    if !address.ip().is_loopback() || !local(db.get_host()) {
+    if !address.ip().is_loopback() || !local(database.get_host()) {
         return Err("demo requires a loopback listener and local PostgreSQL".into());
     }
     Ok(())
@@ -82,9 +81,15 @@ mod tests {
     #[test]
     fn guest_issuer_is_local_and_explicit() {
         let address = "127.0.0.1:8080".parse().unwrap();
-        assert!(validate(address, "postgres://localhost/demo").is_ok());
-        assert!(validate(address, "postgres://example.org/demo").is_err());
-        assert!(validate("0.0.0.0:8080".parse().unwrap(), "postgres://localhost/demo").is_err());
+        assert!(validate(address, &"postgres://localhost/demo".parse().unwrap()).is_ok());
+        assert!(validate(address, &"postgres://example.org/demo".parse().unwrap()).is_err());
+        assert!(
+            validate(
+                "0.0.0.0:8080".parse().unwrap(),
+                &"postgres://localhost/demo".parse().unwrap()
+            )
+            .is_err()
+        );
         let mut headers = HeaderMap::new();
         headers.insert("host", "localhost:8080".parse().unwrap());
         headers.insert("origin", "http://localhost:8080".parse().unwrap());

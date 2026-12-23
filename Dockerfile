@@ -16,6 +16,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 zlib1g && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/railway-api /usr/local/bin/railway-api
 COPY --from=web /web/dist /srv/web
+COPY ops/certs/rds-ap-south-1.pem /etc/ssl/rds.pem
 USER 65532:65532
 ENV BIND_ADDR=0.0.0.0:8080 WEB_DIR=/srv/web
 EXPOSE 8080

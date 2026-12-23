@@ -1,0 +1,14 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const source = readFileSync(__dirname + "/gate.js", "utf8");
+const gate = ips => new Function(source.replace('"ALLOWED"', JSON.stringify(ips)) + "; return handler;")();
+const visit = (ips, uri, ip = "192.0.2.1", method = "GET") => gate(ips)({ request: { uri, method }, viewer: { ip } }).statusCode;
+assert.equal(visit([], "/"), 403);
+assert.equal(visit(["192.0.2.1"], "/"), undefined);
+assert.equal(visit(["192.0.2.1"], "/", "192.0.2.10"), 403);
+assert.equal(visit(["192.0.2.1"], "/metrics"), 403);
+assert.equal(visit(["192.0.2.1"], "/health/ready"), 403);
+assert.equal(visit([], "/v1/stripe/webhooks", "198.51.100.1", "POST"), undefined);
+assert.equal(visit([], "/v1/stripe/webhooks", "198.51.100.1", "GET"), 403);
+assert.equal(visit([], "/v1/stripe/webhooks/x", "198.51.100.1", "POST"), 403);
+console.log("Visitor gate passed");

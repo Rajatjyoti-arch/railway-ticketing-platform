@@ -29,7 +29,7 @@ pub fn router(
     webhook_key: Option<Vec<u8>>,
     streams: crate::queue_stream::QueueStreams,
     queue_pool: sqlx::PgPool,
-    trusted_proxy: Option<std::net::IpAddr>,
+    trusted_proxy: Option<crate::traffic::TrustedProxy>,
 ) -> Router {
     let auth = middleware::from_fn_with_state(service.pool().clone(), authenticate);
     let queue = Router::new()

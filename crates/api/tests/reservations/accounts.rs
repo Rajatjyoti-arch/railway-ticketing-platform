@@ -345,9 +345,12 @@ async fn cleanup_removes_only_finished_old_records() {
     .execute(pool)
     .await
     .unwrap();
-    assert_eq!(maintenance::purge(pool).await.unwrap(), 2);
+    assert_eq!(maintenance::purge(pool, true).await.unwrap(), 2);
     assert_eq!(f.count("api_sessions").await, 1);
     assert_eq!(f.count("outbox_events").await, 1, "unpublished events stay");
+    // Without Kafka nothing will ever publish them.
+    assert_eq!(maintenance::purge(pool, false).await.unwrap(), 1);
+    assert_eq!(f.count("outbox_events").await, 0);
     assert_eq!(f.count("bookings").await, 2);
     f.clean().await;
 }

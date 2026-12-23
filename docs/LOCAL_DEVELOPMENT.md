@@ -34,6 +34,8 @@ There is no email service yet, so addresses are not verified and a forgotten pas
 | `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
 | `WEB_DIR` | unset | Serve a built site from this directory |
+| `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
+| `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
 
 ### Browser regression
 

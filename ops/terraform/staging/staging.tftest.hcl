@@ -1,0 +1,110 @@
+# Plans against imitation providers. Nothing is created and no account is contacted.
+mock_provider "aws" {
+  override_during = plan
+  mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
+  mock_data "aws_availability_zones" { defaults = { names = ["ap-south-1a", "ap-south-1b"] } }
+  mock_resource "aws_secretsmanager_secret" { defaults = { arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test-abcdef" } }
+  mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-south-1:123456789012:repository/test" } }
+  mock_resource "aws_cloudwatch_log_group" { defaults = { arn = "arn:aws:logs:ap-south-1:123456789012:log-group:test" } }
+  mock_resource "aws_iam_role" { defaults = { arn = "arn:aws:iam::123456789012:role/test" } }
+  mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-south-1:123456789012:test" } }
+  mock_resource "aws_db_instance" { defaults = { address = "database.example", identifier = "test" } }
+  mock_resource "aws_lb" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/test/1", arn_suffix = "app/test/1", dns_name = "internal.example" } }
+  mock_resource "aws_lb_target_group" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/test/1", arn_suffix = "targetgroup/test/1" } }
+  mock_resource "aws_cloudfront_function" { defaults = { arn = "arn:aws:cloudfront::123456789012:function/test" } }
+  mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:ap-south-1:123456789012:task-definition/test:1" } }
+  mock_resource "aws_ecs_cluster" { defaults = { id = "arn:aws:ecs:ap-south-1:123456789012:cluster/test" } }
+  mock_resource "aws_security_group" { defaults = { id = "sg-test" } }
+}
+mock_provider "random" {}
+
+variables {
+  account_id         = "123456789012"
+  alert_email        = "owner@example.com"
+  monthly_budget_usd = 75
+  image              = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/railpass-staging@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+run "database_is_private_encrypted_and_recoverable" {
+  command = plan
+  assert {
+    condition = (
+      !aws_db_instance.main.publicly_accessible && aws_db_instance.main.storage_encrypted &&
+      aws_db_instance.main.backup_retention_period >= 7 && aws_db_instance.main.deletion_protection &&
+      !aws_db_instance.main.skip_final_snapshot
+    )
+    error_message = "Keep the database private, encrypted, backed up and protected from deletion."
+  }
+  assert {
+    condition     = contains([for p in aws_db_parameter_group.main.parameter : "${p.name}=${p.value}"], "rds.force_ssl=1")
+    error_message = "Refuse unencrypted database connections."
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.database.cidr_ipv4 == null && aws_vpc_security_group_ingress_rule.database.from_port == 5432
+    error_message = "Only app tasks may reach the database."
+  }
+  assert {
+    condition     = length(aws_route_table.private.route) == 0
+    error_message = "The private subnets must have no route out."
+  }
+}
+
+run "visitors_enter_only_through_cloudfront" {
+  command = plan
+  assert {
+    condition = (
+      aws_lb.app.internal && aws_vpc_security_group_ingress_rule.balancer.cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.app.cidr_ipv4 == null &&
+      one(aws_cloudfront_distribution.app.default_cache_behavior).viewer_protocol_policy == "redirect-to-https"
+    )
+    error_message = "Neither the load balancer nor the app may accept direct internet traffic."
+  }
+  assert {
+    condition     = strcontains(aws_cloudfront_function.gate.code, "var allowed = [];")
+    error_message = "With no addresses listed, the site must refuse everyone."
+  }
+}
+
+run "app_has_no_aws_access_and_no_secret_in_plain_text" {
+  command = plan
+  variables { stripe_enabled = true }
+  assert {
+    condition = alltrue([for task in aws_ecs_task_definition.app : task.task_role_arn == null &&
+      jsondecode(task.container_definitions)[0].readonlyRootFilesystem &&
+      !anytrue([for e in jsondecode(task.container_definitions)[0].environment : can(regex("PASSWORD|SECRET|KEY", e.name))])
+    ])
+    error_message = "Pass secrets by reference, keep the filesystem read-only and grant the app no AWS role."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_ecs_task_definition.app["app"].container_definitions)[0].secrets) == 4 &&
+      length(jsondecode(aws_ecs_task_definition.app["migrate"].container_definitions)[0].secrets) == 1
+    )
+    error_message = "The migration task must not receive the Stripe keys."
+  }
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_role_policy.start.policy).Statement : s.Resource != "*" || s.Action == "ecr:GetAuthorizationToken"])
+    error_message = "Limit the start role to this deployment's resources."
+  }
+}
+
+run "first_apply_creates_no_running_app" {
+  command = plan
+  variables { image = "" }
+  assert {
+    condition     = length(aws_ecs_service.app) == 0 && length(aws_ecs_task_definition.app) == 0
+    error_message = "Without an image there is nothing to run."
+  }
+}
+
+run "rejects_unpinned_images" {
+  command = plan
+  variables { image = "railpass:latest" }
+  expect_failures = [var.image]
+}
+
+run "rejects_whole_networks" {
+  command = plan
+  variables { allowed_ips = ["0.0.0.0/0"] }
+  expect_failures = [var.allowed_ips]
+}

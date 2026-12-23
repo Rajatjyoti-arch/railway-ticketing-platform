@@ -190,4 +190,6 @@ A separate local broker-stop drill confirmed a paid booking with Kafka offline. 
 
 Run `python3 bench/tls_edge.py --connections 1024` with PostgreSQL, NGINX, OpenSSL and the release binary available locally. Set `NGINX_BIN` to pass a specific binary. The harness starts two API processes and an NGINX TLS listener bound to loopback, trusts a temporary certificate in its clients, and creates a disposable PostgreSQL schema. It holds streams open through the proxy timeout, kills one API replica, and checks queue tickets, grant uniqueness and paid booking completion on the surviving replica. Use `--socket-peer-only` to measure aggregation under the default per-socket-peer rate limit.
 
+`TRUSTED_PROXY_IP` accepts one address or a network such as `10.0.0.0/16`. Set `CLIENT_ADDRESS_HEADER=cloudfront-viewer-address` behind CloudFront. The default is `x-real-ip`.
+
 `TRUSTED_PROXY_IP` enables the per-client limiters on queue, booking, search and availability routes to read a single `X-Real-IP` value from one configured socket peer. The proxy must overwrite that header with its observed client address. Keep the API listener behind that trusted peer and use network isolation to protect the trust boundary. Direct traffic from any other peer uses its transport address. An invalid, missing or repeated address from the configured proxy receives HTTP 400.

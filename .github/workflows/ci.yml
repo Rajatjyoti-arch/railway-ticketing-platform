@@ -111,3 +111,20 @@ jobs:
         run: |
           psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_cards'
           node scripts/browser/stripe.cjs
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+      - name: Check both AWS setups offline
+        run: |
+          terraform fmt -check -recursive ops/terraform
+          for root in ops/terraform ops/terraform/staging; do
+            terraform -chdir=$root init -backend=false -input=false -lockfile=readonly
+            terraform -chdir=$root validate
+            terraform -chdir=$root test
+          done
+          node ops/terraform/staging/gate.test.cjs
