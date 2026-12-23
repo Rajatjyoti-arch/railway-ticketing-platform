@@ -183,7 +183,17 @@ async fn read(
          -- journey goes first, so a direct hold would be refused.
          EXISTS(SELECT 1 FROM active_waiters w WHERE w.run_id=$1 AND w.travel_class=$4
            AND w.quota=$5 AND w.from_stop<$3 AND w.to_stop>$2),
-         statement_timestamp() FROM train_runs r WHERE r.id=$1",
+         statement_timestamp() FROM train_runs r WHERE r.id=$1
+         UNION ALL
+         -- Nobody has booked this timetabled train yet, so every berth is free.
+         SELECT (SELECT count(*)::integer FROM service_stops p WHERE p.number=o.number),
+           CASE WHEN a.number IS NULL OR india_time(o.day,a.departs)<=statement_timestamp()
+                  OR ($5='TATKAL' AND tatkal_opening(o.day,$4)>statement_timestamp()) THEN 0
+             ELSE (SELECT count(*) FROM planned_seats($4) p WHERE p.tatkal=($5='TATKAL')
+                     AND EXISTS(SELECT 1 FROM services s WHERE s.number=o.number AND $4=ANY(s.classes))) END,
+           false,statement_timestamp()
+         FROM open_service($1) o LEFT JOIN service_stops a ON a.number=o.number AND a.stop_index=$2
+         WHERE NOT EXISTS(SELECT 1 FROM train_runs WHERE id=$1)",
     )
     .bind(run)
     .bind(q.from_stop)

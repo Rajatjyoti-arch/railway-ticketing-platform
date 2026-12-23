@@ -188,7 +188,9 @@ impl Reservations {
             ));
         }
         let payload = serde_json::to_value(&request).expect("HoldRequest is serializable");
-        for _ in 0..4 {
+        let mut tries = 0;
+        while tries < 4 {
+            tries += 1;
             let mut tx = self.pool.begin().await?;
             sqlx::query("SET LOCAL lock_timeout = '2s'")
                 .execute(&mut *tx)
@@ -201,7 +203,13 @@ impl Reservations {
                     .bind(request.run_id)
                     .fetch_optional(&mut *tx)
                     .await?;
-            let stops = stops.ok_or(Error::NotFound)?;
+            let Some(stops) = stops else {
+                // The first booking on a timetabled train creates its coaches.
+                tx.rollback().await?;
+                self.ensure_run(request.run_id).await?;
+                tries -= 1;
+                continue;
+            };
             if request.to_stop >= stops {
                 return Err(Error::Invalid("destination is outside this route"));
             }
@@ -322,6 +330,14 @@ impl Reservations {
             return Err(Error::AccountLimit);
         }
         Ok(())
+    }
+
+    pub(crate) async fn ensure_run(&self, run: Uuid) -> Result<(), Error> {
+        let exists: bool = sqlx::query_scalar("SELECT ensure_run($1)")
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await?;
+        if exists { Ok(()) } else { Err(Error::NotFound) }
     }
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {

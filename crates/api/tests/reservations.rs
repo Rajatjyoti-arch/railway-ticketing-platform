@@ -29,6 +29,8 @@ mod quota_histories;
 mod readiness;
 #[path = "reservations/stripe.rs"]
 mod stripe;
+#[path = "reservations/timetable.rs"]
+mod timetable;
 #[path = "reservations/trips.rs"]
 mod trips;
 

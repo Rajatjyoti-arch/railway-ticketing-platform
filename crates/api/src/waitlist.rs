@@ -60,6 +60,7 @@ impl Reservations {
         if !known && gated && grant.is_none() {
             return Err(Error::AdmissionRequired);
         }
+        self.ensure_run(request.run_id).await?;
         let mut tx = self.pool().begin().await?;
         let stops: i32 =
             sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id=$1 FOR UPDATE")

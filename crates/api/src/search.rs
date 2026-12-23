@@ -17,6 +17,9 @@ struct Search {
     to: String,
     origin_date: chrono::NaiveDate,
     after: Option<Uuid>,
+    /// List trains without reservations instead, whose tickets are sold at stations.
+    #[serde(default)]
+    unreserved: bool,
 }
 
 #[derive(Serialize, FromRow)]
@@ -39,6 +42,9 @@ struct Journey {
 struct Station {
     code: String,
     name: String,
+    state: Option<String>,
+    latitude: Option<f32>,
+    longitude: Option<f32>,
 }
 
 pub fn router(pool: PgPool) -> Router {
@@ -62,10 +68,11 @@ async fn stations(State((pool, permits)): State<(PgPool, Arc<Semaphore>)>) -> Re
     let Some(_permit) = turn(&permits).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let rows: Result<Vec<Station>, _> =
-        sqlx::query_as("SELECT code,name FROM stations ORDER BY name,code LIMIT 10000")
-            .fetch_all(&pool)
-            .await;
+    let rows: Result<Vec<Station>, _> = sqlx::query_as(
+        "SELECT code,name,state,latitude,longitude FROM stations ORDER BY name,code LIMIT 10000",
+    )
+    .fetch_all(&pool)
+    .await;
     match rows {
         Ok(rows) => Json(serde_json::json!({"stations": rows})).into_response(),
         Err(error) => {
@@ -80,7 +87,7 @@ async fn search(
     Query(q): Query<Search>,
 ) -> Response {
     let valid = |s: &str| {
-        (2..=8).contains(&s.len())
+        (1..=8).contains(&s.len())
             && s.bytes()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     };
@@ -90,7 +97,7 @@ async fn search(
     let Some(_permit) = turn(&permits).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let rows:Result<Vec<Journey>,_>=sqlx::query_as("SELECT DISTINCT ON (r.id) r.id AS run_id,r.service_code,r.origin_date,
+    let rows:Result<Vec<Journey>,_>=sqlx::query_as("SELECT * FROM (SELECT * FROM (SELECT DISTINCT ON (r.id) r.id AS run_id,r.service_code,r.origin_date,
       a.stop_index AS from_stop,b.stop_index AS to_stop,a.departure_at,b.departure_at AS destination_at,
       EXISTS(SELECT 1 FROM sales s WHERE s.run_id=r.id) AS gated,
       coalesce((SELECT jsonb_object_agg(p.travel_class,p.opens_at) FROM tatkal_pools p
@@ -103,9 +110,29 @@ async fn search(
          FROM (SELECT DISTINCT travel_class FROM seats s WHERE s.run_id=r.id) c),'{}') AS fares
       FROM train_runs r JOIN run_stops a ON a.run_id=r.id
       JOIN run_stops b ON b.run_id=r.id AND b.stop_index>a.stop_index
-      WHERE a.station_code=$1 AND b.station_code=$2 AND r.origin_date=$3 AND ($4::uuid IS NULL OR r.id>$4)
-      ORDER BY r.id,a.stop_index,b.stop_index LIMIT 51")
-      .bind(q.from).bind(q.to).bind(q.origin_date).bind(q.after).fetch_all(&pool).await;
+      WHERE a.station_code=$1 AND b.station_code=$2 AND NOT $5 AND r.origin_date BETWEEN $3::date-5 AND $3
+        AND coalesce((a.departure_at AT TIME ZONE 'Asia/Kolkata')::date,r.origin_date)=$3
+      ORDER BY r.id,a.stop_index,b.stop_index) dated
+    UNION ALL
+    -- Trains nobody has booked yet exist only in the timetable.
+    SELECT * FROM (SELECT DISTINCT ON (s.number) service_run(s.number,o.day),s.number,o.day,a.stop_index,b.stop_index,
+      india_time(o.day,a.departs),india_time(o.day,b.arrives),false,
+      coalesce((SELECT jsonb_object_agg(c,tatkal_opening(o.day,c)) FROM unnest(s.classes) c WHERE c<>'1A'),'{}'),
+      s.name,b.distance_km-a.distance_km,
+      coalesce((SELECT jsonb_object_agg(c,jsonb_build_object(
+           'GENERAL',distance_fare(b.distance_km-a.distance_km,c,'GENERAL'),
+           'TATKAL',distance_fare(b.distance_km-a.distance_km,c,'TATKAL'))) FROM unnest(s.classes) c),'{}')
+      FROM service_stops a JOIN service_stops b ON b.number=a.number AND b.stop_index>a.stop_index
+      JOIN services s ON s.number=a.number
+      CROSS JOIN LATERAL (SELECT $3::date-a.departs/1440 AS day) o
+      WHERE a.station_code=$1 AND b.station_code=$2 AND (cardinality(s.classes)=0)=$5
+        AND (s.days >> (extract(isodow FROM o.day)::integer-1)) & 1 = 1
+        AND $3 BETWEEN (statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+                   AND (statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date+60
+        AND NOT EXISTS(SELECT 1 FROM train_runs r WHERE r.service_code=s.number AND r.origin_date=o.day)
+      ORDER BY s.number,a.stop_index,b.stop_index) planned
+    ) found WHERE $4::uuid IS NULL OR run_id>$4 ORDER BY run_id LIMIT 51")
+      .bind(q.from).bind(q.to).bind(q.origin_date).bind(q.after).bind(q.unreserved).fetch_all(&pool).await;
     match rows {
         Ok(mut rows) => {
             let more = rows.len() > 50;
