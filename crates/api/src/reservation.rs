@@ -106,6 +106,7 @@ pub struct Reservations {
     pool: PgPool,
     hold_seconds: i32,
     pub(crate) account_limit: i64,
+    pub(crate) railway_waitlist: bool,
     pub(crate) require_travellers: bool,
     pub(crate) stripe: Option<std::sync::Arc<crate::stripe::StripeProvider>>,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
@@ -122,6 +123,7 @@ impl Reservations {
             pool,
             hold_seconds,
             account_limit: ACCOUNT_LIMIT,
+            railway_waitlist: false,
             require_travellers: false,
             stripe: None,
             provider_breaker: Default::default(),
@@ -130,6 +132,13 @@ impl Reservations {
 
     pub fn with_account_limit(mut self, limit: i64) -> Self {
         self.account_limit = limit;
+        self
+    }
+
+    /// Limit the waiting list and fill groups in part, as Indian Railways does.
+    /// Otherwise a waiting group gets all its seats together, however long that takes.
+    pub fn railway_waitlist(mut self, enabled: bool) -> Self {
+        self.railway_waitlist = enabled;
         self
     }
 

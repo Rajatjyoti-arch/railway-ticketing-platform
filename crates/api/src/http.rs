@@ -374,7 +374,7 @@ impl IntoResponse for ApiError {
             Error::QuotaWaitlistFull => (
                 StatusCode::CONFLICT,
                 "quota_waitlist_full",
-                "The quota waitlist has reached its passenger limit",
+                "The waiting list for this class is full",
             ),
             Error::QueueFull => (
                 StatusCode::TOO_MANY_REQUESTS,

@@ -235,9 +235,15 @@ async fn main() -> Result<(), WorkerError> {
         Ok("false") => false,
         _ => return Err("REQUIRE_TRAVELLERS must be true or false".into()),
     };
+    let railway_waitlist = match std::env::var("WAITLIST_RULES").as_deref() {
+        Ok("railway") | Err(std::env::VarError::NotPresent) => true,
+        Ok("whole-groups") => false,
+        _ => return Err("WAITLIST_RULES must be railway or whole-groups".into()),
+    };
     let service = Reservations::new(pool.clone(), hold_seconds)
         .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
-        .require_travellers(require_travellers);
+        .require_travellers(require_travellers)
+        .railway_waitlist(railway_waitlist);
     let service = match &stripe {
         Some(stripe) => service.with_stripe(stripe.clone()),
         None => service,

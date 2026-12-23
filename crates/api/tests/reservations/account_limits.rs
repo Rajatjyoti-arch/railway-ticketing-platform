@@ -286,3 +286,73 @@ async fn refused_waitlist_requests_do_not_wait_for_the_train() {
     busy.rollback().await.unwrap();
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_waiting_group_takes_free_seats_now_and_keeps_its_place_for_the_rest() {
+    let f = Fixture::new(6, 120).await;
+    let service = f.service.clone().railway_waitlist(true);
+    let blocker = service
+        .hold(Uuid::new_v4(), "one", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    let join = |owner: Uuid, key: &'static str, count: i32| {
+        service.join_waitlist(owner, key, f.request(0, 3, count), None, false)
+    };
+    let group = join(f.owner, "group", 6).await.unwrap();
+    let later = Uuid::new_v4();
+    let single = join(later, "single", 1).await.unwrap();
+    // Two workers at once must not offer or split twice.
+    let (a, b) = tokio::join!(service.promote_waiters(), service.promote_waiters());
+    a.and(b).unwrap();
+    let offered = join(f.owner, "group", 6).await.unwrap();
+    assert_eq!((offered.id, offered.passengers), (group.id, 5));
+    assert_eq!(offered.state, "OFFERED");
+    let booking = service.get(f.owner, offered.booking_id.unwrap()).await;
+    assert_eq!(booking.unwrap().seat_numbers.len(), 5);
+    let waiting: Vec<(Uuid, i32, i64)> = sqlx::query_as(
+        "SELECT owner_id,passengers,ticket FROM waitlist_entries WHERE state='WAITING' ORDER BY ticket",
+    )
+    .fetch_all(service.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        waiting,
+        [(f.owner, 1, group.ticket), (later, 1, single.ticket)]
+    );
+    // The sixth passenger is still ahead of the later request.
+    f.force_due(blocker.id).await;
+    service.expire_due().await.unwrap();
+    service.promote_waiters().await.unwrap();
+    let state = service
+        .waitlist_status(later, single.id)
+        .await
+        .unwrap()
+        .state;
+    assert_eq!(state, "WAITING");
+    let held: i64 = sqlx::query_scalar(
+        "SELECT sum(passengers) FROM bookings WHERE owner_id=$1 AND state='HELD'",
+    )
+    .bind(f.owner)
+    .fetch_one(service.pool())
+    .await
+    .unwrap();
+    assert_eq!(held, 6);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn the_waiting_list_has_a_limit() {
+    let f = Fixture::new(6, 120).await;
+    let service = f.service.clone().railway_waitlist(true);
+    let join = |key: &'static str, to: i32| {
+        service.join_waitlist(Uuid::new_v4(), key, f.request(to - 1, to, 6), None, false)
+    };
+    join("a", 1).await.unwrap();
+    join("b", 1).await.unwrap();
+    assert!(matches!(join("c", 1).await, Err(Error::QuotaWaitlistFull)));
+    // Another part of the route has its own berths.
+    join("d", 2).await.unwrap();
+    f.clean().await;
+}
