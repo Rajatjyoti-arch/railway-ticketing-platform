@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, change, openPayment, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
 import { readTravellers, TravellerFields } from "./book";
-import { classes, day, people, quotas, rupees, status, time } from "./format";
+import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 
@@ -155,12 +155,14 @@ export function Trip({ id }: { id: string }) {
       </ol>}
       {named && !editing && <table><caption className="visually-hidden">Passengers</caption>
         <thead><tr><th scope="col">Passenger</th><th scope="col">Age</th><th scope="col">{booking.shared_berth ? "Shared place" : "Seat"}</th></tr></thead>
-        <tbody>{booking.travellers.map((person, i) => <tr key={i}><td>{person.name}</td><td>{person.age}</td><td>{booking.seat_numbers[i]}</td></tr>)}</tbody></table>}
+        <tbody>{booking.travellers.map((person, i) => <tr key={i}><td>{person.name}</td><td>{person.age}</td><td><b>{berth(booking.seat_numbers[i]!)}</b>{position(booking.seat_numbers[i]!) && <small> {position(booking.seat_numbers[i]!)}</small>}</td></tr>)}</tbody></table>}
       <dl>
         <div><dt>Class</dt><dd>{classes[booking.class]}, {quotas[booking.quota]}</dd></div>
-        {!named && <div><dt>Seats</dt><dd>{booking.seat_numbers.join(", ")}</dd></div>}
+        {!named && <div><dt>Seats</dt><dd>{booking.seat_numbers.map(berth).join(", ")}</dd></div>}
         <div className="total"><dt>Total fare</dt><dd>{rupees(total)}</dd></div>
       </dl>
+      {/* Real train names make this look genuine, so it must say so on paper too. */}
+      <p className="test-ticket">Test ticket. Not valid for travel, and not issued by Indian Railways.</p>
     </article>
 
     {payable && (!named || editing) && <form onSubmit={event => {

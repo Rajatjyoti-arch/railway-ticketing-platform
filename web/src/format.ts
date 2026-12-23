@@ -28,3 +28,16 @@ export function status(trip: Pick<TripBooking, "state" | "payment">): { text: st
   if (trip.payment === "REVIEW_REQUIRED" || trip.payment === "PENDING") return { text: `${ended}, checking payment`, tone: "wait" };
   return { text: ended, tone: "stop" };
 }
+
+/** Timetabled trains number berths by class, coach and berth, so 103041 is S3-41. */
+export function berth(seat: number): string {
+  if (seat < 100000) return String(seat);
+  return `${"SBMAHCEDF"[Math.floor(seat / 100000) - 1]}${Math.floor(seat / 1000) % 100}-${seat % 1000}`;
+}
+/** Where the berth is, from the fixed order in Indian sleeper coaches. */
+export function position(seat: number): string | null {
+  const kind = Math.floor(seat / 100000), number = seat % 1000;
+  if (kind >= 1 && kind <= 3) return ["Side upper", "Lower", "Middle", "Upper", "Lower", "Middle", "Upper", "Side lower"][number % 8]!;
+  if (kind === 4) return ["Side upper", "Lower", "Upper", "Lower", "Upper", "Side lower"][number % 6]!;
+  return null;
+}
