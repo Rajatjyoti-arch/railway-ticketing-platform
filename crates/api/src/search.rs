@@ -50,7 +50,11 @@ struct Station {
 pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/search", get(search))
-        .route("/v1/stations", get(stations))
+        .route(
+            "/v1/stations",
+            // The national list is close to a megabyte before compression.
+            get(stations).layer(tower_http::compression::CompressionLayer::new()),
+        )
         .with_state((pool, Arc::new(Semaphore::new(4))))
 }
 
