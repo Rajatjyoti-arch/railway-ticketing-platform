@@ -11,7 +11,7 @@ Updated 23 December 2026. Railpass is **not ready for real passengers**. This pa
 | Accounts | Email and password. No email verification or password reset |
 | Card payments | Stripe code written. Tested only against a local imitation, never with Stripe |
 | Hosting | Terraform and a guide for a private AWS test site. Never deployed |
-| Reviews | Whole-repo simplification audit with ponytail, and Cloudflare's security audit with a second check of each finding. Every confirmed finding of medium severity or above is fixed |
+| Reviews | Whole-repo simplification audit with ponytail, and Cloudflare's security audit with a second check of each finding. Confirmed findings of medium severity or above are fixed, except those that need the email service below |
 
 ## Needed before real passengers
 
