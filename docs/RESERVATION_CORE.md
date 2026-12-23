@@ -39,7 +39,7 @@ The key is scoped to the asserted owner and must contain 1–128 ASCII bytes. A 
 
 ## Passengers, fare and PNR
 
-The hold fixes the group fare from the class prices and route distance, so later price changes do not affect it. Runs without distances use a flat ₹100 per passenger. `PUT /v1/bookings/{id}/travellers` replaces every passenger's name and age while the booking is held and unpaid. Checkout returns `409 travellers_required` until that is complete, unless `REQUIRE_TRAVELLERS=false`. Confirmation assigns a unique ten-digit PNR. Names are stored in `booking_passengers` and never enter events, logs or trip lists.
+The hold fixes the group fare from the class prices and route distance, so later price changes do not affect it. Runs without any distances use a flat ₹100 per passenger, but never with Stripe. A route with only some distances returns `409 fare_unavailable` where the price is unknown. `PUT /v1/bookings/{id}/travellers` replaces every passenger's name and age while the booking is held and unpaid. Checkout returns `409 travellers_required` until that is complete, unless `REQUIRE_TRAVELLERS=false`. Confirmation assigns a unique ten-digit PNR. Names are stored in `booking_passengers` and never enter events, logs or trip lists.
 
 ## Expiration, confirmation, cancellation
 
@@ -59,8 +59,8 @@ Mock checkout serializes settlement and cancellation on the booking row. Ordinar
 - The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
 - SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
 - Startup applies embedded migrations by default. Set `AUTO_MIGRATE=false` to check them instead, and run `railway-api migrate` before a release. See [schema releases](OPERATIONS.md#schema-releases).
-- An account may keep two unpaid holds and two waiting entries per train. Further new commands return `409 account_limit`. Replays and waitlist promotions are exempt. A new account starts with a fresh allowance, so public sales still need a waiting room and sign-up controls.
-- Search, availability, booking and queue routes each allow 120 requests per second per client address and API instance, ahead of the shared concurrency limits.
+- An account may keep two unpaid holds and waiting entries per train, counted together. Further new commands return `409 account_limit`. Replays are exempt, and a waitlist offer replaces its waiting entry. A new account starts with a fresh allowance, so public sales still need a waiting room and sign-up controls.
+- Each client address may send 120 requests per second to the search, booking and queue route groups of an API instance, with at most 4, 8 and 4 unfinished at once. Sign-in allows 30 per minute. Request bodies are limited to 64 KB and 10 seconds, and are received before a request takes a shared slot.
 
 ## Verification
 

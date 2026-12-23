@@ -10,6 +10,7 @@ use serde::Deserialize;
 use sha2::Sha256;
 use sqlx::PgPool;
 use std::time::Duration;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 // Keep on the same release train as the Stripe.js address in web/src/stripe.ts.
@@ -33,6 +34,8 @@ pub struct StripeProvider {
     publishable_key: String,
     webhook_secret: String,
     pool: PgPool,
+    // Checkout waits on Stripe inside a shared booking slot, so keep these few.
+    checkouts: Semaphore,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +54,11 @@ struct Intent {
 struct Charge {
     #[serde(default)]
     amount_refunded: i64,
+}
+
+#[derive(Deserialize)]
+struct Refund {
+    status: String,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +159,16 @@ impl StripeProvider {
             publishable_key: settings.publishable_key,
             webhook_secret: settings.webhook_secret,
             pool,
+            checkouts: Semaphore::new(8),
         })
+    }
+
+    /// Held while checkout talks to Stripe.
+    pub(crate) async fn checkout_slot(&self) -> Result<SemaphorePermit<'_>, ProviderError> {
+        let slot = tokio::time::timeout(Duration::from_secs(2), self.checkouts.acquire());
+        slot.await
+            .map_err(|_| ProviderError::Unavailable)?
+            .map_err(|_| ProviderError::Unavailable)
     }
 
     pub fn publishable_key(&self) -> &str {
@@ -280,7 +297,7 @@ impl StripeProvider {
         header: &str,
         body: &[u8],
         now: i64,
-    ) -> Result<Option<String>, InvalidEvent> {
+    ) -> Result<Option<Changed>, InvalidEvent> {
         let mut signed_at = None;
         let mut signatures = Vec::new();
         for part in header.split(',') {
@@ -310,12 +327,21 @@ impl StripeProvider {
             // Signed, but not about a payment.
             Err(_) => return Ok(None),
         };
+        let object = event.data.object;
         Ok(if event.kind.starts_with("payment_intent.") {
-            Some(event.data.object.id)
+            Some(Changed::Payment(object.id))
+        } else if event.kind == "refund.failed" {
+            object.payment_intent.map(Changed::RefundFailed)
         } else {
-            event.data.object.payment_intent
+            object.payment_intent.map(Changed::Payment)
         })
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Changed {
+    Payment(String),
+    RefundFailed(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -379,16 +405,26 @@ impl PaymentProvider for StripeProvider {
         let Some(reference) = self.reference(order.attempt_id).await? else {
             return Err(ProviderError::UnrecognizedOutcome);
         };
-        self.call(
-            Method::POST,
-            "/v1/refunds",
-            Some(format!("refund-{}", order.attempt_id)),
-            &[
-                ("payment_intent", reference),
-                ("amount", order.amount_minor.to_string()),
-            ],
-        )
-        .await?;
+        let response = self
+            .call(
+                Method::POST,
+                "/v1/refunds",
+                Some(format!("refund-{}", order.attempt_id)),
+                &[
+                    ("payment_intent", reference),
+                    ("amount", order.amount_minor.to_string()),
+                ],
+            )
+            .await?;
+        let refund: Refund = response
+            .json()
+            .await
+            .map_err(|_| ProviderError::Unavailable)?;
+        // Stays due, so it is retried and shown to administrators.
+        if ["failed", "canceled"].contains(&refund.status.as_str()) {
+            tracing::error!(attempt=%order.attempt_id, "Stripe refund failed and needs attention");
+            return Err(ProviderError::Refused);
+        }
         Ok(())
     }
 }
@@ -443,10 +479,10 @@ mod tests {
         let body = r#"{"type":"payment_intent.succeeded","data":{"object":{"id":"pi_1"}}}"#;
         let read = |header: &str, body: &str| stripe.changed_payment(header, body.as_bytes(), 1000);
         let good = sign("whsec_local", 1000, body);
-        assert_eq!(read(&good, body), Ok(Some("pi_1".into())));
+        assert_eq!(read(&good, body), Ok(Some(Changed::Payment("pi_1".into()))));
         assert_eq!(
             read(&format!("{good},v1=00"), body),
-            Ok(Some("pi_1".into()))
+            Ok(Some(Changed::Payment("pi_1".into())))
         );
         assert_eq!(
             read(&good, &body.replace("pi_1", "pi_2")),
@@ -468,7 +504,15 @@ mod tests {
         let refund =
             r#"{"type":"charge.refunded","data":{"object":{"id":"ch_1","payment_intent":"pi_1"}}}"#;
         let header = sign("whsec_local", 1000, refund);
-        assert_eq!(read(&header, refund), Ok(Some("pi_1".into())));
+        assert_eq!(
+            read(&header, refund),
+            Ok(Some(Changed::Payment("pi_1".into())))
+        );
+        let failed = refund.replace("charge.refunded", "refund.failed");
+        assert_eq!(
+            read(&sign("whsec_local", 1000, &failed), &failed),
+            Ok(Some(Changed::RefundFailed("pi_1".into())))
+        );
         let other = r#"{"type":"balance.available","data":{"object":{"object":"balance"}}}"#;
         assert_eq!(read(&sign("whsec_local", 1000, other), other), Ok(None));
     }

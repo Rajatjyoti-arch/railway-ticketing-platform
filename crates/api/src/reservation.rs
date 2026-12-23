@@ -75,6 +75,7 @@ pub enum Error {
     AccountLimit,
     TravellersRequired,
     TrainExists,
+    FareUnavailable,
     EmailTaken,
     LoginFailed,
     SignInBusy,
@@ -96,7 +97,8 @@ impl From<sqlx::Error> for Error {
 
 const EXPIRY_BATCH: usize = 100;
 
-/// Unpaid holds, and separately waiting entries, one account may keep per train.
+/// Unpaid holds and waiting entries one account may keep per train, counted together.
+/// A waitlist offer turns one into the other, so it cannot add to the total.
 pub const ACCOUNT_LIMIT: i64 = 2;
 
 #[derive(Clone)]
@@ -244,19 +246,8 @@ impl Reservations {
             quota::check(&mut tx, owner, &request).await?;
             crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
             if waiter.is_none() {
-                lock_account(&mut tx, owner, request.run_id).await?;
-                let active: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2 AND id<>$3
-                     AND state='HELD' AND expires_at>clock_timestamp()",
-                )
-                .bind(owner)
-                .bind(request.run_id)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if active >= self.account_limit {
-                    return Err(Error::AccountLimit);
-                }
+                self.check_allowance(&mut tx, owner, request.run_id, id)
+                    .await?;
                 crate::admission::redeem(&mut tx, &request, owner, grant).await?;
             }
             if !claim_group(&mut tx, id, &request, shared).await? {
@@ -265,19 +256,25 @@ impl Reservations {
                 continue;
             }
             // Set the deadline after claims are acquired, not before contention waits.
-            let updated = sqlx::query(
+            let priced: Option<bool> = sqlx::query_scalar(
                 "UPDATE bookings SET
                     fare_minor=passengers*journey_fare(run_id,from_stop,to_stop,travel_class,quota),
                     expires_at = least(booking_cutoff(run_id,from_stop),
                     clock_timestamp() + make_interval(secs => $2::double precision))
-                 WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()",
+                 WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()
+                 RETURNING fare_minor IS NOT NULL AND (NOT $3 OR EXISTS(
+                     SELECT 1 FROM run_stops s WHERE s.run_id=bookings.run_id AND s.distance_km IS NOT NULL))",
             )
             .bind(id)
             .bind(f64::from(self.hold_seconds))
-            .execute(&mut *tx)
+            // The flat simulation price must never be charged to a real card.
+            .bind(self.stripe.is_some())
+            .fetch_optional(&mut *tx)
             .await?;
-            if updated.rows_affected() == 0 {
-                return Err(Error::BookingClosed);
+            match priced {
+                None => return Err(Error::BookingClosed),
+                Some(false) => return Err(Error::FareUnavailable),
+                Some(true) => {}
             }
             if let Some(waiter) = waiter {
                 sqlx::query(
@@ -293,6 +290,38 @@ impl Reservations {
             return self.get(owner, id).await;
         }
         Err(Error::AllocationBusy)
+    }
+
+    /// Refuse a new hold or waiting entry beyond the account's allowance. The lock
+    /// stops parallel requests from each seeing a count below it. Take it before
+    /// claiming any seats.
+    pub(crate) async fn check_allowance(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        run: Uuid,
+        new: Uuid,
+    ) -> Result<(), Error> {
+        let key = (owner.as_u128() ^ run.as_u128().rotate_left(64)) as i64;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(key)
+            .execute(&mut **tx)
+            .await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                     AND state='HELD' AND expires_at>clock_timestamp())
+                  + (SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                     AND state='WAITING' AND boarding_deadline>clock_timestamp())",
+        )
+        .bind(owner)
+        .bind(run)
+        .bind(new)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active >= self.account_limit {
+            return Err(Error::AccountLimit);
+        }
+        Ok(())
     }
 
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
@@ -423,21 +452,6 @@ impl Reservations {
         tx.commit().await?;
         Ok(ids.len())
     }
-}
-
-/// Serialize one account's new commands on a train so parallel requests cannot
-/// each observe a count below the limit. Take this before claiming any seats.
-pub(crate) async fn lock_account(
-    tx: &mut Transaction<'_, Postgres>,
-    owner: Uuid,
-    run: Uuid,
-) -> Result<(), Error> {
-    let key = (owner.as_u128() ^ run.as_u128().rotate_left(64)) as i64;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(key)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 pub(crate) async fn require_bookable(

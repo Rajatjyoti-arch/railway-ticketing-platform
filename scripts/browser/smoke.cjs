@@ -197,12 +197,13 @@ async function main() {
     const revoked = await first.request.delete(base + "/v1/session", { headers: { Authorization: "Bearer " + token } });
     assert.equal(revoked.status(), 204);
     await first.reload();
+    // Signed out, the page must not reveal whose journey it was.
+    await first.getByText(/sent from this tab/).waitFor();
+    assert.equal(await first.locator("main").getByText(/Howrah/).count(), 0);
     await button(first, "Sign in").click();
     await button(first, "Continue as a guest").click();
-    await first.getByText(/belongs to a different sign-in/).waitFor();
-    assert.equal(await button(first, "Check request").count(), 0);
-    await button(first, "Forget this request").click();
     await heading(first, "Nothing is waiting");
+    assert.equal(await first.evaluate(() => sessionStorage.getItem("pending")), null);
     assert.equal(sent, 1);
     await first.getByRole("button", { name: /^Sign out/ }).click();
     assert.equal(await first.evaluate(() => sessionStorage.length), 0);

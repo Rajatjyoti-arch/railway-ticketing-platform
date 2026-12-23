@@ -91,6 +91,7 @@ impl Reservations {
                 client_secret: None,
             });
         };
+        let _slot = stripe.checkout_slot().await?;
         let reference = match self.stored_reference(payment.attempt_id).await? {
             Some(reference) => reference,
             None => {
@@ -161,6 +162,21 @@ impl Reservations {
         .bind(reference)
         .execute(self.pool())
         .await?;
+        Ok(())
+    }
+
+    /// A bank can reject a refund days after Stripe accepted it. The money is due again.
+    pub async fn reopen_refund(&self, reference: &str) -> Result<(), Error> {
+        let reopened = sqlx::query(
+            "UPDATE payments SET state='REFUND_PENDING',retry_count=0,retry_after=clock_timestamp()
+             WHERE provider_ref=$1 AND state='REFUNDED'",
+        )
+        .bind(reference)
+        .execute(self.pool())
+        .await?;
+        if reopened.rows_affected() > 0 {
+            tracing::error!(reference, "a completed refund failed and is due again");
+        }
         Ok(())
     }
 

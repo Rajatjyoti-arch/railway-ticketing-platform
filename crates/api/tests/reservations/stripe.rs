@@ -141,7 +141,11 @@ async fn refund(State(s): State<Imitation>, body: String) -> Reply {
     let intent = ledger.intents.get_mut(&form["payment_intent"]).unwrap();
     assert_eq!(intent["status"], "succeeded");
     intent["latest_charge"]["amount_refunded"] = json!(form["amount"].parse::<i64>().unwrap());
-    Imitation::answer(&mut ledger, "refund", json!({"id":"re_1"}))
+    Imitation::answer(
+        &mut ledger,
+        "refund",
+        json!({"id":"re_1","status":"pending"}),
+    )
 }
 
 struct Shop {
@@ -156,6 +160,15 @@ impl Shop {
     async fn new() -> Self {
         let f = Fixture::new(1, 120).await;
         let stripe = Imitation::default();
+        // Real cards need a real fare. This one comes to 10000 paise.
+        sqlx::query(
+            "INSERT INTO run_stops(run_id,stop_index,station_code,distance_km)
+             VALUES ($1,0,'AAA',0),($1,3,'CCC',111)",
+        )
+        .bind(f.run)
+        .execute(f.service.pool())
+        .await
+        .unwrap();
         let settings = Settings {
             secret_key: "sk_test_imitation".into(),
             publishable_key: "pk_test_imitation".into(),
@@ -396,6 +409,16 @@ async fn signed_events_settle_at_once_and_forged_ones_do_nothing() {
     }
     shop.expect("CONFIRMED", "PAID").await;
     assert_eq!(shop.stripe.count("capture"), 1);
+    // A bank rejects the refund later, so the money is due again.
+    let owner = shop.f.owner;
+    shop.service.cancel(owner, shop.booking).await.unwrap();
+    shop.work().await;
+    shop.expect("CANCELLED", "REFUNDED").await;
+    let failed =
+        json!({"type":"refund.failed","data":{"object":{"id":"re_1","payment_intent":id}}});
+    let failed = failed.to_string();
+    assert_eq!(send(SIGNING, now, failed).await, StatusCode::NO_CONTENT);
+    shop.expect("CANCELLED", "REFUND_PENDING").await;
     let unknown = body.replace(&id, "pi_someone_else");
     assert_eq!(send(SIGNING, now, unknown).await, StatusCode::NO_CONTENT);
     shop.f.clean().await;

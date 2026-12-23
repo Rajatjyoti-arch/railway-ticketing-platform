@@ -181,3 +181,27 @@ async fn a_large_batch_of_ended_holds_returns_every_seat_in_one_pass() {
     assert_eq!(f.service.expire_due().await.unwrap(), 0);
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn waitlist_offers_cannot_add_to_the_account_allowance() {
+    let f = Fixture::new(40, 120).await;
+    let service = f.service.clone().with_account_limit(ACCOUNT_LIMIT);
+    let mut refused = 0;
+    for i in 0..6 {
+        let key = format!("loop-{i}");
+        let joined = service
+            .join_waitlist(f.owner, &key, f.request(0, 3, 6), None, false)
+            .await;
+        match joined {
+            Ok(_) => service.promote_waiters().await.unwrap(),
+            Err(Error::AccountLimit) => refused += 1,
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(refused, 4);
+    assert_eq!(f.count("bookings").await, ACCOUNT_LIMIT);
+    let direct = service.hold(f.owner, "direct", f.request(0, 3, 1)).await;
+    assert!(matches!(direct, Err(Error::AccountLimit)));
+    f.clean().await;
+}

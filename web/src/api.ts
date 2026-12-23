@@ -48,15 +48,15 @@ export const session = {
   },
 };
 
-interface Options { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number }
+interface Options { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number; token?: string | null }
 
-async function send(path: string, { method = "GET", body, headers, timeout = 9000 }: Options = {}) {
+async function send(path: string, { method = "GET", body, headers, timeout = 9000, token = session.token }: Options = {}) {
   let response: Response;
   try {
     response = await fetch(path, {
       method, cache: "no-store", signal: AbortSignal.timeout(timeout),
       headers: {
-        ...(session.token && { Authorization: `Bearer ${session.token}` }),
+        ...(token && { Authorization: `Bearer ${token}` }),
         ...(body !== undefined && { "Content-Type": "application/json" }), ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -126,13 +126,13 @@ export const pending = {
 
 interface QueueState { state: string; ticket: number; grant?: string; opens_at: string | null }
 
-async function admission(command: Command, onWait: (text: string) => void): Promise<Record<string, string>> {
+async function admission(command: Command, token: string | null, onWait: (text: string) => void): Promise<Record<string, string>> {
   const path = `/v1/runs/${command.body.run_id}/queue`;
   const scope = new URLSearchParams({ class: command.body.class, quota: command.body.quota });
-  let queue = await api<QueueState>(`${path}?${scope}`, { method: "POST" });
+  let queue = await api<QueueState>(`${path}?${scope}`, { method: "POST", token });
   while (queue.state === "WAITING") {
     onWait(`You are in the waiting room with ticket ${queue.ticket}. Keep this page open.`);
-    const response = await send(`${path}/events`, { timeout: 40000 });
+    const response = await send(`${path}/events`, { timeout: 40000, token });
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     try {
@@ -147,7 +147,8 @@ async function admission(command: Command, onWait: (text: string) => void): Prom
     } catch {
       // The place in the queue is stored by the server, so reconnect to it.
       await new Promise(resolve => setTimeout(resolve, 1000));
-      queue = await api<QueueState>(path);
+      sameSession(token);
+      queue = await api<QueueState>(path, { token });
     } finally {
       await reader.cancel().catch(() => undefined);
     }
@@ -158,39 +159,61 @@ async function admission(command: Command, onWait: (text: string) => void): Prom
   return { "X-Admission-Grant": queue.grant };
 }
 
+/** Waiting can outlast a sign-out. Never continue under whoever signs in next. */
+function sameSession(token: string | null) {
+  if (session.token !== token) throw new ApiError("You signed out, so this request stopped.", 401);
+}
+
 export type Outcome = { kind: "booking"; id: string } | { kind: "waiting"; ticket: number };
 
 export async function submit(command: Command, onWait: (text: string) => void): Promise<Outcome> {
+  const token = session.token;
+  const finished = () => { if (pending.get()?.key === command.key) pending.clear(); };
   pending.set(command);
   try {
     const headers: Record<string, string> = { "Idempotency-Key": command.key };
-    if (command.gated) Object.assign(headers, await admission(command, onWait));
+    if (command.gated) Object.assign(headers, await admission(command, token, onWait));
+    sameSession(token);
     if (command.wait) {
-      const entry = await api<{ ticket: number }>("/v1/waitlist", { method: "POST", headers, body: command.body });
-      pending.clear();
+      const entry = await api<{ ticket: number }>("/v1/waitlist", { method: "POST", headers, body: command.body, token });
+      finished();
       return { kind: "waiting", ticket: entry.ticket };
     }
-    const booking = await api<Booking>("/v1/holds", { method: "POST", headers, body: command.body });
-    pending.clear();
+    const booking = await api<Booking>("/v1/holds", { method: "POST", headers, body: command.body, token });
+    finished();
     // The trip page asks again if saving names fails, so the hold is never lost.
     if (command.travellers.length && booking.state === "HELD") {
-      await saveTravellers(booking.id, command.travellers).catch(() => undefined);
+      await saveTravellers(booking.id, command.travellers, token).catch(() => undefined);
     }
     return { kind: "booking", id: booking.id };
   } catch (error) {
     const retryable = error instanceof ApiError &&
       (error.uncertain || error.status === 429 || error.status === 401 || error.code === "inventory_busy");
-    if (!retryable) pending.clear();
+    if (!retryable) finished();
     throw error;
   }
 }
 
-export const saveTravellers = (id: string, travellers: Traveller[]) =>
-  api<Booking>(`/v1/bookings/${id}/travellers`, { method: "PUT", body: { travellers } });
+export const saveTravellers = (id: string, travellers: Traveller[], token = session.token) =>
+  api<Booking>(`/v1/bookings/${id}/travellers`, { method: "PUT", body: { travellers }, token });
 
 /** Safe to repeat: the server resumes one payment per booking. */
 export const openPayment = (id: string) =>
   api<{ client_secret?: string }>(`/v1/bookings/${id}/checkout`, { method: "POST" });
+
+/** End a session on the server. Reports whether the server confirmed it. */
+export async function revoke(token: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await api("/v1/session", { method: "DELETE", token });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) return true;
+      await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
+  return false;
+}
 
 /** Never repeat a payment or cancellation automatically. Read the booking instead. */
 export async function change(id: string, action: "checkout" | "cancel") {

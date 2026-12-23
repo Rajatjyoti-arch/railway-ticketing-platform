@@ -23,7 +23,7 @@ function Page({ path }: { path: string }) {
 
 function App() {
   const path = usePath().split("?")[0]!;
-  const { ready, profile, signOut, siteError, reload, config } = useSite();
+  const { ready, profile, signOut, siteError, reload, config, signOutProblem } = useSite();
   const [online, setOnline] = useState(navigator.onLine);
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -37,9 +37,10 @@ function App() {
     <header className="site">
       <Link href="/" className="brand">Railpass</Link>
       <nav aria-label="Main">{tab("/", "Find a train")}{tab("/trips", "My trips")}{profile?.is_admin && tab("/admin", "Administration")}
-        {profile ? <button type="button" onClick={() => void signOut().then(() => go("/"))} aria-label={`Sign out ${profile.name}`}>Sign out</button> : tab("/sign-in", "Sign in")}</nav>
+        {profile ? <button type="button" onClick={() => { void signOut(); go("/"); }} aria-label={`Sign out ${profile.name}`}>Sign out</button> : tab("/sign-in", "Sign in")}</nav>
     </header>
     {!online && <p className="offline" role="status">You are offline. Seats and trips will update when you reconnect.</p>}
+    {signOutProblem && <p className="offline" role="alert">You are signed out here, but the server did not confirm it. The session ends by itself within an hour.</p>}
     <main id="main" tabIndex={-1}>
       {siteError ? <div className="page narrow"><Problem error={{ message: siteError }}><button type="button" onClick={reload}>Try again</button></Problem></div>
         : ready && <Page path={path} />}

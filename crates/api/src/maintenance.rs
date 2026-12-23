@@ -15,6 +15,8 @@ pub async fn purge(pool: &PgPool, events_published: bool) -> Result<u64, sqlx::E
     for sql in [
         "DELETE FROM api_sessions WHERE token_hash IN (SELECT token_hash FROM api_sessions
          WHERE expires_at<now()-interval '1 day' LIMIT $1)",
+        "DELETE FROM sign_in_failures WHERE (email_digest,network) IN (SELECT email_digest,network
+         FROM sign_in_failures WHERE last_at<now()-interval '1 day' LIMIT $1)",
         "DELETE FROM outbox_events WHERE event_id IN (SELECT event_id FROM outbox_events
          WHERE published_at<now()-interval '30 days' LIMIT $1)",
         "DELETE FROM payment_inbox WHERE event_id IN (SELECT event_id FROM payment_inbox

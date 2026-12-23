@@ -8,7 +8,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -48,8 +48,18 @@ pub fn router(pool: PgPool) -> Router {
         .with_state((pool, Arc::new(Semaphore::new(4))))
 }
 
+/// Wait briefly for a turn. Turns are given in order, so one busy client cannot
+/// keep the others out.
+pub(crate) async fn turn(permits: &Semaphore) -> Option<SemaphorePermit<'_>> {
+    let wait = std::time::Duration::from_millis(500);
+    tokio::time::timeout(wait, permits.acquire())
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn stations(State((pool, permits)): State<(PgPool, Arc<Semaphore>)>) -> Response {
-    let Ok(_permit) = permits.try_acquire() else {
+    let Some(_permit) = turn(&permits).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let rows: Result<Vec<Station>, _> =
@@ -77,7 +87,7 @@ async fn search(
     if !valid(&q.from) || !valid(&q.to) || q.from == q.to {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Ok(_permit) = permits.try_acquire() else {
+    let Some(_permit) = turn(&permits).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let rows:Result<Vec<Journey>,_>=sqlx::query_as("SELECT DISTINCT ON (r.id) r.id AS run_id,r.service_code,r.origin_date,

@@ -89,20 +89,18 @@ export function Book() {
 /** Reached after a lost answer. The saved key makes sending again safe. */
 export function Recover() {
   const { profile } = useSite();
-  const [command, setCommand] = useState(pending.get);
+  const [command] = useState(pending.get);
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   if (!command) return <div className="page narrow"><PageTitle page="Check request">Nothing is waiting</PageTitle>
     <p>Your requests are all finished.</p><button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></div>;
-  const forget = () => { pending.clear(); setCommand(null); };
-  const mine = profile && command.owner === owner(profile.email);
   return <div className="page narrow">
     <PageTitle page="Check request">We did not get an answer</PageTitle>
-    <p>Your request for {command.label} may already have gone through.</p>
+    {/* Signing in as someone else clears the request, so a signed-in viewer owns it. */}
+    {profile ? <p>Your request for {command.label} may already have gone through.</p>
+      : <p>A request sent from this tab may already have gone through.</p>}
     {!profile ? <><p>Sign in to the same account to check it.</p>
         <button type="button" className="primary" onClick={() => go("/sign-in?next=/recover")}>Sign in</button></>
-      : !mine ? <><p>It belongs to a different sign-in, so it cannot be sent from this one.</p>
-        <button type="button" className="primary" onClick={forget}>Forget this request</button></>
       : <><p>Checking uses the same request number, so you will not be booked twice.</p>
         <p role="status" className="progress">{busy && note}</p>
         <Problem error={error} />

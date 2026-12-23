@@ -160,7 +160,7 @@ async fn read(
             Err(error) => tracing::warn!(%error, "availability cache read failed"),
         }
     }
-    let Ok(_read) = state.database_reads.try_acquire() else {
+    let Some(_read) = crate::search::turn(&state.database_reads).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let result: Result<Option<Snapshot>, _> = sqlx::query_as(

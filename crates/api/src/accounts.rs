@@ -3,6 +3,7 @@ use crate::{
     http::ApiError,
     reservation::{Error, Reservations},
     sessions,
+    traffic::ClientNetwork,
 };
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -15,14 +16,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const FREE_ATTEMPTS: i32 = 5;
 // Each hash uses about 19 MiB and a full core. Bound both across all requests.
-static HASHING: Semaphore = Semaphore::const_new(2);
+static HASHING: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 static UNKNOWN_ACCOUNT: LazyLock<String> = LazyLock::new(|| hash("no such account"));
 
 #[derive(Deserialize)]
@@ -72,15 +78,18 @@ fn matches(password: &str, stored: &str) -> bool {
 async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Error> {
-    let permit = tokio::time::timeout(Duration::from_secs(3), HASHING.acquire())
+    let permit = tokio::time::timeout(Duration::from_secs(3), HASHING.clone().acquire_owned())
         .await
         .map_err(|_| Error::SignInBusy)?
         .expect("semaphore stays open");
-    let result = tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Error::SignInBusy);
-    drop(permit);
-    result
+    // The work owns the permit. A disconnected client cannot free it early.
+    tokio::task::spawn_blocking(move || {
+        let result = work();
+        drop(permit);
+        result
+    })
+    .await
+    .map_err(|_| Error::SignInBusy)
 }
 
 fn normal_email(raw: &str) -> Result<String, Error> {
@@ -139,45 +148,52 @@ pub async fn register(
 }
 
 /// Unknown, wrong and paused sign-ins give one answer, so it reveals no accounts.
-pub async fn login(pool: &PgPool, email: &str, password: &str) -> Result<(Uuid, String), Error> {
+pub async fn login(
+    pool: &PgPool,
+    email: &str,
+    password: &str,
+    network: IpAddr,
+) -> Result<(Uuid, String), Error> {
     if password.len() > 128 {
         return Err(Error::LoginFailed);
     }
     let email = normal_email(email)?;
-    let account: Option<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT owner_id,password_hash,coalesce(locked_until>clock_timestamp(),false)
-         FROM accounts WHERE email=$1",
+    let digest = Sha256::digest(email.as_bytes()).to_vec();
+    // Count the attempt before checking it, so parallel guesses cannot share one.
+    let admitted = sqlx::query(
+        "INSERT INTO sign_in_failures AS f(email_digest,network) VALUES($1,$2::inet)
+         ON CONFLICT (email_digest,network) DO UPDATE SET last_at=clock_timestamp(),
+             failures=CASE WHEN f.last_at<clock_timestamp()-interval '15 minutes' THEN 1
+                           ELSE f.failures+1 END
+         WHERE f.failures<$3 OR f.last_at<clock_timestamp()-interval '1 minute'",
     )
-    .bind(email)
-    .fetch_optional(pool)
+    .bind(&digest)
+    .bind(network.to_string())
+    .bind(FREE_ATTEMPTS)
+    .execute(pool)
     .await?;
-    let (owner, stored, locked) = match account {
-        Some((owner, stored, locked)) => (Some(owner), stored, locked),
-        None => (None, UNKNOWN_ACCOUNT.clone(), false),
+    if admitted.rows_affected() == 0 {
+        return Err(Error::LoginFailed);
+    }
+    let account: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT owner_id,password_hash FROM accounts WHERE email=$1")
+            .bind(email)
+            .fetch_optional(pool)
+            .await?;
+    let (owner, stored) = match account {
+        Some((owner, stored)) => (Some(owner), stored),
+        None => (None, UNKNOWN_ACCOUNT.clone()),
     };
     let secret = password.to_owned();
     let correct = off_thread(move || matches(&secret, &stored)).await?;
-    let Some(owner) = owner.filter(|_| !locked) else {
+    let Some(owner) = owner.filter(|_| correct) else {
         return Err(Error::LoginFailed);
     };
-    if !correct {
-        sqlx::query(
-            "UPDATE accounts SET failed_logins=failed_logins+1, locked_until=
-                CASE WHEN failed_logins+1>=$2 THEN clock_timestamp()+interval '1 minute' END
-             WHERE owner_id=$1",
-        )
-        .bind(owner)
-        .bind(FREE_ATTEMPTS)
+    sqlx::query("DELETE FROM sign_in_failures WHERE email_digest=$1 AND network=$2::inet")
+        .bind(digest)
+        .bind(network.to_string())
         .execute(pool)
         .await?;
-        return Err(Error::LoginFailed);
-    }
-    sqlx::query(
-        "UPDATE accounts SET failed_logins=0,locked_until=NULL WHERE owner_id=$1 AND failed_logins>0",
-    )
-    .bind(owner)
-    .execute(pool)
-    .await?;
     Ok((owner, sessions::issue(pool, owner).await?))
 }
 
@@ -223,10 +239,12 @@ pub(crate) async fn register_route(
 
 pub(crate) async fn login_route(
     State(service): State<Reservations>,
+    client: Option<Extension<ClientNetwork>>,
     Json(input): Json<Login>,
 ) -> Result<Json<SignedIn>, ApiError> {
     let pool = service.pool();
-    let (owner, token) = login(pool, &input.email, &input.password).await?;
+    let network = client.map_or(Ipv4Addr::UNSPECIFIED.into(), |Extension(client)| client.0);
+    let (owner, token) = login(pool, &input.email, &input.password, network).await?;
     let profile = profile(pool, owner).await?;
     Ok(Json(SignedIn { token, profile }))
 }

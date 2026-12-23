@@ -104,7 +104,7 @@ async fn sign_in_hides_which_accounts_exist_and_pauses_guessing() {
     assert_eq!(unknown, wrong);
     // The right password is refused with the same answer during the pause.
     assert_eq!(login("asha@example.com", "long enough 1").await, unknown);
-    sqlx::query("UPDATE accounts SET locked_until=now()-interval '1 second'")
+    sqlx::query("UPDATE sign_in_failures SET last_at=now()-interval '61 seconds'")
         .execute(f.service.pool())
         .await
         .unwrap();
@@ -352,5 +352,87 @@ async fn cleanup_removes_only_finished_old_records() {
     assert_eq!(maintenance::purge(pool, false).await.unwrap(), 1);
     assert_eq!(f.count("outbox_events").await, 0);
     assert_eq!(f.count("bookings").await, 2);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stranger_cannot_lock_an_owner_out_or_guess_in_parallel() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool().clone();
+    accounts::register(&pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let from = |last: u8, password: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let network = std::net::Ipv4Addr::new(192, 0, 2, last).into();
+            accounts::login(&pool, "asha@example.com", password, network).await
+        }
+    };
+    // A burst that includes the right password gets no more tries than a slow guesser.
+    let guesses = futures_util::future::join_all((0..12).map(|_| from(1, "wrong password")));
+    assert!(guesses.await.iter().all(Result::is_err));
+    let counted: i32 = sqlx::query_scalar("SELECT failures FROM sign_in_failures")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(counted, 5);
+    assert!(from(1, "long enough 1").await.is_err());
+    from(2, "long enough 1").await.unwrap();
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn unfinished_uploads_do_not_occupy_booking_slots() {
+    let f = Fixture::new(1, 120).await;
+    let app = app(&f);
+    let token = railway_api::sessions::issue(f.service.pool(), f.owner)
+        .await
+        .unwrap();
+    let mut stalled = tokio::task::JoinSet::new();
+    for i in 0..40 {
+        let request = Request::post("/v1/holds")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", format!("slow-{i}"))
+            .header("content-type", "application/json")
+            .body(Body::from_stream(futures_util::stream::pending::<
+                Result<Vec<u8>, std::io::Error>,
+            >()))
+            .unwrap();
+        stalled.spawn(app.clone().oneshot(request));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let (status, _) = call(&app, "GET", "/v1/me/trips", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    stalled.abort_all();
+    let large = json!({"padding":"x".repeat(70_000)});
+    let (status, _) = call(&app, "POST", "/v1/holds", Some(&token), Some(large)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_partly_priced_route_cannot_be_booked_for_the_flat_price() {
+    let f = Fixture::new(2, 120).await;
+    sqlx::query(
+        "INSERT INTO run_stops(run_id,stop_index,station_code,departure_at,distance_km) VALUES
+         ($1,0,'AAA','2030-01-01 21:00+05:30',0),($1,1,'BBB','2030-01-01 22:00+05:30',NULL),
+         ($1,3,'CCC','2030-01-02 06:00+05:30',500)",
+    )
+    .bind(f.run)
+    .execute(f.service.pool())
+    .await
+    .unwrap();
+    let priced = f.service.hold(f.owner, "priced", f.request(0, 3, 1)).await;
+    assert_eq!(priced.unwrap().fare_minor, Some(27500));
+    let unpriced = f
+        .service
+        .hold(f.owner, "unpriced", f.request(0, 1, 1))
+        .await;
+    assert!(matches!(unpriced, Err(Error::FareUnavailable)));
+    assert_eq!(f.count("bookings").await, 1);
     f.clean().await;
 }

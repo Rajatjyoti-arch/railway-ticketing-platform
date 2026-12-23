@@ -77,11 +77,24 @@ impl TrustedProxy {
 }
 
 pub struct PeerLimits {
-    peers: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    peers: Mutex<HashMap<IpAddr, Usage>>,
     trusted_proxy: Option<TrustedProxy>,
     requests: u32,
     window_seconds: u64,
+    concurrent: u32,
 }
+
+struct Usage {
+    window: Instant,
+    requests: u32,
+    active: u32,
+}
+
+/// The visitor's network, for limits that combine it with something else.
+#[derive(Clone, Copy)]
+pub struct ClientNetwork(pub IpAddr);
+
+const TRACKED_CLIENTS: usize = 8192;
 
 impl PeerLimits {
     pub fn new(trusted_proxy: Option<TrustedProxy>) -> Self {
@@ -90,6 +103,7 @@ impl PeerLimits {
             trusted_proxy,
             requests: 120,
             window_seconds: 1,
+            concurrent: u32::MAX,
         }
     }
 
@@ -98,6 +112,44 @@ impl PeerLimits {
         self.requests = requests;
         self.window_seconds = window_seconds;
         self
+    }
+
+    /// Allow one client this many unfinished requests at a time. Without it, slow
+    /// requests from one client could occupy every shared slot.
+    pub fn concurrent(mut self, concurrent: u32) -> Self {
+        self.concurrent = concurrent;
+        self
+    }
+
+    fn enter(&self, client: IpAddr) -> bool {
+        let mut peers = self.peers.lock().expect("peer limiter lock");
+        if peers.len() >= TRACKED_CLIENTS && !peers.contains_key(&client) {
+            let window = self.window_seconds;
+            peers.retain(|_, u| u.active > 0 || u.window.elapsed().as_secs() < window);
+            // Forget the quietest client instead of refusing everyone new.
+            if peers.len() >= TRACKED_CLIENTS {
+                let idle = peers.iter().filter(|(_, u)| u.active == 0);
+                let Some(quietest) = idle.min_by_key(|(_, u)| u.requests).map(|(ip, _)| *ip) else {
+                    return false;
+                };
+                peers.remove(&quietest);
+            }
+        }
+        let usage = peers.entry(client).or_insert(Usage {
+            window: Instant::now(),
+            requests: 0,
+            active: 0,
+        });
+        if usage.window.elapsed().as_secs() >= self.window_seconds {
+            usage.window = Instant::now();
+            usage.requests = 0;
+        }
+        if usage.requests >= self.requests || usage.active >= self.concurrent {
+            return false;
+        }
+        usage.requests += 1;
+        usage.active += 1;
+        true
     }
 
     fn client_ip(&self, peer: IpAddr, headers: &axum::http::HeaderMap) -> Option<IpAddr> {
@@ -119,39 +171,42 @@ fn network(address: IpAddr) -> IpAddr {
     }
 }
 
+// Released when the request ends or its client disconnects.
+struct Active(Arc<PeerLimits>, IpAddr);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut peers = self.0.peers.lock().expect("peer limiter lock");
+        if let Some(usage) = peers.get_mut(&self.1) {
+            usage.active = usage.active.saturating_sub(1);
+        }
+    }
+}
+
 pub async fn limit_peer(
     State(limits): State<Arc<PeerLimits>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    let mut active = None;
     // Only the configured socket peer may assert a client address.
     if let Some(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
         let Some(client) = limits.client_ip(peer.0.ip(), request.headers()) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
         let client = network(client);
-        let mut peers = limits.peers.lock().expect("peer limiter lock");
-        if peers.len() >= 8192 && !peers.contains_key(&client) {
-            peers.retain(|_, (start, _)| start.elapsed().as_secs() < limits.window_seconds);
-            if peers.len() >= 8192 {
-                return StatusCode::TOO_MANY_REQUESTS.into_response();
-            }
-        }
-        let (start, count) = peers.entry(client).or_insert((Instant::now(), 0));
-        if start.elapsed().as_secs() >= limits.window_seconds {
-            *start = Instant::now();
-            *count = 0;
-        }
-        if *count >= limits.requests {
+        if !limits.enter(client) {
             let wait = limits.window_seconds.to_string();
             return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", wait)]).into_response();
         }
-        *count += 1;
+        request.extensions_mut().insert(ClientNetwork(client));
+        active = Some(Active(limits.clone(), client));
     }
     let mut response = next.run(request).await;
     response
         .headers_mut()
         .insert("cache-control", "no-store".parse().unwrap());
+    drop(active);
     response
 }
 
@@ -207,5 +262,21 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_table_still_admits_new_clients_and_keeps_busy_ones() {
+        let limits = PeerLimits::new(None).budget(2, 60).concurrent(1);
+        let ip = |n: u32| IpAddr::V4((0x0a00_0000 + n).into());
+        assert!(limits.enter(ip(0)));
+        assert!(!limits.enter(ip(0)), "one unfinished request at a time");
+        for n in 1..TRACKED_CLIENTS as u32 {
+            assert!(limits.enter(ip(n)));
+            limits.peers.lock().unwrap().get_mut(&ip(n)).unwrap().active = 0;
+        }
+        assert!(limits.enter(ip(1_000_000)));
+        let peers = limits.peers.lock().unwrap();
+        assert_eq!(peers.len(), TRACKED_CLIENTS);
+        assert!(peers.contains_key(&ip(0)));
     }
 }

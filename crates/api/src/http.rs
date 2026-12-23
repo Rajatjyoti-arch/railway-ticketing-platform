@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{payments::Checkout, sessions};
+use crate::{payments::Checkout, sessions, stripe::Changed};
 use axum::{
     Extension,
     body::Bytes,
@@ -43,8 +43,9 @@ pub fn router(
             Arc::new(Semaphore::new(8)),
             limit,
         ))
+        .layer(middleware::from_fn(receive_body))
         .layer(middleware::from_fn_with_state(
-            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy)),
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(4)),
             crate::traffic::limit_peer,
         ));
     let protected = Router::new()
@@ -70,8 +71,13 @@ pub fn router(
     let sign_in = Router::new()
         .route("/v1/auth/register", post(crate::accounts::register_route))
         .route("/v1/auth/login", post(crate::accounts::login_route))
+        .layer(middleware::from_fn(receive_body))
         .layer(middleware::from_fn_with_state(
-            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).budget(30, 60)),
+            Arc::new(
+                crate::traffic::PeerLimits::new(trusted_proxy)
+                    .budget(30, 60)
+                    .concurrent(4),
+            ),
             crate::traffic::limit_peer,
         ));
     let mut writes = protected;
@@ -89,9 +95,10 @@ pub fn router(
             Arc::new(Semaphore::new(32)),
             limit,
         ))
+        .layer(middleware::from_fn(receive_body))
         // One client must not occupy the shared slots, signed in or not.
         .layer(middleware::from_fn_with_state(
-            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy)),
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(8)),
             crate::traffic::limit_peer,
         ));
     Router::new()
@@ -99,8 +106,28 @@ pub fn router(
         .merge(sign_in)
         .merge(queue)
         .route("/health/live", get(|| async { "ok" }))
-        .route("/health/ready", get(ready))
+        .merge(Router::new().route("/health/ready", get(ready)).layer(
+            middleware::from_fn_with_state(
+                Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(2)),
+                crate::traffic::limit_peer,
+            ),
+        ))
         .with_state(service)
+}
+
+// The largest valid request is a train with 100 stops, at about 20 KB.
+const LARGEST_BODY: usize = 64 * 1024;
+
+/// Receive the whole body before the request takes a shared slot, so a client that
+/// sends slowly delays only itself.
+async fn receive_body(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let received = axum::body::to_bytes(body, LARGEST_BODY);
+    match tokio::time::timeout(Duration::from_secs(10), received).await {
+        Ok(Ok(bytes)) => next.run(Request::from_parts(parts, bytes.into())).await,
+        Ok(Err(_)) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next) -> Response {
@@ -206,8 +233,10 @@ async fn stripe_event(
     let Ok(changed) = stripe.changed_payment(signature, &body, now) else {
         return Ok(StatusCode::BAD_REQUEST);
     };
-    if let Some(reference) = changed {
-        service.wake_payment(&reference).await?;
+    match changed {
+        Some(Changed::Payment(reference)) => service.wake_payment(&reference).await?,
+        Some(Changed::RefundFailed(reference)) => service.reopen_refund(&reference).await?,
+        None => {}
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -306,6 +335,11 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "train_exists",
                 "This train number is already published for that date",
+            ),
+            Error::FareUnavailable => (
+                StatusCode::CONFLICT,
+                "fare_unavailable",
+                "This journey has no fare yet, so it cannot be booked",
             ),
             Error::EmailTaken => (
                 StatusCode::CONFLICT,

@@ -316,7 +316,7 @@ async fn main() -> Result<(), WorkerError> {
     let reads = availability::router(pool.clone(), cache)
         .merge(railway_api::search::router(pool.clone()))
         .layer(axum::middleware::from_fn_with_state(
-            std::sync::Arc::new(railway_api::traffic::PeerLimits::new(trusted_proxy)),
+            std::sync::Arc::new(railway_api::traffic::PeerLimits::new(trusted_proxy).concurrent(4)),
             railway_api::traffic::limit_peer,
         ));
     let app = http::router(

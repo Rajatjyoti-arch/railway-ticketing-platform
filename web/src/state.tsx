@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
-import { api, ApiError, session, type Config, type Profile, type Station } from "./api";
+import { api, ApiError, pending, revoke, session, type Config, type Profile, type Station } from "./api";
 
 /* Navigation */
 export function go(to: string, replace = false) {
@@ -37,6 +37,8 @@ export function PageTitle({ children, page }: { children: ReactNode; page: strin
 /* Signed-in passenger and site data */
 interface Site {
   config: Config | null; stations: Station[]; profile: Profile | null; ready: boolean; siteError: string | null;
+  /** Set when a sign-out could not be confirmed by the server. */
+  signOutProblem: boolean;
   signIn: (token: string, profile: Profile) => void; signOut: () => Promise<void>; expire: () => void; reload: () => void;
 }
 const SiteContext = createContext<Site | null>(null);
@@ -64,15 +66,22 @@ export function SiteProvider({ children }: { children: ReactNode }) {
     ]).catch((error: Error) => setSiteError(error.message)).finally(() => setReady(true));
   }, [expire]);
   useEffect(reload, [reload]);
-  const signIn = useCallback((token: string, next: Profile) => { session.token = token; setProfile(next); }, []);
+  const [signOutProblem, setSignOutProblem] = useState(false);
+  const signIn = useCallback((token: string, next: Profile) => {
+    // Leave nothing from an earlier passenger for the next person in this tab.
+    const left = pending.get();
+    if (left && left.owner !== (next.email ?? token)) { pending.clear(); sessionStorage.removeItem("choice"); }
+    session.token = token;
+    setSignOutProblem(false);
+    setProfile(next);
+  }, []);
   const signOut = useCallback(async () => {
-    // The request already carries the token. Forget it here without waiting for an answer.
-    const revoked = api("/v1/session", { method: "DELETE" }).catch(() => undefined);
+    const token = session.token;
     expire();
     sessionStorage.clear();
-    await revoked;
+    setSignOutProblem(token !== null && !(await revoke(token)));
   }, [expire]);
-  return <SiteContext value={{ config, stations, profile, ready, siteError, signIn, signOut, expire, reload }}>{children}</SiteContext>;
+  return <SiteContext value={{ config, stations, profile, ready, siteError, signOutProblem, signIn, signOut, expire, reload }}>{children}</SiteContext>;
 }
 
 /** Runs one action at a time and reports its failure beside the control. */

@@ -47,7 +47,7 @@ export function Search() {
         journeys.push(...page.journeys);
         after = page.next_after;
       } while (after && journeys.length < 200);
-      const open = journeys.filter(j => j.departure_at && j.destination_at && j.fares[travelClass]);
+      const open = journeys.filter(j => j.departure_at && j.destination_at && j.fares[travelClass]?.[quota]);
       open.sort((a, b) => a.departure_at!.localeCompare(b.departure_at!));
       const found = await inTurn(open, async journey => ({
         journey, seats: await availability(journey, travelClass, quota).catch(() => null),
