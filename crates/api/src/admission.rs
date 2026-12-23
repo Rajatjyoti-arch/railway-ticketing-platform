@@ -20,13 +20,25 @@ pub async fn configure(
     capacity: i32,
     opens_at: Option<DateTime<Utc>>,
 ) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    configure_on(&mut tx, run, rate, capacity, opens_at).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn configure_on(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+    rate: i32,
+    capacity: i32,
+    opens_at: Option<DateTime<Utc>>,
+) -> Result<(), Error> {
     if !(1..=1000).contains(&rate) || !(1..=1000000).contains(&capacity) {
         return Err(Error::Invalid("invalid sale rate or capacity"));
     }
-    let mut tx = pool.begin().await?;
     sqlx::query("SELECT id FROM train_runs WHERE id=$1 FOR UPDATE")
         .bind(run)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::NotFound)?;
     let key = [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat();
@@ -41,9 +53,8 @@ pub async fn configure(
     .bind(rate)
     .bind(capacity)
     .bind(opens_at)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -214,6 +225,24 @@ pub async fn join_in_scope(
     .fetch_one(&mut *tx)
     .await?;
     if !exists {
+        let mut participants = participants;
+        if participants >= cap {
+            // Turns that passed unused give their places back.
+            let freed = sqlx::query(
+                "DELETE FROM queue_entries WHERE run_id=$1 AND NOT used
+                 AND expires_at<clock_timestamp()-interval '1 minute'",
+            )
+            .bind(run)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i32;
+            sqlx::query("UPDATE sales SET participants=participants-$2 WHERE run_id=$1")
+                .bind(run)
+                .bind(freed)
+                .execute(&mut *tx)
+                .await?;
+            participants -= freed;
+        }
         if participants >= cap {
             return Err(Error::QueueFull);
         }
@@ -265,8 +294,10 @@ pub async fn admit(pool: &PgPool) -> Result<u64, Error> {
         .fetch_optional(&mut *tx).await?;
     let Some(limit) = limit else { return Ok(0) };
     let n=sqlx::query("WITH selected AS (
+        -- Share the global budget between trains: every train's first passenger, then
+        -- every second one. A long queue for one train cannot starve another.
         SELECT s.run_id,c.owner_id,c.travel_class,c.quota FROM sales s CROSS JOIN LATERAL
-          (SELECT owner_id,ticket,travel_class,quota FROM (
+          (SELECT owner_id,ticket,travel_class,quota,row_number() OVER (ORDER BY ticket) AS place FROM (
               (SELECT owner_id,ticket,travel_class,quota FROM queue_entries
                WHERE run_id=s.run_id AND expires_at IS NULL AND quota='GENERAL'
                ORDER BY ticket LIMIT s.grants_per_second)
@@ -282,7 +313,7 @@ pub async fn admit(pool: &PgPool) -> Result<u64, Error> {
           ) eligible ORDER BY ticket LIMIT s.grants_per_second) c
         WHERE s.opens_at <= statement_timestamp()
           AND last_boarding_cutoff(s.run_id,0,NULL)>statement_timestamp()
-        ORDER BY c.ticket LIMIT $1
+        ORDER BY c.place,c.ticket LIMIT $1
     ) UPDATE queue_entries q SET expires_at=clock_timestamp()+interval '30 seconds',
       issued_window=(SELECT grant_window FROM admission_clock WHERE singleton)
       FROM selected s WHERE q.run_id=s.run_id AND q.owner_id=s.owner_id AND q.expires_at IS NULL

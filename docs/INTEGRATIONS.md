@@ -37,7 +37,9 @@ Webhooks only wake the worker, which reads the real state from Stripe. A missing
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for `POST /v1/stripe/webhooks` |
 | `STRIPE_ALLOW_LIVE` | `true` is required before a live key is accepted |
 
-Before relying on it, use a Stripe sandbox and test cards to verify approval, decline, 3D Secure, abandonment, webhooks and refunds. Subscribe the webhook to `payment_intent.*`, `charge.refunded` and `refund.failed`. Confirm that the account can accept rupees. Manual capture does not cover UPI, which needs its own flow. A failed refund returns to `REFUND_PENDING`, is logged as an error and counts on the Administration page. Refunds made in the Stripe dashboard after settlement, disputes and payouts are not tracked here yet.
+Before relying on it, use a Stripe sandbox and test cards to verify approval, decline, 3D Secure, abandonment, webhooks and refunds. Subscribe the webhook to `payment_intent.*`, `charge.refunded` and `refund.failed`. Confirm that the account can accept rupees. Manual capture does not cover UPI, which needs its own flow. A failed refund returns to `REFUND_PENDING`, is logged as an error and counts on the Administration page. A full refund made in the Stripe dashboard cancels the ticket and releases its seats. Disputes are logged as errors for a person to answer in Stripe and do not change the booking. Add `charge.dispute.created` to the webhook for this. Payouts are not tracked.
+
+Each payment records its provider, and a worker settles only its own. After switching, keep one instance with the previous provider running until its refunds finish.
 
 ### Outage and recovery policy
 

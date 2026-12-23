@@ -436,3 +436,44 @@ async fn a_partly_priced_route_cannot_be_booked_for_the_flat_price() {
     assert_eq!(f.count("bookings").await, 1);
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn operators_can_remove_an_administrator_and_free_an_address() {
+    let f = Fixture::new(1, 120).await;
+    let (app, pool) = (app(&f), f.service.pool());
+    let mut gated = train("2030-03-01");
+    gated["waiting_room"] =
+        json!({"grants_per_second":8,"capacity":100,"opens_at":"2030-02-20T10:00:00+05:30"});
+    let (id, token) = accounts::register(pool, "Op Erator", "op@example.com", "long enough 1")
+        .await
+        .unwrap();
+    accounts::grant_admin(pool, "op@example.com", id)
+        .await
+        .unwrap();
+    let path = "/v1/admin/trains";
+    let (status, _) = call(&app, "POST", path, Some(&token), Some(gated)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // The new train is never bookable without the waiting room.
+    assert_eq!(f.count("sales").await, 1);
+    accounts::revoke_admin(pool, "op@example.com")
+        .await
+        .unwrap();
+    let overview = "/v1/admin/overview";
+    let (status, _) = call(&app, "GET", overview, Some(&token), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let network = std::net::Ipv4Addr::LOCALHOST.into();
+    let (_, again) = accounts::login(pool, "op@example.com", "long enough 1", network)
+        .await
+        .unwrap();
+    let (status, _) = call(&app, "GET", overview, Some(&again), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    accounts::release_email(pool, "op@example.com")
+        .await
+        .unwrap();
+    let (owner, _) = accounts::register(pool, "Real Owner", "op@example.com", "long enough 2")
+        .await
+        .unwrap();
+    assert_ne!(owner, id);
+    f.clean().await;
+}

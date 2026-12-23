@@ -41,6 +41,10 @@ pub enum ProviderError {
 // A timeout leaves the outcome unknown. Only a verified terminal observation may
 // advance the booking, and lookup must resolve the original attempt after a restart.
 pub trait PaymentProvider: Send + Sync {
+    /// Matches `payments.provider`.
+    fn name(&self) -> &'static str {
+        "simulated"
+    }
     /// Whether the customer must approve each payment with the provider directly.
     /// The worker then waits for approval instead of capturing on its own.
     fn customer_approves(&self) -> bool {
@@ -153,6 +157,13 @@ pub enum Provider {
 }
 
 impl PaymentProvider for Provider {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Simulated(provider) => provider.name(),
+            Self::Stripe(provider) => provider.name(),
+        }
+    }
+
     fn customer_approves(&self) -> bool {
         matches!(self, Self::Stripe(_))
     }

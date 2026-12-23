@@ -114,6 +114,16 @@ async fn main() -> Result<(), WorkerError> {
             .map_err(|error| format!("Tatkal eligibility failed: {error:?}"))?;
         return Ok(());
     }
+    if let [command, email] = &args[..]
+        && (command == "revoke-admin" || command == "release-email")
+    {
+        let result = if command == "revoke-admin" {
+            railway_api::accounts::revoke_admin(&pool, email).await
+        } else {
+            railway_api::accounts::release_email(&pool, email).await
+        };
+        return result.map_err(|error| format!("{command} failed: {error:?}").into());
+    }
     if let [command, email, account] = &args[..]
         && command == "grant-admin"
     {
@@ -156,7 +166,7 @@ async fn main() -> Result<(), WorkerError> {
     }
     if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL ACCOUNT_ID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL ACCOUNT_ID | revoke-admin EMAIL | release-email EMAIL | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }

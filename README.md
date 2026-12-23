@@ -119,7 +119,7 @@ The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Pro
 
 | Check | Observed behavior |
 | --- | --- |
-| **64 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
+| **67 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
 | **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |
@@ -128,4 +128,4 @@ The development profiles bring up Redis, a Kafka-compatible Redpanda broker, Pro
 
 [GitHub CI run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122968585) · [Kubernetes smoke run](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/actions/runs/49122967632) · [Testing commands](docs/BACKEND_TESTING.md) · [Operations runbook](docs/OPERATIONS.md)
 
-**Project status.** Railpass runs locally. Default API mode excludes the demo trains and guest issuer. Accounts use email and password without email verification or password reset yet, and all fares are samples. The [AWS backup vault](ops/terraform/README.md) has passed Terraform tests using a mock provider. Hosted infrastructure, independent-host recovery, real sign-in, live payments and operational sign-off remain [release gates](docs/PROJECT_PLAN.md#remaining-release-gates-in-order).
+**Project status.** Railpass runs locally. Accounts use email and password without email verification or password reset yet, and all fares are samples. [Stripe card payments](docs/INTEGRATIONS.md#stripe-cards) are written and tested only against a local imitation. The [private AWS test site](docs/AWS_DEPLOYMENT.md) passes offline checks and has never been deployed. The [launch plan](docs/LAUNCH_PLAN.md) lists what is still needed before real passengers use it.

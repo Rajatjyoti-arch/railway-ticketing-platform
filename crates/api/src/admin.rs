@@ -1,5 +1,6 @@
 //! Operator routes. Every change is recorded with the account that made it.
 use crate::{
+    admission,
     http::ApiError,
     quota::{self, TravelClass},
     reservation::{Error, Reservations},
@@ -92,12 +93,23 @@ pub(crate) struct NewCoach {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct WaitingRoom {
+    grants_per_second: i32,
+    capacity: i32,
+    opens_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NewTrain {
     service_code: String,
     service_name: String,
     origin_date: NaiveDate,
     stops: Vec<NewStop>,
     coaches: Vec<NewCoach>,
+    /// Set here, so nobody can book between publishing and opening the sale.
+    #[serde(default)]
+    waiting_room: Option<WaitingRoom>,
 }
 
 impl NewTrain {
@@ -240,6 +252,10 @@ async fn insert_train(
             quota::configure_on(&mut tx, run, coach.class, 0, last, &seats).await?;
         }
         first += coach.seats;
+    }
+    if let Some(room) = &train.waiting_room {
+        let (rate, capacity) = (room.grants_per_second, room.capacity);
+        admission::configure_on(&mut tx, run, rate, capacity, room.opens_at).await?;
     }
     record(
         &mut tx,

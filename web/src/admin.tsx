@@ -47,6 +47,7 @@ function Dashboard() {
 function NewTrain({ onSaved }: { onSaved: () => Promise<void> }) {
   const [stops, setStops] = useState([0, 1]);
   const [coaches, setCoaches] = useState([0]);
+  const [room, setRoom] = useState(false);
   const [saved, setSaved] = useState("");
   const [version, setVersion] = useState(0);
   const { busy, error, run } = useAction();
@@ -62,9 +63,10 @@ function NewTrain({ onSaved }: { onSaved: () => Promise<void> }) {
           service_code: text("code").toUpperCase(), service_name: text("name"), origin_date: text("departs0").slice(0, 10),
           stops: stops.map(i => ({ station_code: text(`station${i}`).toUpperCase(), station_name: text(`place${i}`), departure_at: `${text(`departs${i}`)}:00+05:30`, distance_km: Number(text(`km${i}`)) })),
           coaches: coaches.map(i => ({ class: text(`class${i}`), seats: Number(text(`seats${i}`)), tatkal_seats: Number(text(`tatkal${i}`)) })),
+          waiting_room: room ? { grants_per_second: Number(text("rate")), capacity: Number(text("capacity")), opens_at: `${text("opens")}:00+05:30` } : null,
         } });
         setSaved(`${text("name")} is published.`);
-        setStops([0, 1]); setCoaches([0]); setVersion(v => v + 1);
+        setStops([0, 1]); setCoaches([0]); setRoom(false); setVersion(v => v + 1);
         await onSaved();
       });
     }}>
@@ -85,6 +87,12 @@ function NewTrain({ onSaved }: { onSaved: () => Promise<void> }) {
         {coaches.length > 1 && <button type="button" onClick={() => setCoaches(coaches.filter(c => c !== id))} aria-label={`Remove class ${i + 1}`}>Remove</button>}
       </fieldset>)}
       {coaches.length < 9 && <button type="button" onClick={() => setCoaches([...coaches, Math.max(...coaches) + 1])}>Add class</button>}
+      <label className="check"><input type="checkbox" checked={room} onChange={e => setRoom(e.target.checked)} />Open sales through a waiting room</label>
+      {room && <fieldset className="fields"><legend>Waiting room</legend>
+        <label>Opens (India time)<input name="opens" type="datetime-local" required /></label>
+        <label>Passengers let in each second<input name="rate" type="number" required min={1} max={1000} defaultValue={8} /></label>
+        <label>Most people waiting<input name="capacity" type="number" required min={1} max={1000000} defaultValue={1000} /></label>
+      </fieldset>}
       <Problem error={error} />
       <button className="primary" disabled={busy}>Publish train</button>
     </form>

@@ -227,6 +227,36 @@ pub async fn grant_admin(pool: &PgPool, email: &str, account: Uuid) -> Result<()
     Ok(())
 }
 
+async fn sign_out_everywhere(pool: &PgPool, update: &str, email: &str) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let owner: Uuid = sqlx::query_scalar(update)
+        .bind(normal_email(email)?)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::NotFound)?;
+    sqlx::query("DELETE FROM api_sessions WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Removes the role and signs the account out everywhere.
+pub async fn revoke_admin(pool: &PgPool, email: &str) -> Result<(), Error> {
+    let update = "UPDATE accounts SET is_admin=false WHERE email=$1 RETURNING owner_id";
+    sign_out_everywhere(pool, update, email).await
+}
+
+/// For an address registered by someone who does not own it. That account keeps its
+/// trips under a placeholder, and the address can be registered again.
+pub async fn release_email(pool: &PgPool, email: &str) -> Result<(), Error> {
+    let update = "UPDATE accounts SET is_admin=false,
+             email='released-'||owner_id||'@invalid.example'
+         WHERE email=$1 RETURNING owner_id";
+    sign_out_everywhere(pool, update, email).await
+}
+
 pub(crate) async fn register_route(
     State(service): State<Reservations>,
     Json(input): Json<Registration>,

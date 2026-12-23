@@ -330,6 +330,12 @@ impl StripeProvider {
         let object = event.data.object;
         Ok(if event.kind.starts_with("payment_intent.") {
             Some(Changed::Payment(object.id))
+        } else if event.kind == "charge.dispute.created" {
+            tracing::error!(
+                payment = object.payment_intent,
+                "a customer disputed a charge; answer it in Stripe"
+            );
+            None
         } else if event.kind == "refund.failed" {
             object.payment_intent.map(Changed::RefundFailed)
         } else {
@@ -348,6 +354,10 @@ pub(crate) enum Changed {
 pub(crate) struct InvalidEvent;
 
 impl PaymentProvider for StripeProvider {
+    fn name(&self) -> &'static str {
+        "stripe"
+    }
+
     fn customer_approves(&self) -> bool {
         true
     }

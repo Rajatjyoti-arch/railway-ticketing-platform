@@ -26,6 +26,8 @@ Grant the first administrator from the command line after they create an account
 cargo run --locked -p railway-api -- grant-admin you@example.com ACCOUNT_ID
 ```
 
+`revoke-admin you@example.com` removes the role and signs that account out everywhere. `release-email someone@example.com` frees an address that a stranger registered.
+
 There is no email service yet, so addresses are not verified and a forgotten password cannot be reset by the passenger.
 
 | Setting | Default | Effect |

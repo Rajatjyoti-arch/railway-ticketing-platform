@@ -1,6 +1,7 @@
 use super::{Arc, Barrier, Body, Error, Fixture, JoinSet, Request, StatusCode, Uuid, to_bytes};
 use axum::{Router, extract::ConnectInfo, middleware};
 use railway_api::{
+    admission,
     reservation::ACCOUNT_LIMIT,
     schema,
     traffic::{PeerLimits, limit_peer},
@@ -203,5 +204,49 @@ async fn waitlist_offers_cannot_add_to_the_account_allowance() {
     assert_eq!(f.count("bookings").await, ACCOUNT_LIMIT);
     let direct = service.hold(f.owner, "direct", f.request(0, 3, 1)).await;
     assert!(matches!(direct, Err(Error::AccountLimit)));
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn unused_turns_free_waiting_room_places_and_trains_share_the_budget() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    admission::enable(pool, f.run, 32, 2).await.unwrap();
+    for _ in 0..2 {
+        admission::join(pool, f.run, Uuid::new_v4()).await.unwrap();
+    }
+    let late = Uuid::new_v4();
+    let full = admission::join(pool, f.run, late).await;
+    assert!(matches!(full, Err(Error::QueueFull)));
+    sqlx::query("UPDATE queue_entries SET expires_at=now()-interval '2 minutes'")
+        .execute(pool)
+        .await
+        .unwrap();
+    admission::join(pool, f.run, late).await.unwrap();
+    let taken: i32 = sqlx::query_scalar("SELECT participants FROM sales")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(taken, 1);
+
+    // Forty people are ahead for one train. The other train's only passenger
+    // must still be admitted in the same second.
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO train_runs VALUES ($1,'OTHER','2030-01-01',4)")
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+    admission::enable(pool, f.run, 32, 100).await.unwrap();
+    admission::enable(pool, other, 32, 100).await.unwrap();
+    for _ in 0..40 {
+        admission::join(pool, f.run, Uuid::new_v4()).await.unwrap();
+    }
+    let single = Uuid::new_v4();
+    admission::join(pool, other, single).await.unwrap();
+    assert_eq!(admission::admit(pool).await.unwrap(), 32);
+    let state = admission::status(pool, other, single).await.unwrap().state;
+    assert_eq!(state, "ADMITTED");
     f.clean().await;
 }

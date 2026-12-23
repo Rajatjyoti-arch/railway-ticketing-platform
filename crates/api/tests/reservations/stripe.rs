@@ -423,3 +423,38 @@ async fn signed_events_settle_at_once_and_forged_ones_do_nothing() {
     assert_eq!(send(SIGNING, now, unknown).await, StatusCode::NO_CONTENT);
     shop.f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_dashboard_refund_cancels_the_ticket_and_workers_settle_only_their_own() {
+    let shop = Shop::new().await;
+    shop.secret().await.unwrap();
+    // A simulated worker still running during a switch must not confirm this.
+    sqlx::query("UPDATE payments SET retry_after=now()")
+        .execute(shop.service.pool())
+        .await
+        .unwrap();
+    let simulated = shop.f.payments(false);
+    assert_eq!(shop.service.payment_tick(&simulated).await.unwrap(), 0);
+    shop.expect("HELD", "PENDING").await;
+    shop.stripe.customer("requires_capture");
+    shop.work().await;
+    shop.expect("CONFIRMED", "PAID").await;
+    let reference = shop.stripe.only()["id"].as_str().unwrap().to_owned();
+    // An event without a refund changes nothing.
+    shop.service.wake_payment(&reference).await.unwrap();
+    shop.work().await;
+    shop.expect("CONFIRMED", "PAID").await;
+    for intent in shop.stripe.0.lock().unwrap().intents.values_mut() {
+        intent["latest_charge"]["amount_refunded"] = json!(10000);
+    }
+    shop.service.wake_payment(&reference).await.unwrap();
+    shop.work().await;
+    shop.expect("CANCELLED", "REFUNDED").await;
+    let rival = shop.f.request(0, 3, 1);
+    shop.service
+        .hold(Uuid::new_v4(), "rival", rival)
+        .await
+        .unwrap();
+    shop.f.clean().await;
+}
