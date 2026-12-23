@@ -161,3 +161,23 @@ async fn one_noisy_client_is_limited_while_another_continues() {
     assert!(refused > 0);
     assert_eq!(send([192, 0, 2, 2]).await, StatusCode::OK);
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_large_batch_of_ended_holds_returns_every_seat_in_one_pass() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    sqlx::query(
+        "INSERT INTO bookings(id,owner_id,idempotency_key,request,run_id,from_stop,to_stop,
+             passengers,state,expires_at)
+         SELECT gen_random_uuid(),gen_random_uuid(),'burst','{}',$1,0,1,1,'HELD',
+             now()-interval '1 second' FROM generate_series(1,250)",
+    )
+    .bind(f.run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(f.service.expire_due().await.unwrap(), 250);
+    assert_eq!(f.service.expire_due().await.unwrap(), 0);
+    f.clean().await;
+}

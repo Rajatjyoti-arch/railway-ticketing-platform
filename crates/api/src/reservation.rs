@@ -74,6 +74,7 @@ pub enum Error {
     CancellationClosed,
     AccountLimit,
     TravellersRequired,
+    TrainExists,
     EmailTaken,
     LoginFailed,
     SignInBusy,
@@ -92,6 +93,8 @@ impl From<sqlx::Error> for Error {
         Self::Database(error)
     }
 }
+
+const EXPIRY_BATCH: usize = 100;
 
 /// Unpaid holds, and separately waiting entries, one account may keep per train.
 pub const ACCOUNT_LIMIT: i64 = 2;
@@ -341,8 +344,8 @@ impl Reservations {
         self.get(owner, id).await
     }
 
-    /// Internal only: the future payment worker must verify payment before calling.
-    /// There is intentionally no public confirmation endpoint.
+    /// Internal only, with no public endpoint. Settlement confirms through
+    /// `reconcile`; this serves tests that need a confirmed booking without a payment.
     pub async fn confirm(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         let mut tx = self.pool.begin().await?;
         let state: Option<String> = sqlx::query_scalar(
@@ -386,11 +389,25 @@ impl Reservations {
     }
 
     pub async fn expire_due(&self) -> Result<usize, Error> {
+        // A popular sale creates many holds that all end within seconds, so keep
+        // going until none are due instead of returning seats 100 per second.
+        let mut total = 0;
+        loop {
+            let count = self.expire_batch().await?;
+            total += count;
+            if count < EXPIRY_BATCH {
+                return Ok(total);
+            }
+        }
+    }
+
+    async fn expire_batch(&self) -> Result<usize, Error> {
         let mut tx = self.pool.begin().await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM bookings WHERE state = 'HELD' AND expires_at <= statement_timestamp()
-             ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
+             ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED",
         )
+        .bind(EXPIRY_BATCH as i64)
         .fetch_all(&mut *tx)
         .await?;
         for id in &ids {

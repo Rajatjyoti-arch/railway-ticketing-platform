@@ -13,6 +13,7 @@ export function TripList() {
   const [error, setError] = useState<ApiError | null>(null);
   const action = useAction();
   const [leaving, setLeaving] = useState<string | null>(null);
+  const [older, setOlder] = useState<Pick<Trips, "bookings" | "next_before"> | null>(null);
   const load = useCallback(() => api<Trips>("/v1/me/trips").then(next => { setData(next); setError(null); }, (cause: ApiError) => {
     if (cause.status === 401) expire();
     setError(cause);
@@ -26,6 +27,10 @@ export function TripList() {
   }, [active, load]);
   if (!profile) return <SignInFirst next="/trips" />;
   const station = (code: string | null) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
+  // New bookings push trips from the first page onto the next, so show each once.
+  const bookings = [...new Map([...(older?.bookings ?? []), ...(data?.bookings ?? [])].map(b => [b.id, b])).values()];
+  bookings.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const next = older ? older.next_before : data?.next_before;
   return <div className="page">
     <PageTitle page="My trips">My trips</PageTitle>
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
@@ -48,7 +53,7 @@ export function TripList() {
         : <button type="button" onClick={() => setLeaving(entry.id)} aria-label={`Leave waitlist for ${station(entry.origin)} to ${station(entry.destination)}`}>Leave waitlist</button>}
     </li>)}</ul></>}
     {profile.email && <p className="hint order-last">Your account ID is {profile.account_id}. Staff may ask for it when they check your identity.</p>}
-    {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{data.bookings.map(trip => {
+    {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{bookings.map(trip => {
       const now = status(trip);
       return <li key={trip.id}>
         <div><h3><Link href={`/trip/${trip.id}`}>{station(trip.origin)} to {station(trip.destination)}</Link></h3>
@@ -56,7 +61,11 @@ export function TripList() {
           <p>{people(trip.passengers)}, {classes[trip.class]}{trip.pnr && `, PNR ${trip.pnr}`}</p></div>
         <p className={`tag ${now.tone}`}>{now.text}</p>
       </li>;
-    })}</ul></>}
+    })}</ul>
+    {next && <button type="button" disabled={action.busy} onClick={() => void action.run(async () => {
+      const page = await api<Trips>(`/v1/me/trips?before=${next}`);
+      setOlder({ bookings: [...(older ?? data).bookings, ...page.bookings], next_before: page.next_before });
+    })}>Show older trips</button>}</>}
   </div>;
 }
 
@@ -78,8 +87,8 @@ export function Trip({ id }: { id: string }) {
     try {
       // Sequential, so the payment shown is never older than the booking.
       const booking = await api<Booking>(`/v1/bookings/${id}`);
-      const trips = await api<Trips>("/v1/me/trips");
-      setView({ booking, trip: trips.bookings.find(t => t.id === id), skew: Date.parse(trips.as_of) - Date.now() });
+      const trips = await api<Trips>(`/v1/me/trips?booking=${id}`);
+      setView({ booking, trip: trips.bookings[0], skew: Date.parse(trips.as_of) - Date.now() });
       setError(null);
     } catch (cause) {
       const failure = cause as ApiError;

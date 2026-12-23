@@ -142,15 +142,7 @@ pub async fn status(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Err
 }
 
 pub async fn join(pool: &PgPool, run: Uuid, owner: Uuid) -> Result<Status, Error> {
-    join_with_proof(pool, run, owner, None).await
-}
-pub async fn join_with_proof(
-    pool: &PgPool,
-    run: Uuid,
-    owner: Uuid,
-    proof: Option<&str>,
-) -> Result<Status, Error> {
-    join_in_scope(pool, run, owner, proof, Scope::default()).await
+    join_in_scope(pool, run, owner, None, Scope::default()).await
 }
 
 pub async fn join_in_scope(

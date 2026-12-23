@@ -193,13 +193,14 @@ async fn main() -> Result<(), WorkerError> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if let Err(error) = sweeper.promote_waiters().await {
-                tracing::error!(?error, "waitlist promotion failed");
-            }
+            // Expire first, so freed seats reach the waitlist in the same pass.
             match sweeper.expire_due().await {
                 Ok(count) if count > 0 => tracing::info!(count, "holds expired"),
                 Err(error) => tracing::error!(?error, "expiry pass failed"),
                 _ => {}
+            }
+            if let Err(error) = sweeper.promote_waiters().await {
+                tracing::error!(?error, "waitlist promotion failed");
             }
         }
     });

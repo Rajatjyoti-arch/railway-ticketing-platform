@@ -20,7 +20,7 @@ export interface Booking {
   pnr: string | null; travellers: Traveller[];
 }
 export interface TripBooking {
-  id: string; state: Booking["state"]; passengers: number; class: ClassCode; quota: Quota;
+  id: string; created_at: string; state: Booking["state"]; passengers: number; class: ClassCode; quota: Quota;
   service_code: string; service_name: string | null; origin_date: string; origin: string | null;
   destination: string | null; departure_at: string | null; destination_at: string | null; expires_at: string;
   payment: "PENDING" | "PAID" | "FAILED" | "REVIEW_REQUIRED" | "REFUND_PENDING" | "REFUNDED" | null;
@@ -30,7 +30,7 @@ export interface TripWaiter {
   id: string; ticket: number; passengers: number; class: ClassCode; quota: Quota; service_code: string;
   service_name: string | null; origin_date: string; origin: string | null; destination: string | null;
 }
-export interface Trips { bookings: TripBooking[]; waiting: TripWaiter[]; as_of: string }
+export interface Trips { bookings: TripBooking[]; waiting: TripWaiter[]; next_before: string | null; as_of: string }
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }

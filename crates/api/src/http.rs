@@ -115,17 +115,17 @@ async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next
     response
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get("authorization")?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
 async fn authenticate(
     State(pool): State<sqlx::PgPool>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = request
-        .headers()
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .unwrap_or("");
+    let token = bearer(request.headers()).unwrap_or_default();
     let mut response = match sessions::authenticate(&pool, token).await {
         Ok(Some((owner, expires_at))) => {
             request.extensions_mut().insert(owner);
@@ -146,11 +146,7 @@ async fn sign_out(
     State(service): State<Reservations>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let token = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .ok_or(Error::Invalid("missing bearer token"))?;
+    let token = bearer(&headers).ok_or(Error::Invalid("missing bearer token"))?;
     sessions::revoke(service.pool(), token)
         .await
         .map_err(Error::from)?;
@@ -283,6 +279,11 @@ impl IntoResponse for ApiError {
                 "travellers_required",
                 "Enter a name and age for every passenger before paying",
             ),
+            Error::TrainExists => (
+                StatusCode::CONFLICT,
+                "train_exists",
+                "This train number is already published for that date",
+            ),
             Error::EmailTaken => (
                 StatusCode::CONFLICT,
                 "email_taken",
@@ -321,18 +322,18 @@ impl IntoResponse for ApiError {
             Error::QueueFull => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",
-                "sale registration is full",
+                "The waiting room for this train is full",
             ),
             Error::AdmissionRequired => (
                 StatusCode::FORBIDDEN,
                 "admission_required",
-                "a current admission grant is required",
+                "Your waiting room turn has ended, or this account already booked on this train",
             ),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "resource not found"),
             Error::Unavailable => (
                 StatusCode::CONFLICT,
                 "inventory_unavailable",
-                "no allocation available for this journey",
+                "Not enough seats are left, or other passengers are waiting for them",
             ),
             Error::AllocationBusy => (
                 StatusCode::CONFLICT,
@@ -347,7 +348,7 @@ impl IntoResponse for ApiError {
             Error::TransitionConflict => (
                 StatusCode::CONFLICT,
                 "state_conflict",
-                "booking can no longer transition",
+                "This booking can no longer be changed",
             ),
             Error::PaymentProvider(error) => {
                 tracing::error!(?error, "payment provider unavailable");
@@ -417,12 +418,7 @@ async fn queue_events(
     let Some(mut updates) = streams.subscribe(run, owner) else {
         return Ok((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response());
     };
-    let token = headers
-        .get("authorization")
-        .and_then(|header| header.to_str().ok())
-        .and_then(|header| header.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .to_owned();
+    let token = bearer(&headers).unwrap_or_default().to_owned();
     let mut shutdown = streams.shutdown();
     let mut current = crate::admission::status(&pool, run, owner).await?;
     let session_remaining = (expires_at - chrono::Utc::now())

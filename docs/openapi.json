@@ -195,7 +195,11 @@
     },
     "/v1/me/trips": {
       "get": {
-        "operationId":"recentTrips", "summary":"Recover the 20 most recent bookings and 20 active waiters in one snapshot",
+        "operationId":"recentTrips", "summary":"Read 20 bookings, newest first, and 20 active waiters in one snapshot",
+        "parameters":[
+          {"in":"query","name":"before","description":"Pass next_before from the preceding page to read older bookings.","schema":{"$ref":"#/components/schemas/Id"}},
+          {"in":"query","name":"booking","description":"Read only this booking.","schema":{"$ref":"#/components/schemas/Id"}}
+        ],
         "responses":{
           "200":{"description":"Bookings newest first and active waiters by descending ticket.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Trips"}}}},
           "401":{"$ref":"#/components/responses/Unauthorized"}, "429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}
@@ -484,19 +488,20 @@
       },
       "Trips": {
         "type": "object",
-        "required": ["bookings","waiting","as_of"],
+        "required": ["bookings","waiting","next_before","as_of"],
         "properties": {
           "bookings": {"type":"array","items":{"$ref":"#/components/schemas/TripBooking"},"maxItems":20},
           "waiting": {"type":"array","items":{"$ref":"#/components/schemas/TripWaiter"},"maxItems":20},
+          "next_before": {"type":["string","null"],"format":"uuid"},
           "as_of": {"type":"string","format":"date-time"}
         },
-        "examples": [{"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"seat_numbers":[1,2],"shared_berth":false,"fare_minor":20000,"pnr":null,"service_name":null,"destination_at":null}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9,"service_name":null}]}]
+        "examples": [{"next_before":null,"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"seat_numbers":[1,2],"shared_berth":false,"fare_minor":20000,"pnr":null,"service_name":null,"destination_at":null}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9,"service_name":null}]}]
       },
       "Error": {
         "type": "object",
         "required": ["code","message"],
         "properties": {
-          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","travellers_required","email_taken","login_failed","sign_in_busy","admin_only","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
+          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","travellers_required","train_exists","email_taken","login_failed","sign_in_busy","admin_only","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
           "message": {"type":"string"}
         },
         "examples": [{"code":"inventory_busy","message":"retry the original hold using the same idempotency key and admission grant"}]

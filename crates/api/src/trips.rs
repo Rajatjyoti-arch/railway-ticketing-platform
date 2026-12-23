@@ -1,5 +1,9 @@
 //! A bounded snapshot for recovering after a dropped response or browser refresh.
-use axum::{Extension, Json, extract::State};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+};
+use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -8,9 +12,18 @@ use crate::{
     reservation::{Error, Reservations},
 };
 
+#[derive(Deserialize)]
+pub(crate) struct Page {
+    /// Read one booking, however old it is.
+    booking: Option<Uuid>,
+    /// Continue after the last booking of the previous page.
+    before: Option<Uuid>,
+}
+
 pub(crate) async fn recent(
     State(service): State<Reservations>,
     Extension(owner): Extension<Uuid>,
+    Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
     // A single statement sees either the offer or its booking, never a gap
     // between the two queries. Keep private identity and retry keys off the wire.
@@ -18,7 +31,10 @@ pub(crate) async fn recent(
         "WITH latest AS (
             SELECT id, run_id, from_stop, to_stop, passengers, travel_class, quota, state,
                    expires_at, created_at, shared_berth, fare_minor, pnr
-            FROM bookings WHERE owner_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
+            FROM bookings WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2)
+              AND ($3::uuid IS NULL OR (created_at,id)<(SELECT p.created_at,p.id FROM bookings p
+                   WHERE p.id=$3 AND p.owner_id=$1))
+            ORDER BY created_at DESC, id DESC LIMIT 20
         ), trips AS (
             SELECT b.id, b.run_id, b.state, b.passengers, b.travel_class AS class, b.quota,
                    b.expires_at, b.created_at, b.shared_berth, b.fare_minor, b.pnr, r.service_code, r.service_name, r.origin_date,
@@ -44,9 +60,12 @@ pub(crate) async fn recent(
         SELECT jsonb_build_object(
             'bookings', coalesce((SELECT jsonb_agg(trips ORDER BY created_at DESC,id DESC) FROM trips),'[]'),
             'waiting', coalesce((SELECT jsonb_agg(waiting ORDER BY ticket DESC) FROM waiting),'[]'),
+            'next_before', (SELECT CASE WHEN count(*)=20 THEN (array_agg(id ORDER BY created_at,id))[1] END FROM latest),
             'as_of', statement_timestamp())",
     )
     .bind(owner)
+    .bind(page.booking)
+    .bind(page.before)
     .fetch_one(service.pool())
     .await
     .map_err(Error::from)?;

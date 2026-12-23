@@ -202,7 +202,7 @@ async fn insert_train(
     .execute(&mut *tx)
     .await?;
     if created.rows_affected() == 0 {
-        return Err(Error::TransitionConflict);
+        return Err(Error::TrainExists);
     }
     for (index, stop) in train.stops.iter().enumerate() {
         sqlx::query("INSERT INTO stations VALUES($1,$2) ON CONFLICT (code) DO NOTHING")
