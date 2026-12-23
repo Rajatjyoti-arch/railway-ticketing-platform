@@ -24,6 +24,6 @@ Updated 23 December 2026. Railpass is **not ready for real passengers**. This pa
 7. **Legal pages and data rules.** Privacy, terms and support pages, and how long to keep passenger names.
 8. **An independent security test.** Automated audits miss things, and no person has tested this yet.
 
-## Decision for the owner
+## Waiting list rule
 
-**Should a waiting group block smaller bookings?** Today a group of six waiting for seats stops everyone else booking that class on overlapping journeys, even when five seats are free. This is fair to the group but leaves seats unsold for longer. Alternatives are to let smaller bookings through, which can leave large groups waiting, or to give each waiting entry priority for a limited time.
+Seats go to the front of the queue as they come free, passenger by passenger, so a waiting group never leaves seats empty and nobody overtakes it. The list has a length limit. Both follow the [published Indian Railways practice](RAILWAY_PRACTICE.md). Set `WAITLIST_RULES=whole-groups` to keep groups together instead.
