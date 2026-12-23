@@ -60,13 +60,20 @@ def readable(text):
     return " ".join(words)[:80]
 
 
+GENERIC = {"SUPERFAST", "SF", "EXPRESS", "EXP", "MAIL", "SPECIAL", "SPL", "PASSENGER", "PASS", "FAST", "JN"}
+
+
 def name_of(train):
     """'Howrah Jn New Delhi KOLKATA RAJDHANI' becomes 'Kolkata Rajdhani'."""
-    name = " ".join(train["train_name"].split())
-    ends = f"{train['origin_name']} {train['destination_name']} "
-    if name.lower().startswith(ends.lower()):
-        name = name[len(ends):]
-    return readable(name)
+    words = train["train_name"].split()
+    start = len(words)
+    while start and words[start - 1].isupper():
+        start -= 1
+    # The source puts the route in mixed case before the train's own name in capitals.
+    if start and set(words[start:]) - GENERIC:
+        words = words[start:]
+    codes = {train["origin_code"], train["destination_code"]}
+    return " ".join(w if w in codes else readable(w) for w in words)[:80]
 
 
 def minutes(clock):
