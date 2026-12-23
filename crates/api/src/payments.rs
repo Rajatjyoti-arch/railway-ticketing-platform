@@ -68,6 +68,22 @@ impl Reservations {
         if self.require_travellers && !named {
             return Err(Error::TravellersRequired);
         }
+        // Cancelled payments wait for the shared worker. One account must not fill its
+        // queue by opening and cancelling. The lock stops parallel checkouts passing.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(owner.as_u128() as i64)
+            .execute(&mut *tx)
+            .await?;
+        let unsettled: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM payments p JOIN bookings b ON b.id=p.booking_id
+             WHERE b.owner_id=$1 AND p.state='PENDING' AND b.state<>'HELD'",
+        )
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await?;
+        if unsettled >= 3 {
+            return Err(Error::AccountLimit);
+        }
         let payment = sqlx::query_as(
             "INSERT INTO payments (booking_id, attempt_id, amount_minor, state, provider)
             VALUES ($1,$2,$3,'PENDING',$4) RETURNING *",

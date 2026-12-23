@@ -19,11 +19,11 @@ Updated 23 December 2026. Railpass is **not ready for real passengers**. This pa
 2. **Real fares and a refund policy.** The current fares are samples.
 3. **Payments.** Test the Stripe code in a Stripe sandbox, confirm that the account can accept rupees, and decide how to support UPI.
 4. **An email or SMS service.** It is needed for address verification, password reset, tickets and waitlist offers.
-5. **Sign-up protection.** Each new account gets its own hold allowance and waiting room place, so bulk sign-ups can crowd out real passengers.
+5. **Sign-up protection.** Verify addresses and limit bulk registration before public sales.
 6. **Hosting.** Deploy the test site, then add the items under [Before production](AWS_DEPLOYMENT.md#before-production).
 7. **Legal pages and data rules.** Privacy, terms and support pages, and how long to keep passenger names.
 8. **An independent security test.** Automated audits miss things, and no person has tested this yet.
 
 ## Decision for the owner
 
-**Should a waiting group block smaller bookings?** Today a group of six waiting for seats stops everyone else booking that class on overlapping journeys, even when five seats are free. This is fair to the group, but one person can use it to hold up sales until departure. Alternatives are to let smaller bookings through, which can leave large groups waiting, or to give each waiting entry priority for a limited time.
+**Should a waiting group block smaller bookings?** Today a group of six waiting for seats stops everyone else booking that class on overlapping journeys, even when five seats are free. This is fair to the group but leaves seats unsold for longer. Alternatives are to let smaller bookings through, which can leave large groups waiting, or to give each waiting entry priority for a limited time.

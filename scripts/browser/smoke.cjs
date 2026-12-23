@@ -2,7 +2,11 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
+const { resolve } = require("node:path");
 const { chromium } = require("playwright");
+
+// npm runs this file from scripts/browser, but callers name paths from the repository root.
+const root = resolve(__dirname, "../..");
 
 const base = process.env.DEMO_URL || "http://127.0.0.1:18053";
 assert.match(base, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
@@ -217,7 +221,7 @@ async function main() {
       await admin.waitForURL(base + "/");
       await admin.getByRole("link", { name: "My trips", exact: true }).click();
       const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
-      execFileSync(process.env.RAILWAY_BIN, ["grant-admin", `oper-${unique}@example.com`, account]);
+      execFileSync(resolve(root, process.env.RAILWAY_BIN), ["grant-admin", `oper-${unique}@example.com`, account]);
       await admin.reload();
       await admin.getByRole("link", { name: "Administration" }).click();
       await heading(admin, "Upcoming trains");

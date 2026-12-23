@@ -108,7 +108,7 @@ pub fn router(
         .route("/health/live", get(|| async { "ok" }))
         .merge(Router::new().route("/health/ready", get(ready)).layer(
             middleware::from_fn_with_state(
-                Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(2)),
+                Arc::new(crate::traffic::PeerLimits::new(None).concurrent(2)),
                 crate::traffic::limit_peer,
             ),
         ))
@@ -324,7 +324,7 @@ impl IntoResponse for ApiError {
             Error::AccountLimit => (
                 StatusCode::CONFLICT,
                 "account_limit",
-                "Pay for or release an existing request on this train first",
+                "Finish or release your earlier requests first",
             ),
             Error::TravellersRequired => (
                 StatusCode::CONFLICT,

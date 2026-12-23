@@ -477,3 +477,56 @@ async fn operators_can_remove_an_administrator_and_free_an_address() {
     assert_ne!(owner, id);
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_health_check_from_the_proxy_address_needs_no_visitor_address() {
+    use railway_api::traffic::{AddressSource, TrustedProxy};
+    let f = Fixture::new(1, 120).await;
+    let app = http::router(
+        f.service.clone(),
+        None,
+        Default::default(),
+        f.service.pool().clone(),
+        TrustedProxy::new("127.0.0.1", AddressSource::RealIp),
+    );
+    let mut request = Request::get("/health/ready").body(Body::empty()).unwrap();
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 4000));
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn cancelled_payments_cannot_pile_up_for_the_shared_worker() {
+    let f = Fixture::new(8, 120).await;
+    let mut last = None;
+    for i in 0..4 {
+        let key = format!("pay-{i}");
+        let held = f.service.hold(f.owner, &key, f.request(0, 3, 1)).await;
+        let id = held.unwrap().id;
+        let paid = f.service.checkout(f.owner, id).await;
+        if i == 3 {
+            assert!(matches!(paid, Err(Error::AccountLimit)));
+            last = Some(id);
+            break;
+        }
+        paid.unwrap();
+        // The provider was contacted, so only the worker may close this one.
+        sqlx::query("UPDATE payments SET charge_started_at=now() WHERE booking_id=$1")
+            .bind(id)
+            .execute(f.service.pool())
+            .await
+            .unwrap();
+        f.service.cancel(f.owner, id).await.unwrap();
+    }
+    sqlx::query("UPDATE payments SET state='FAILED'")
+        .execute(f.service.pool())
+        .await
+        .unwrap();
+    f.service.checkout(f.owner, last.unwrap()).await.unwrap();
+    f.clean().await;
+}
