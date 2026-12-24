@@ -458,3 +458,34 @@ async fn a_dashboard_refund_cancels_the_ticket_and_workers_settle_only_their_own
         .unwrap();
     shop.f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_cancellation_charge_is_kept_from_the_card_refund_exactly_once() {
+    let mut shop = Shop::new().await;
+    shop.service = shop.service.cancellation_charges(true);
+    sqlx::query("UPDATE bookings SET fare_minor=50000")
+        .execute(shop.service.pool())
+        .await
+        .unwrap();
+    shop.secret().await.unwrap();
+    shop.stripe.customer("requires_capture");
+    shop.work().await;
+    shop.expect("CONFIRMED", "PAID").await;
+    shop.service
+        .cancel(shop.f.owner, shop.booking)
+        .await
+        .unwrap();
+    // Stripe makes the refund, but its answer is lost.
+    shop.stripe.0.lock().unwrap().lose_answer = Some("refund");
+    shop.work().await;
+    shop.expect("CANCELLED", "REFUND_PENDING").await;
+    shop.work().await;
+    shop.expect("CANCELLED", "REFUNDED").await;
+    shop.work().await;
+    assert_eq!(shop.stripe.count("refund"), 1);
+    // Sleeper keeps a flat 120 rupees this long before departure.
+    let charge = &shop.stripe.only()["latest_charge"];
+    assert_eq!(charge["amount_refunded"], 38000);
+    shop.f.clean().await;
+}

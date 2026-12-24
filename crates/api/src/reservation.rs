@@ -110,6 +110,7 @@ pub struct Reservations {
     pub(crate) account_limit: i64,
     pub(crate) railway_waitlist: bool,
     pub(crate) confirmed_email: bool,
+    pub(crate) cancellation_charges: bool,
     pub(crate) require_travellers: bool,
     pub(crate) stripe: Option<std::sync::Arc<crate::stripe::StripeProvider>>,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
@@ -128,6 +129,7 @@ impl Reservations {
             account_limit: ACCOUNT_LIMIT,
             railway_waitlist: false,
             confirmed_email: false,
+            cancellation_charges: false,
             require_travellers: false,
             stripe: None,
             provider_breaker: Default::default(),
@@ -150,6 +152,13 @@ impl Reservations {
     /// throwaway accounts cannot take a train.
     pub fn require_confirmed_email(mut self, required: bool) -> Self {
         self.confirmed_email = required;
+        self
+    }
+
+    /// Keep part of the fare when a paid trip is cancelled, more so near departure.
+    /// Otherwise every cancellation is refunded in full.
+    pub fn cancellation_charges(mut self, enabled: bool) -> Self {
+        self.cancellation_charges = enabled;
         self
     }
 
@@ -413,9 +422,14 @@ impl Reservations {
             };
             transition(&mut tx, id, next, event, true).await?;
             sqlx::query(
-                "UPDATE payments SET state='REFUND_PENDING',retry_count=0,retry_after=clock_timestamp() WHERE booking_id=$1 AND state='PAID'",
+                "WITH due AS (SELECT CASE WHEN $2 THEN cancellation_refund($1) ELSE amount_minor END AS refund
+                     FROM payments WHERE booking_id=$1)
+                 UPDATE payments SET refund_minor=due.refund,retry_count=0,retry_after=clock_timestamp(),
+                     state=CASE WHEN due.refund>0 THEN 'REFUND_PENDING' ELSE state END
+                 FROM due WHERE booking_id=$1 AND state='PAID'",
             )
             .bind(id)
+            .bind(self.cancellation_charges)
             .execute(&mut *tx)
             .await?;
         }

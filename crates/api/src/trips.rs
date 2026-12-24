@@ -41,6 +41,11 @@ pub(crate) async fn recent(
                    a.station_code AS origin, z.station_code AS destination, a.departure_at,
                    coalesce(z.arrival_at,z.departure_at) AS destination_at,
                    p.state AS payment, p.amount_minor,
+                   -- What came back, or what cancelling now would return.
+                   CASE WHEN b.state='CONFIRMED' AND p.state='PAID' AND $4 THEN cancellation_refund(b.id)
+                        WHEN b.state='CONFIRMED' THEN p.amount_minor
+                        WHEN p.state IN ('REFUND_PENDING','REFUNDED') THEN coalesce(p.refund_minor,p.amount_minor)
+                        WHEN p.state='PAID' THEN p.refund_minor END AS refund_minor,
                    ARRAY(SELECT s.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                        WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth
                        ORDER BY s.seat_no) AS seat_numbers
@@ -66,6 +71,7 @@ pub(crate) async fn recent(
     .bind(owner)
     .bind(page.booking)
     .bind(page.before)
+    .bind(service.cancellation_charges)
     .fetch_one(service.pool())
     .await
     .map_err(Error::from)?;

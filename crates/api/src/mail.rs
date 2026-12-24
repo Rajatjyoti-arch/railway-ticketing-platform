@@ -251,7 +251,7 @@ impl Mailer {
             "SELECT r.service_code,r.service_name,coalesce(sa.name,a.station_code,'your boarding stop') AS origin,
                 coalesce(sz.name,z.station_code,'your destination') AS destination,a.departure_at AS departs,
                 coalesce(z.arrival_at,z.departure_at) AS arrives,t.travel_class,b.pnr,b.fare_minor,
-                CASE WHEN p.state IN ('REFUND_PENDING','REFUNDED') THEN p.amount_minor ELSE 0 END AS refund_minor,
+                CASE WHEN p.state IN ('REFUND_PENDING','REFUNDED') THEN coalesce(p.refund_minor,p.amount_minor) ELSE 0 END AS refund_minor,
                 b.expires_at,
                 ARRAY(SELECT full_name FROM booking_passengers WHERE booking_id=b.id ORDER BY position) AS people,
                 ARRAY(SELECT bs.seat_no FROM booking_seats bs JOIN seats s USING (run_id,seat_no)
@@ -301,9 +301,16 @@ impl Mailer {
             }
             "cancelled" => {
                 lines.push(match trip.refund_minor {
-                    Some(refund) if refund > 0 => {
-                        format!("Refund: {}. It is on its way.", rupees(refund))
-                    }
+                    Some(refund) if refund > 0 => match trip.fare_minor {
+                        Some(paid) if paid > refund => {
+                            format!(
+                                "Refund: {} of {}. It is on its way.",
+                                rupees(refund),
+                                rupees(paid)
+                            )
+                        }
+                        _ => format!("Refund: {}. It is on its way.", rupees(refund)),
+                    },
                     _ => "No refund is due under the cancellation rules.".into(),
                 });
                 Letter {

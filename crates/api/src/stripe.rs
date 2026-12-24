@@ -89,14 +89,11 @@ impl Intent {
             "requires_capture" => (Outcome::Authorized, self.amount),
             "canceled" => (Outcome::Declined, self.amount),
             "succeeded" => {
-                let refunded = self
-                    .latest_charge
-                    .as_ref()
-                    .is_some_and(|charge| charge.amount_refunded >= self.amount_received);
-                let outcome = if refunded {
-                    Outcome::Refunded
-                } else {
-                    Outcome::Captured
+                let returned = self.latest_charge.as_ref().map_or(0, |c| c.amount_refunded);
+                let outcome = match returned {
+                    0 => Outcome::Captured,
+                    part if part < self.amount_received => Outcome::PartlyRefunded(part),
+                    _ => Outcome::Refunded,
                 };
                 (outcome, self.amount_received)
             }
@@ -411,7 +408,7 @@ impl PaymentProvider for StripeProvider {
         }
     }
 
-    async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+    async fn refund(&self, order: PaymentOrder, refund_minor: i64) -> Result<(), ProviderError> {
         let Some(reference) = self.reference(order.attempt_id).await? else {
             return Err(ProviderError::UnrecognizedOutcome);
         };
@@ -422,7 +419,7 @@ impl PaymentProvider for StripeProvider {
                 Some(format!("refund-{}", order.attempt_id)),
                 &[
                     ("payment_intent", reference),
-                    ("amount", order.amount_minor.to_string()),
+                    ("amount", refund_minor.to_string()),
                 ],
             )
             .await?;

@@ -240,6 +240,11 @@ async fn main() -> Result<(), WorkerError> {
         Ok("whole-groups") => false,
         _ => return Err("WAITLIST_RULES must be railway or whole-groups".into()),
     };
+    let cancellation_charges = match std::env::var("CANCELLATION_RULES").as_deref() {
+        Ok("railway") | Err(std::env::VarError::NotPresent) => true,
+        Ok("full-refund") => false,
+        _ => return Err("CANCELLATION_RULES must be railway or full-refund".into()),
+    };
     let mailer = match std::env::var("SMTP_URL") {
         Ok(url) => Some(railway_api::mail::Mailer::new(
             pool.clone(),
@@ -254,7 +259,8 @@ async fn main() -> Result<(), WorkerError> {
         .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
         .require_travellers(require_travellers)
         .railway_waitlist(railway_waitlist)
-        .require_confirmed_email(email);
+        .require_confirmed_email(email)
+        .cancellation_charges(cancellation_charges);
     let service = match &stripe {
         Some(stripe) => service.with_stripe(stripe.clone()),
         None => service,

@@ -444,14 +444,15 @@
       },
       "Payment": {
         "type": "object",
-        "required": ["booking_id","attempt_id","amount_minor","state"],
+        "required": ["booking_id","attempt_id","amount_minor","state","refund_minor"],
         "properties": {
           "booking_id": {"$ref":"#/components/schemas/Id"},
           "attempt_id": {"$ref":"#/components/schemas/Id"},
           "amount_minor": {"type":"integer","minimum":1},
-          "state": {"$ref":"#/components/schemas/PaymentState"}
+          "state": {"$ref":"#/components/schemas/PaymentState"},
+          "refund_minor": {"type":["integer","null"],"minimum":0,"description":"What a cancellation returns. Empty until then, or when everything is returned."}
         },
-        "examples": [{"booking_id":"00000000-0000-4000-8000-000000000002","attempt_id":"00000000-0000-4000-8000-000000000004","amount_minor":20000,"state":"PENDING"}]
+        "examples": [{"booking_id":"00000000-0000-4000-8000-000000000002","attempt_id":"00000000-0000-4000-8000-000000000004","amount_minor":20000,"state":"PENDING","refund_minor":null}]
       },
       "Notification": {
         "type": "object",
@@ -464,7 +465,7 @@
       },
       "TripBooking": {
         "type": "object",
-        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","run_id","state","created_at","expires_at","departure_at","payment","amount_minor","seat_numbers","shared_berth","fare_minor","pnr","service_name","destination_at"],
+        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","run_id","state","created_at","expires_at","departure_at","payment","amount_minor","refund_minor","seat_numbers","shared_berth","fare_minor","pnr","service_name","destination_at"],
         "properties": {
           "id": {"$ref":"#/components/schemas/Id"},
           "passengers": {"type":"integer","minimum":1,"maximum":6},
@@ -481,6 +482,7 @@
           "departure_at": {"type":["string","null"],"format":"date-time"},
           "payment": {"anyOf":[{"$ref":"#/components/schemas/PaymentState"},{"type":"null"}]},
           "amount_minor": {"type":["integer","null"],"minimum":1},
+          "refund_minor": {"type":["integer","null"],"minimum":0,"description":"For a confirmed trip, what cancelling now would return. After cancelling, what is returned."},
           "seat_numbers": {"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true},
           "shared_berth": {"type":"boolean"},
           "fare_minor": {"type":["integer","null"],"minimum":1},
@@ -514,7 +516,7 @@
           "next_before": {"type":["string","null"],"format":"uuid"},
           "as_of": {"type":"string","format":"date-time"}
         },
-        "examples": [{"next_before":null,"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"seat_numbers":[1,2],"shared_berth":false,"fare_minor":20000,"pnr":null,"service_name":null,"destination_at":null}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9,"service_name":null}]}]
+        "examples": [{"next_before":null,"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"refund_minor":null,"seat_numbers":[1,2],"shared_berth":false,"fare_minor":20000,"pnr":null,"service_name":null,"destination_at":null}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9,"service_name":null}]}]
       },
       "Error": {
         "type": "object",

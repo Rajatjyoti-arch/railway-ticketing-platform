@@ -19,6 +19,14 @@ pub struct Payment {
     pub attempt_id: Uuid,
     pub amount_minor: i64,
     pub state: String,
+    /// What a cancellation returns. Empty means everything.
+    pub refund_minor: Option<i64>,
+}
+
+impl Payment {
+    fn refund_due(&self) -> i64 {
+        self.refund_minor.unwrap_or(self.amount_minor)
+    }
 }
 
 /// `Payment`, plus what the browser needs to collect a card.
@@ -266,7 +274,18 @@ impl Reservations {
         if observation.amount_minor != payment.amount_minor || observation.currency != CURRENCY {
             return Err(Error::TransitionConflict);
         }
-        let next = match (payment.state.as_str(), observation.outcome) {
+        let outcome = match observation.outcome {
+            // Enough came back to settle the cancellation. The rest is the charge.
+            Outcome::PartlyRefunded(part)
+                if payment.state == "REFUND_PENDING" && part >= payment.refund_due() =>
+            {
+                Outcome::Refunded
+            }
+            Outcome::PartlyRefunded(_) => Outcome::Captured,
+            other => other,
+        };
+        let returned_all = observation.outcome == Outcome::Refunded;
+        let next = match (payment.state.as_str(), outcome) {
             ("PENDING", Outcome::Captured) => {
                 let eligible: bool = sqlx::query_scalar("SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() AND
                     passengers*(to_stop-from_stop)=(SELECT count(*) FROM seat_segment_claims WHERE booking_id=$1)
@@ -307,11 +326,13 @@ impl Reservations {
             _ => payment.state.as_str(),
         };
         sqlx::query(
-            "UPDATE payments SET state=$2,retry_count=0,retry_after=clock_timestamp()
+            "UPDATE payments SET state=$2,retry_count=0,retry_after=clock_timestamp(),
+                    refund_minor=CASE WHEN $3 THEN amount_minor ELSE refund_minor END
                     WHERE booking_id=$1 AND state<>$2",
         )
         .bind(id)
         .bind(next)
+        .bind(returned_all)
         .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE payment_inbox SET processed_at=clock_timestamp() WHERE attempt_id=$1 AND processed_at IS NULL")
@@ -322,7 +343,7 @@ impl Reservations {
 
     pub async fn payment_tick(&self, provider: &impl PaymentProvider) -> Result<usize, Error> {
         let lease = Uuid::new_v4();
-        let attempts: Vec<(Uuid, i64, String, i16)> = sqlx::query_as(
+        let attempts: Vec<(Uuid, i64, String, i16, i64)> = sqlx::query_as(
             "WITH due AS (
                 SELECT attempt_id FROM payments
                 WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED') AND provider=$3
@@ -340,7 +361,8 @@ impl Reservations {
              ), work AS (SELECT * FROM due UNION ALL SELECT * FROM callbacks)
              UPDATE payments p SET lease_token=$1,lease_until=clock_timestamp()+interval '15 seconds'
              FROM work WHERE p.attempt_id=work.attempt_id
-             RETURNING p.attempt_id,p.amount_minor,p.state,p.retry_count",
+             RETURNING p.attempt_id,p.amount_minor,p.state,p.retry_count,
+                       coalesce(p.refund_minor,p.amount_minor)",
         )
         .bind(lease)
         .bind(PAYMENT_BATCH_SIZE as i64)
@@ -349,15 +371,17 @@ impl Reservations {
         .await?;
         let count = attempts.len();
         let results = stream::iter(attempts)
-            .map(|(attempt_id, amount_minor, state, retries)| async move {
-                let order = PaymentOrder {
-                    attempt_id,
-                    amount_minor,
-                    currency: CURRENCY,
-                };
-                self.run_payment_work(order, state, lease, retries, provider)
-                    .await
-            })
+            .map(
+                |(attempt_id, amount_minor, state, retries, refund)| async move {
+                    let order = PaymentOrder {
+                        attempt_id,
+                        amount_minor,
+                        currency: CURRENCY,
+                    };
+                    self.run_payment_work((order, refund), state, lease, retries, provider)
+                        .await
+                },
+            )
             .buffer_unordered(PAYMENT_BATCH_SIZE)
             .collect::<Vec<_>>()
             .await;
@@ -369,7 +393,7 @@ impl Reservations {
 
     async fn run_payment_work(
         &self,
-        order: PaymentOrder,
+        (order, refund): (PaymentOrder, i64),
         mut state: String,
         lease: Uuid,
         retries: i16,
@@ -409,7 +433,7 @@ impl Reservations {
         } else if let Some(permit) = self.provider_breaker.enter(Instant::now()) {
             let result = tokio::time::timeout(
                 resilience::ATTEMPT_TIMEOUT,
-                self.process_attempt(order, &state, lease, provider),
+                self.process_attempt((order, refund), &state, lease, provider),
             )
             .await;
             // A decline, empty ledger, or validation mismatch isn't a provider outage.
@@ -459,7 +483,7 @@ impl Reservations {
 
     async fn process_attempt(
         &self,
-        order: PaymentOrder,
+        (order, refund): (PaymentOrder, i64),
         state: &str,
         lease: Uuid,
         provider: &impl PaymentProvider,
@@ -491,13 +515,14 @@ impl Reservations {
             ("REVIEW_REQUIRED", None | Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
                 observation = provider.close_unsubmitted(order).await?;
             }
-            ("REFUND_PENDING", Some(Outcome::Captured)) => {
+            ("REFUND_PENDING", Some(Outcome::Captured | Outcome::PartlyRefunded(_))) if !matches!(outcome, Some(Outcome::PartlyRefunded(part)) if part >= refund) =>
+            {
                 if observation.as_ref().is_some_and(|found| {
                     found.amount_minor != order.amount_minor || found.currency != order.currency
                 }) {
                     return Err(Error::TransitionConflict);
                 }
-                provider.refund(order).await?;
+                provider.refund(order, refund).await?;
                 sent = true;
             }
             _ => {}
