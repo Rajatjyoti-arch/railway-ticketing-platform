@@ -270,7 +270,15 @@ async function main() {
       await admin.getByText("Sleeper fare saved.").waitFor();
       await inspect(admin, "admin");
       await admin.goto(`${base}/?from=NDLS&to=HWH&date=${day}`);
-      await heading(admin, "River Express");
+      // Identical searches share an answer for five seconds, so a new train may need one more try.
+      const river = admin.getByRole("heading", { name: "River Express", exact: true });
+      for (let i = 0; i < 7; i++) {
+        await admin.getByRole("button", { name: /^(Choose|Join waitlist)/ }).first().waitFor();
+        if (await river.count()) break;
+        await admin.waitForTimeout(1000);
+        await admin.reload();
+      }
+      await river.waitFor();
       assert.equal(await admin.locator(".timetable li").count(), 4);
       await admin.getByRole("link", { name: "My trips", exact: true }).click();
       await button(admin, "Change password").click();

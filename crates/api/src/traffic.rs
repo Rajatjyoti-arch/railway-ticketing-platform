@@ -203,9 +203,14 @@ pub async fn limit_peer(
         active = Some(Active(limits.clone(), client));
     }
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert("cache-control", "no-store".parse().unwrap());
+    let headers = response.headers_mut();
+    // Only the public station list asks to be kept. Everything else must not be.
+    if !headers
+        .get("cache-control")
+        .is_some_and(|value| value.as_bytes().starts_with(b"public"))
+    {
+        headers.insert("cache-control", "no-store".parse().unwrap());
+    }
     drop(active);
     response
 }

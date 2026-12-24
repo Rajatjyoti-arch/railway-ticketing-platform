@@ -115,3 +115,42 @@ async fn only_open_dates_of_reserved_trains_can_be_booked() {
     assert_eq!(found["journeys"][0]["fares"], json!({}));
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn stations_and_repeated_searches_are_served_without_the_database() {
+    let f = Fixture::new(1, 120).await;
+    let day = overnight(&f).await;
+    let limits = std::sync::Arc::new(railway_api::traffic::PeerLimits::new(None));
+    let app = railway_api::search::router(f.service.pool().clone()).layer(
+        axum::middleware::from_fn_with_state(limits, railway_api::traffic::limit_peer),
+    );
+    let get = |path: String, headers: &[(&str, &str)]| {
+        let mut request = Request::get(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let stations = || "/v1/stations".to_owned();
+    let search = format!("/v1/search?from=A&to=CC&origin_date={day}");
+    let list = get(stations(), &[]).await.unwrap();
+    assert_eq!(list.headers()["cache-control"], "public, max-age=60");
+    let tag = list.headers()["etag"].to_str().unwrap().to_owned();
+    let found = get(search.clone(), &[]).await.unwrap();
+    assert_eq!(found.headers()["cache-control"], "no-store");
+    // From here on, only kept answers can work.
+    f.service.pool().close().await;
+    let packed = get(stations(), &[("accept-encoding", "gzip, br")])
+        .await
+        .unwrap();
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
+    let known = get(stations(), &[("if-none-match", &tag)]).await.unwrap();
+    assert_eq!(known.status(), 304);
+    assert_eq!(
+        read(&app, search.clone()).await["journeys"][0]["service_code"],
+        "12999"
+    );
+    let other = get(search.replace("to=CC", "to=BB"), &[]).await.unwrap();
+    assert_eq!(other.status(), 503);
+}

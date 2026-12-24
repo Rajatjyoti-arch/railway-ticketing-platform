@@ -48,13 +48,13 @@ export const session = {
   },
 };
 
-interface Options { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number; token?: string | null }
+interface Options { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number; token?: string | null; cache?: RequestCache }
 
-async function send(path: string, { method = "GET", body, headers, timeout = 9000, token = session.token }: Options = {}) {
+async function send(path: string, { method = "GET", body, headers, timeout = 9000, token = session.token, cache = "no-store" }: Options = {}) {
   let response: Response;
   try {
     response = await fetch(path, {
-      method, cache: "no-store", signal: AbortSignal.timeout(timeout),
+      method, cache, signal: AbortSignal.timeout(timeout),
       headers: {
         ...(token && { Authorization: `Bearer ${token}` }),
         ...(body !== undefined && { "Content-Type": "application/json" }), ...headers,

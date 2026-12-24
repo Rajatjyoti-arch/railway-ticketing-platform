@@ -61,7 +61,8 @@ export function SiteProvider({ children }: { children: ReactNode }) {
       : Promise.resolve();
     Promise.all([
       api<Config>("/v1/config").then(setConfig),
-      api<{ stations: Station[] }>("/v1/stations").then(data => setStations(data.stations)),
+      // The list is public, large and rarely changes.
+      api<{ stations: Station[] }>("/v1/stations", { cache: "default", token: null }).then(data => setStations(data.stations)),
       identity,
     ]).catch((error: Error) => setSiteError(error.message)).finally(() => setReady(true));
   }, [expire]);
