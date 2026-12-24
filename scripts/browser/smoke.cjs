@@ -193,8 +193,18 @@ async function main() {
     await goTo(second, "NDLS");
     await second.getByText("Choose two different stations to see trains.").waitFor();
     assert.equal(await second.locator(".timetable li").count(), 0);
+    // Record any moment in which the old results are shown for the new search.
+    await second.evaluate(() => {
+      window.shown = 0;
+      new MutationObserver(() => {
+        const busy = document.querySelector(".results-head p")?.textContent !== "Checking seats";
+        if (!window.loaded && document.querySelector(".timetable")) window.shown++;
+        if (!busy) window.loaded = true;
+      }).observe(document.querySelector("#root"), { childList: true, subtree: true, characterData: true });
+    });
     await goTo(second, "HWH");
     await heading(second, "Ganga Express");
+    assert.equal(await second.evaluate(() => window.shown), 0, "old results shown for a new search");
     assert.equal(await second.locator(".times small").count(), 2);
     const day = new Date(Date.now() + 3 * 86400000).toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" });
     await second.getByLabel("Travel date").fill(day);

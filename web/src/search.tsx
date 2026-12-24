@@ -32,14 +32,18 @@ export function Search() {
   // A handful of demo stations would not draw a country.
   const mapped = stations.length > 1000;
 
-  const [rows, setRows] = useState<Row[] | null>(null);
+  // Results belong to one search. Trains from the previous one must never appear,
+  // even for a moment, under the new stations or date.
+  const asking = [from, to, date, travelClass, quota].join();
+  const [found, setFound] = useState<{ asking: string; rows: Row[] } | null>(null);
+  const rows = found?.asking === asking ? found.rows : null;
   const [error, setError] = useState<ApiError | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setFound(null);
     if (!from || !to || same) return;
     // A slow answer for an earlier search must never replace a newer one.
     let current = true;
-    setRows(null);
     setError(null);
     (async () => {
       const journeys: Journey[] = [];
@@ -52,13 +56,13 @@ export function Search() {
       } while (after && journeys.length < 200);
       const open = journeys.filter(j => j.departure_at && j.destination_at && j.fares[travelClass]?.[quota]);
       open.sort((a, b) => a.departure_at!.localeCompare(b.departure_at!));
-      const found = await inTurn(open, async journey => ({
+      const checked = await inTurn(open, async journey => ({
         journey, seats: await availability(journey, travelClass, quota).catch(() => null),
       }));
-      if (current) setRows(found);
+      if (current) setFound({ asking, rows: checked });
     })().catch((cause: ApiError) => { if (current) setError(cause); });
     return () => { current = false; };
-  }, [from, to, date, travelClass, quota, same, attempt]);
+  }, [from, to, date, travelClass, quota, same, attempt, asking]);
 
   const update = (changes: Record<string, string>) => go(`/?${new URLSearchParams({
     from, to, date, class: travelClass, quota, passengers: String(passengers), ...changes,
