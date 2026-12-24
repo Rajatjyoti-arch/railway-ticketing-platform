@@ -111,7 +111,8 @@ impl Catalog {
             .await
             .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
         let rows: Vec<Station> = sqlx::query_as(
-            "SELECT code,name,state,latitude,longitude,trains FROM stations ORDER BY name,code LIMIT 10000",
+            "SELECT code,name,state,round(latitude::numeric,3)::real AS latitude,
+                 round(longitude::numeric,3)::real AS longitude,trains FROM stations ORDER BY name,code LIMIT 10000",
         )
         .fetch_all(&self.pool)
         .await

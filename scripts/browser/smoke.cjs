@@ -33,11 +33,19 @@ async function open(browser, width) {
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", m => { if (/Content Security Policy|unique "key"/.test(m.text())) errors.push(m.text()); });
   page.setDefaultTimeout(8000);
+  await page.addInitScript(() => {
+    window.shift = 0;
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) if (!entry.hadRecentInput) window.shift += entry.value;
+    }).observe({ type: "layout-shift", buffered: true });
+  });
   const response = await page.goto(base);
   assert.match(response.headers()["content-security-policy"], /frame-ancestors 'none'/);
   assert.equal(response.headers()["x-robots-tag"], "noindex");
   await heading(page, "Ganga Express");
   assert.equal(await page.locator(".timetable li").count(), 3);
+  const shift = await page.evaluate(() => window.shift);
+  assert(shift < 0.1, `the page jumped by ${shift} while loading`);
   return page;
 }
 
