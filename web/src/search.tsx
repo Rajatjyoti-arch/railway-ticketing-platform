@@ -70,7 +70,7 @@ export function Search() {
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
   return <>
-    <section className="board" aria-label="Search">
+    <search className="board">
       <div className={mapped ? "board-row mapped" : "board-row"}>
       <div className="board-face">
         <h1 className="visually-hidden">Find a train</h1>
@@ -104,7 +104,7 @@ export function Search() {
       </div>
       {mapped && <NetworkMap stations={stations} from={from} to={to} />}
       </div>
-    </section>
+    </search>
 
     <section className="page" aria-label="Trains">
       {same ? <p className="empty">Choose two different stations to see trains.</p> : <>

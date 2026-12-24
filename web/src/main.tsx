@@ -10,6 +10,15 @@ import { go, Link, Problem, SiteProvider, usePath, useSite } from "./state";
 import { Trip, TripList } from "./trips";
 import "./style.css";
 
+/* Tell screen readers a field is wrong at the moment it is marked on screen, and not before. */
+const mark = (event: Event) => {
+  const field = event.target;
+  // The station boxes manage their own state.
+  if (!(field instanceof HTMLInputElement) || field.getAttribute("role") === "combobox") return;
+  field.setAttribute("aria-invalid", String(event.type === "invalid" || field.matches(":user-invalid")));
+};
+for (const type of ["focusin", "input", "change", "focusout", "invalid"]) document.addEventListener(type, mark, true);
+
 function Page({ path }: { path: string }) {
   if (path === "/") return <Search />;
   if (path === "/book") return <Book />;

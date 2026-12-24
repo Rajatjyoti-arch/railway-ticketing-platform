@@ -52,8 +52,14 @@ async function open(browser, width) {
 async function register(page, name) {
   await heading(page, "Sign in");
   await button(page, "Create an account").click();
+  const email = page.getByLabel("Email");
+  assert.equal(await page.locator("[aria-invalid=true]").count(), 0);
+  await email.fill("not an address");
+  await email.press("Tab");
+  assert.equal(await email.getAttribute("aria-invalid"), "true");
   await page.getByLabel("Full name").fill(name);
   await page.getByLabel("Email").fill(`${name.split(" ")[0].toLowerCase()}-${unique}@example.com`);
+  assert.equal(await email.getAttribute("aria-invalid"), "false");
   await page.getByLabel("Password").fill(password);
   await button(page, "Create account").click();
 }
