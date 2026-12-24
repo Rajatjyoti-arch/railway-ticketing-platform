@@ -21,7 +21,7 @@ export function TripList() {
     setError(cause);
   }), [expire]);
   useEffect(() => { if (profile) void load(); }, [profile, load]);
-  const active = data && (data.waiting.length > 0 || data.bookings.some(b => b.state === "HELD" || settling(b)));
+  const active = data && (data.waiting.some(w => !w.ended) || data.bookings.some(b => b.state === "HELD" || settling(b)));
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 5000);
@@ -41,12 +41,12 @@ export function TripList() {
     {!data && !error && <div className="loading" aria-hidden="true"><i /><i /></div>}
     {data && !data.waiting.length && !data.bookings.length && <div className="empty"><p>You have no trips yet.</p>
       <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>}
-    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className="wait">
+    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
       <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
         <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
         <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
-      <p className="tag wait">Waiting with ticket {entry.ticket}</p>
-      {leaving === entry.id
+      {entry.ended ? <p className="tag">No seat came free</p> : <p className="tag wait">Waiting with ticket {entry.ticket}</p>}
+      {entry.ended ? <p>The passenger list is final and this request has ended. You were not charged.</p> : leaving === entry.id
         ? <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
             await api(`/v1/waitlist/${entry.id}/cancel`, { method: "POST" });
             setLeaving(null);
@@ -165,6 +165,7 @@ export function Trip({ id }: { id: string }) {
         <div className="total"><dt>Total fare</dt><dd>{rupees(total)}</dd></div>
         {booking.state === "CANCELLED" && trip?.refund_minor != null && <div><dt>Refund</dt><dd>{rupees(trip.refund_minor)}</dd></div>}
       </dl>
+      {booking.state === "CONFIRMED" && trip?.charted && <p><b>Chart prepared.</b> The passenger list is final.</p>}
       {/* Real train names make this look genuine, so it must say so on paper too. */}
       <p className="test-ticket">Test ticket. Not valid for travel, and not issued by Indian Railways.</p>
     </article>
