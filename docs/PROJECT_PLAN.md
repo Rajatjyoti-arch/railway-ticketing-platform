@@ -1,5 +1,7 @@
 # Railway ticketing platform · delivery plan
 
+> **Record of the 13 December 2026 release.** Accounts, the passenger site, card payment code, AWS files and the national timetable came later. See the [launch plan](LAUNCH_PLAN.md) for the current status.
+
 ## Release map · 13 December 2026
 
 The local deliverable is a runnable passenger demo, the reservation API, failure drills, deployment artifacts and reproducible acceptance tests. The original milestones below explain the design. Use this table for the current release decision.
