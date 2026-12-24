@@ -89,6 +89,22 @@ resource "aws_cloudfront_distribution" "app" {
       function_arn = aws_cloudfront_function.gate.arn
     }
   }
+  # The same public list for everyone. The app asks for it to be kept for a minute.
+  ordered_cache_behavior {
+    path_pattern               = "/v1/stations"
+    target_origin_id           = "app"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    compress                   = true
+    cache_policy_id            = data.aws_cloudfront_cache_policy.static.id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.viewer.id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.secure.id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.gate.arn
+    }
+  }
   # File names change with their content, so these are safe to keep.
   ordered_cache_behavior {
     path_pattern               = "/assets/*"

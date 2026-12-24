@@ -2,32 +2,37 @@
 
 **Status: written and tested offline, never deployed.** The [Terraform files](../ops/terraform/staging) pass validation and mocked tests. A first real deployment can still uncover problems, so allow time for it.
 
-This creates a **test site** in Mumbai (`ap-south-1`) for a few people. It is not a production setup: there is one app copy and one database without a standby, and only listed internet addresses can open the site.
+This creates a **test site** in Mumbai (`ap-south-1`) for a few people. Two app copies share the load, and a standby database in a second zone takes over by itself. It is still not a production setup, and only listed internet addresses can open the site.
 
 ```mermaid
 flowchart LR
   V["Listed visitors"] -->|HTTPS| C["CloudFront and visitor gate"]
   S["Stripe webhooks"] -->|HTTPS| C
   C -->|AWS network| L["Private load balancer"]
-  L --> A["App container on Fargate"]
+  L --> A["App copy, zone 1"]
+  L --> B["App copy, zone 2"]
   A -->|Verified TLS| D[("Private PostgreSQL")]
+  B -->|Verified TLS| D
+  D -.->|Copies every write| E[("Standby, zone 2")]
 ```
 
 ## Monthly cost
 
-Prices are AWS's public list prices for Mumbai, read on 23 December 2026, for a site running all month (730 hours). They exclude tax and any free tier or credits.
+Prices are AWS's public list prices for Mumbai, read on 23 and 24 December 2026, for a site running all month (730 hours). They exclude tax and any free tier or credits.
 
 | Item | Calculation | USD |
 | --- | --- | ---: |
 | Load balancer | 730 h × $0.0239 | 17.45 |
 | Load balancer usage | Up to 730 h × $0.008 at low traffic | 0–5.84 |
-| Database, `db.t4g.micro` | 730 h × $0.021 | 15.33 |
-| Database storage | 20 GB × $0.131 | 2.62 |
-| App container | 0.25 vCPU × $0.04256 and 0.5 GB × $0.004655, × 730 h | 9.47 |
-| Public address for the app | 730 h × $0.005 | 3.65 |
+| Database with standby, `db.t4g.micro` | 730 h × $0.042 | 30.66 |
+| Database storage with standby | 20 GB × $0.262 | 5.24 |
+| Two app containers | 2 × (0.25 vCPU × $0.04256 and 0.5 GB × $0.004655), × 730 h | 18.94 |
+| Public addresses for the app | 2 × 730 h × $0.005 | 7.30 |
 | Two stored secrets | 2 × $0.40 | 0.80 |
-| Four alarms | 4 × $0.10 | 0.40 |
-| **Total** | | **about 50–56** |
+| Five alarms | 5 × $0.10 | 0.50 |
+| **Total** | | **about 81–87** |
+
+For a short test, `app_copies = 1` and `database_standby = false` bring this to about $50–56, and the site then stops when a copy or the database fails.
 
 Logs ($0.67 per GB), CloudFront traffic, extra backup storage and image storage are small for a test site but not zero. Sources: AWS price lists for [Fargate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/ap-south-1/index.csv), [RDS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/ap-south-1/index.csv), [load balancing](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSELB/current/ap-south-1/index.csv), [addresses](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/ap-south-1/index.csv), [secrets](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSSecretsManager/current/ap-south-1/index.csv) and [alarms](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/ap-south-1/index.csv).
 
@@ -44,7 +49,7 @@ Create `ops/terraform/staging/terraform.tfvars`. Git ignores this file.
 ```hcl
 account_id         = "123456789012"
 alert_email        = "you@example.com"
-monthly_budget_usd = 60
+monthly_budget_usd = 90
 allowed_ips        = ["203.0.113.7"] # Your address. Add an IPv6 address if you have one.
 ```
 
@@ -158,4 +163,4 @@ Afterwards, delete the `railpass-staging-final` snapshot if you do not need it, 
 
 ## Before production
 
-Add a database standby in a second zone, at least two app copies, your own domain, a web application firewall, a database user with fewer rights than the owner, remote Terraform state with locking, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.
+Add your own domain, a web application firewall, a database user with fewer rights than the owner, remote Terraform state with locking, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.

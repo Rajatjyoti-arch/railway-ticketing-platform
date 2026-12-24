@@ -31,6 +31,7 @@ locals {
   alarms = {
     errors    = ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "Sum", "GreaterThanThreshold", 10, local.balancer]
     unhealthy = ["AWS/ApplicationELB", "UnHealthyHostCount", "Maximum", "GreaterThanThreshold", 0, merge(local.balancer, { TargetGroup = aws_lb_target_group.app.arn_suffix })]
+    missing   = ["AWS/ApplicationELB", "HealthyHostCount", "Minimum", "LessThanThreshold", var.app_copies, merge(local.balancer, { TargetGroup = aws_lb_target_group.app.arn_suffix })]
     disk      = ["AWS/RDS", "FreeStorageSpace", "Minimum", "LessThanThreshold", 3000000000, local.database]
     cpu       = ["AWS/RDS", "CPUUtilization", "Average", "GreaterThanThreshold", 80, local.database]
   }

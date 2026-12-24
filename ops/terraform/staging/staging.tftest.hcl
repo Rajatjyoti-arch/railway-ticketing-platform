@@ -108,3 +108,44 @@ run "rejects_whole_networks" {
   variables { allowed_ips = ["0.0.0.0/0"] }
   expect_failures = [var.allowed_ips]
 }
+
+run "survives_losing_one_app_copy_or_one_zone" {
+  command = plan
+  assert {
+    condition = (
+      aws_ecs_service.app[0].desired_count == 2 && aws_db_instance.main.multi_az &&
+      aws_ecs_service.app[0].deployment_minimum_healthy_percent == 100 &&
+      length(aws_subnet.app) == 2 && aws_subnet.app[0].availability_zone != aws_subnet.app[1].availability_zone
+    )
+    error_message = "Run two app copies across two zones, with a standby database."
+  }
+}
+
+run "can_run_cheaply" {
+  command = plan
+  variables {
+    app_copies       = 1
+    database_standby = false
+  }
+  assert {
+    condition     = aws_ecs_service.app[0].desired_count == 1 && !aws_db_instance.main.multi_az
+    error_message = "A short test must be able to avoid the extra cost."
+  }
+}
+
+run "rejects_more_copies_than_the_database_can_serve" {
+  command = plan
+  variables { app_copies = 3 }
+  expect_failures = [var.app_copies]
+}
+
+run "keeps_only_public_answers_at_the_edge" {
+  command = plan
+  assert {
+    condition = (
+      toset([for b in aws_cloudfront_distribution.app.ordered_cache_behavior : b.path_pattern]) == toset(["/v1/stations", "/assets/*"]) &&
+      alltrue([for b in aws_cloudfront_distribution.app.ordered_cache_behavior : length(b.function_association) == 1])
+    )
+    error_message = "Cache only the station list and site files, always behind the visitor gate."
+  }
+}

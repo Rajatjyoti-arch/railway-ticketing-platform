@@ -56,3 +56,20 @@ variable "database_password_version" {
   type        = number
   default     = 1
 }
+
+variable "app_copies" {
+  description = "App copies behind the load balancer. Two keep the site open when one fails."
+  type        = number
+  default     = 2
+  validation {
+    # A release briefly doubles the copies, and each uses up to 17 database connections.
+    condition     = contains([1, 2], var.app_copies)
+    error_message = "Use 1 or 2. More need a larger database first."
+  }
+}
+
+variable "database_standby" {
+  description = "Keep a second database in another zone that takes over by itself. Doubles the database cost."
+  type        = bool
+  default     = true
+}
