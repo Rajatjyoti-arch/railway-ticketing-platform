@@ -15,5 +15,15 @@ DATABASE_URL=postgres://.../disposable bench/national.py
 | --- | ---: | ---: | ---: | ---: |
 | First run | 474 | 13 | 41 ms | 207 ms |
 | Requests wait up to half a second for a slot | 486 and 484 | 0 | 8 and 12 ms | 216 and 219 ms |
+| Shared answers for repeated reads | 490 and 484 | 0 | 8 and 9 ms | 130 and 188 ms |
 
 The first run showed that passengers who already held seats could be refused when paying during a rush. Every run gave 100 different berths to the 100 people booking the new train, and every confirmed booking was paid and owned its seats.
+
+## When everyone asks for the same thing
+
+One server, eight seconds each. Visitors in the test above ask for many different routes and dates, so shared answers make little difference there. They matter when a sale opens.
+
+| Request | Rate | Before | With shared answers |
+| --- | ---: | --- | --- |
+| One popular search | 1,500 a second | 442 ms median, 4,649 of 12,000 not started | 0.25 ms median, none missed |
+| The station list, on opening the site | 150 a second | 536 ms median, 797 of 1,200 refused | 7 ms median, none refused |

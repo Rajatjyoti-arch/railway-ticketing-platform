@@ -40,6 +40,10 @@ There is no email service yet, so addresses are not verified and a forgotten pas
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
 | `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
 
+### Shared answers
+
+Each server keeps the answer to a search for five seconds and the station list for a minute, so many visitors asking the same thing cost one database read. Browsers also keep the station list for a minute. A newly published train or price can take that long to appear in search. Seat counts and bookings never use these copies.
+
 ### Browser regression
 
 With a fresh launcher on port 18053, run the following in a second terminal. These tests create, pay and cancel synthetic bookings. Browser downloads are only needed for testing.
