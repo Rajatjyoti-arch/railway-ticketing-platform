@@ -8,6 +8,7 @@ mod admin;
 pub mod admission;
 pub mod availability;
 pub mod events;
+pub mod mail;
 pub mod maintenance;
 pub mod metrics;
 pub mod passengers;

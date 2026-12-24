@@ -53,6 +53,7 @@ pub fn router(
         .route("/v1/me", get(crate::accounts::me))
         .route("/v1/session", delete(sign_out))
         .route("/v1/me/password", put(crate::accounts::password_route))
+        .route("/v1/me/confirm-email", post(crate::accounts::resend_route))
         .route("/v1/holds", post(hold))
         .route("/v1/waitlist", post(join_waitlist))
         .route("/v1/waitlist/{id}", get(waitlist))
@@ -72,6 +73,15 @@ pub fn router(
     let sign_in = Router::new()
         .route("/v1/auth/register", post(crate::accounts::register_route))
         .route("/v1/auth/login", post(crate::accounts::login_route))
+        .route(
+            "/v1/auth/forgot-password",
+            post(crate::accounts::forgot_route),
+        )
+        .route("/v1/auth/new-password", post(crate::accounts::reset_route))
+        .route(
+            "/v1/auth/confirm-email",
+            post(crate::accounts::confirm_route),
+        )
         .layer(middleware::from_fn(receive_body))
         .layer(middleware::from_fn_with_state(
             Arc::new(
@@ -342,6 +352,16 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "fare_unavailable",
                 "This journey has no fare yet, so it cannot be booked",
+            ),
+            Error::EmailUnconfirmed => (
+                StatusCode::FORBIDDEN,
+                "email_unconfirmed",
+                "Confirm your email address first. We sent you a link",
+            ),
+            Error::LinkExpired => (
+                StatusCode::GONE,
+                "link_expired",
+                "This link has expired or was already used. Ask for a new one",
             ),
             Error::EmailTaken => (
                 StatusCode::CONFLICT,

@@ -19,6 +19,8 @@ mod account_limits;
 mod accounts;
 #[path = "reservations/availability.rs"]
 mod availability;
+#[path = "reservations/mail.rs"]
+mod mail;
 #[path = "reservations/ownership.rs"]
 mod ownership;
 #[path = "reservations/payment_resilience.rs"]

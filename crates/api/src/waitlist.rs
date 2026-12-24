@@ -371,6 +371,7 @@ impl Reservations {
         .execute(&mut *tx)
         .await?;
         crate::reservation::emit(&mut tx, id, "RacUpgraded").await?;
+        crate::mail::about_booking(&mut tx, id, "upgraded").await?;
         tx.commit().await?;
         Ok(())
     }

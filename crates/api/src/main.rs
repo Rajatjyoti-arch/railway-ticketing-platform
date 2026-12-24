@@ -240,10 +240,21 @@ async fn main() -> Result<(), WorkerError> {
         Ok("whole-groups") => false,
         _ => return Err("WAITLIST_RULES must be railway or whole-groups".into()),
     };
+    let mailer = match std::env::var("SMTP_URL") {
+        Ok(url) => Some(railway_api::mail::Mailer::new(
+            pool.clone(),
+            &url,
+            &std::env::var("MAIL_FROM").map_err(|_| "SMTP_URL needs MAIL_FROM")?,
+            &std::env::var("PUBLIC_URL").map_err(|_| "SMTP_URL needs PUBLIC_URL")?,
+        )?),
+        Err(_) => None,
+    };
+    let email = mailer.is_some();
     let service = Reservations::new(pool.clone(), hold_seconds)
         .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
         .require_travellers(require_travellers)
-        .railway_waitlist(railway_waitlist);
+        .railway_waitlist(railway_waitlist)
+        .require_confirmed_email(email);
     let service = match &stripe {
         Some(stripe) => service.with_stripe(stripe.clone()),
         None => service,
@@ -290,6 +301,17 @@ async fn main() -> Result<(), WorkerError> {
                 Err(error) => tracing::error!(?error, "payment reconciliation failed"),
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let post = tokio::spawn(async move {
+        let Some(mailer) = mailer else { return };
+        loop {
+            match mailer.send_due().await {
+                Ok(count) if count > 0 => continue,
+                Ok(_) => {}
+                Err(error) => tracing::error!(?error, "email pass failed"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
     let admission_pool = pool.clone();
@@ -347,6 +369,7 @@ async fn main() -> Result<(), WorkerError> {
         sandbox,
         hold_seconds,
         stripe.as_ref().map(|s| s.publishable_key()),
+        email,
     )));
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
@@ -378,6 +401,8 @@ async fn main() -> Result<(), WorkerError> {
     let _ = backlog_sampler.await;
     notifications.abort();
     let _ = notifications.await;
+    post.abort();
+    let _ = post.await;
     admission_worker.abort();
     let _ = admission_worker.await;
     worker.abort();

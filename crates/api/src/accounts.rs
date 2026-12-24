@@ -12,12 +12,13 @@ use argon2::{
 use axum::{
     Extension, Json,
     extract::{Request, State},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, LazyLock},
@@ -51,6 +52,7 @@ pub(crate) struct Profile {
     pub account_id: Uuid,
     pub name: String,
     pub email: Option<String>,
+    pub email_confirmed: bool,
     pub is_admin: bool,
 }
 
@@ -141,7 +143,7 @@ pub async fn register(
          ON CONFLICT (email) DO NOTHING",
     )
     .bind(owner)
-    .bind(email)
+    .bind(&email)
     .bind(name)
     .bind(hashed)
     .execute(pool)
@@ -149,6 +151,7 @@ pub async fn register(
     if inserted.rows_affected() == 0 {
         return Err(Error::EmailTaken);
     }
+    crate::mail::request_link(pool, &email, "confirm").await?;
     Ok((owner, sessions::issue(pool, owner).await?))
 }
 
@@ -217,25 +220,91 @@ pub async fn change_password(
         .await?;
     // Signing in again also limits guesses made from a stolen session.
     login(pool, &email.ok_or(Error::NotFound)?, current, network).await?;
-    let secret = new.to_owned();
-    let hashed = off_thread(move || hash(&secret)).await?;
+    let hashed = hash_password(new).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE accounts SET password_hash=$2 WHERE owner_id=$1")
-        .bind(owner)
-        .bind(hashed)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM api_sessions WHERE owner_id=$1")
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?;
+    set_password(&mut tx, owner, hashed).await?;
     tx.commit().await?;
     Ok(sessions::issue(pool, owner).await?)
 }
 
+async fn hash_password(password: &str) -> Result<String, Error> {
+    let secret = password.to_owned();
+    off_thread(move || hash(&secret)).await
+}
+
+/// Ends every session and unused link along with the old password.
+async fn set_password(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    hashed: String,
+) -> Result<(), sqlx::Error> {
+    for (sql, value) in [
+        (
+            "UPDATE accounts SET password_hash=$2 WHERE owner_id=$1",
+            hashed.as_str(),
+        ),
+        (
+            "DELETE FROM api_sessions WHERE owner_id=$1 AND $2<>''",
+            "all",
+        ),
+        (
+            "DELETE FROM email_links WHERE owner_id=$1 AND purpose=$2",
+            "reset",
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(owner)
+            .bind(value)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Choose a new password with a link from an email. Opening the link proves the
+/// address, so it also takes the account back from anyone who registered it falsely.
+pub async fn reset_password(
+    pool: &PgPool,
+    token: &str,
+    new: &str,
+) -> Result<(Uuid, String), Error> {
+    check_password(new)?;
+    // Refuse a bad link before spending work on the password.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM email_links WHERE token_digest=$1 AND expires_at>clock_timestamp())",
+    )
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .fetch_one(pool)
+    .await?;
+    if !known {
+        return Err(Error::LinkExpired);
+    }
+    let hashed = hash_password(new).await?;
+    let mut tx = pool.begin().await?;
+    let owner = crate::mail::redeem(&mut tx, token, "reset").await?;
+    set_password(&mut tx, owner, hashed).await?;
+    sqlx::query("UPDATE accounts SET email_verified_at=coalesce(email_verified_at,clock_timestamp()) WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((owner, sessions::issue(pool, owner).await?))
+}
+
+pub async fn confirm_email(pool: &PgPool, token: &str) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let owner = crate::mail::redeem(&mut tx, token, "confirm").await?;
+    sqlx::query("UPDATE accounts SET email_verified_at=clock_timestamp() WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
     let found = sqlx::query_as(
-        "SELECT owner_id AS account_id,display_name AS name,email,is_admin FROM accounts WHERE owner_id=$1",
+        "SELECT owner_id AS account_id,display_name AS name,email,email_verified_at IS NOT NULL AS email_confirmed,is_admin FROM accounts WHERE owner_id=$1",
     )
     .bind(owner)
     .fetch_optional(pool)
@@ -245,6 +314,7 @@ async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
         account_id: owner,
         name: "Guest".into(),
         email: None,
+        email_confirmed: false,
         is_admin: false,
     }))
 }
@@ -288,7 +358,7 @@ pub async fn revoke_admin(pool: &PgPool, email: &str) -> Result<(), Error> {
 /// trips under a placeholder, and the address can be registered again.
 pub async fn release_email(pool: &PgPool, email: &str) -> Result<(), Error> {
     let update = "UPDATE accounts SET is_admin=false,
-             email='released-'||owner_id||'@invalid.example'
+             email='released-'||owner_id||'@invalid.example',email_verified_at=NULL
          WHERE email=$1 RETURNING owner_id";
     sign_out_everywhere(pool, update, email).await
 }
@@ -333,6 +403,66 @@ pub(crate) async fn password_route(
     let token = change_password(pool, owner, &input.current, &input.new, network).await?;
     let profile = profile(pool, owner).await?;
     Ok(Json(SignedIn { token, profile }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Forgotten {
+    email: String,
+}
+
+/// Always gives the same answer, so it reveals no accounts.
+pub(crate) async fn forgot_route(
+    State(service): State<Reservations>,
+    Json(input): Json<Forgotten>,
+) -> Result<StatusCode, ApiError> {
+    let email = normal_email(&input.email)?;
+    crate::mail::request_link(service.pool(), &email, "reset")
+        .await
+        .map_err(Error::from)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reset {
+    token: String,
+    new: String,
+}
+
+pub(crate) async fn reset_route(
+    State(service): State<Reservations>,
+    Json(input): Json<Reset>,
+) -> Result<Json<SignedIn>, ApiError> {
+    let (owner, token) = reset_password(service.pool(), &input.token, &input.new).await?;
+    let profile = profile(service.pool(), owner).await?;
+    Ok(Json(SignedIn { token, profile }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Confirmation {
+    token: String,
+}
+
+pub(crate) async fn confirm_route(
+    State(service): State<Reservations>,
+    Json(input): Json<Confirmation>,
+) -> Result<StatusCode, ApiError> {
+    confirm_email(service.pool(), &input.token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn resend_route(
+    State(service): State<Reservations>,
+    Extension(owner): Extension<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if let Some(email) = profile(service.pool(), owner).await?.email {
+        crate::mail::request_link(service.pool(), &email, "confirm")
+            .await
+            .map_err(Error::from)?;
+    }
+    Ok(StatusCode::ACCEPTED)
 }
 
 pub(crate) async fn me(
