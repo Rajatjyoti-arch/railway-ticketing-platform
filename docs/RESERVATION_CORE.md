@@ -72,3 +72,18 @@ cargo test -p railway-api --test reservations --locked -- --ignored --test-threa
 Tests create unique schemas and remove those schemas after success; they do not truncate application tables. A panicking test can leave its `test_<uuid>` schema for inspection. Run them on a dedicated local/CI database whose user can create schemas.
 
 Coverage includes simultaneous seat contention, simultaneous identical commands, segment reuse, group atomicity, ownership checks, stale cancellation, duplicate sweepers, late confirmation, confirmation surviving expiry, a deadline crossed while waiting for a lock, transaction rollback on outbox failure, service re-creation, and HTTP request/replay behavior. These are correctness tests, not throughput benchmarks or a formal proof.
+
+## Cancellation charges
+
+A passenger who cancels a paid trip gets the fare back, less a charge:
+
+| Before departure from the boarding stop | Kept |
+| --- | --- |
+| 72 hours or more | A flat charge for each passenger |
+| 24 to 72 hours | 25%, and at least the flat charge |
+| 8 to 24 hours | 50%, and at least the flat charge |
+| Less than 8 hours, or any Tatkal ticket | Everything |
+
+The flat charge is ₹240 in 1A and EC, ₹200 in 2A and FC, ₹180 in 3A, 3E and CC, ₹120 in SL and ₹60 in 2S. A shared RAC berth costs only ₹60 for each passenger (₹30 in 2S) until 30 minutes before departure. The tables `cancellation_fees` and `cancellation_windows` hold these values. They follow the rules reported since April 2026, and [IRCTC's own page still shows older time limits](RAILWAY_PRACTICE.md).
+
+The site shows the refund before the passenger confirms. The amount is fixed when the trip is cancelled and saved with the payment, so retries never return more. A payment that arrives after its hold ended is always returned in full.
