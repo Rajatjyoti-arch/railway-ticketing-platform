@@ -20,7 +20,7 @@ Create an account or continue as a guest. Both use a one-hour bearer session in 
 
 ### Accounts and administration
 
-Grant the first administrator from the command line after they create an account. Because addresses are not verified, the command also needs the account ID shown in their My trips page. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
+Grant the first administrator from the command line after they create an account. An address alone does not prove who owns an account, so the command also needs the account ID shown in their My trips page. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
 
 ```sh
 cargo run --locked -p railway-api -- grant-admin you@example.com ACCOUNT_ID
@@ -28,13 +28,27 @@ cargo run --locked -p railway-api -- grant-admin you@example.com ACCOUNT_ID
 
 `revoke-admin you@example.com` removes the role and signs that account out everywhere. `release-email someone@example.com` frees an address that a stranger registered.
 
-There is no email service yet, so addresses are not verified and a forgotten password cannot be reset by the passenger.
+### Email
+
+Email is off until `SMTP_URL` is set. Once it is on, passengers must confirm their address before they book, and they get tickets, cancellations, waiting list offers and password reset links by email.
+
+To try it without sending anything, start a local mailbox and read the messages at <http://127.0.0.1:8025>:
+
+```sh
+docker compose --profile mail up -d mail
+export SMTP_URL=smtp://127.0.0.1:1025 MAIL_FROM='Railpass <tickets@example.com>' PUBLIC_URL=http://127.0.0.1:8080
+```
+
+Any provider with SMTP works, for example Amazon SES with `smtps://USER:PASSWORD@email-smtp.ap-south-1.amazonaws.com`. Percent-encode special characters in the password. Plain `smtp://` is refused except on this machine, and `PUBLIC_URL` must use HTTPS.
+
+Messages are saved with the change they report and sent by a worker, which retries for a day. A crash just after sending can repeat a message. Links are stored only as digests, work once, and expire after 24 hours, or 30 minutes for a password.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
 | `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
 | `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
+| `SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL` | unset | [Send email](#email) and require confirmed addresses |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
 | `WEB_DIR` | unset | Serve a built site from this directory |
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
