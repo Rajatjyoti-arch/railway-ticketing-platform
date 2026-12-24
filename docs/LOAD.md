@@ -27,3 +27,15 @@ One server, eight seconds each. Visitors in the test above ask for many differen
 | --- | ---: | --- | --- |
 | One popular search | 1,500 a second | 442 ms median, 4,649 of 12,000 not started | 0.25 ms median, none missed |
 | The station list, on opening the site | 150 a second | 536 ms median, 797 of 1,200 refused | 7 ms median, none refused |
+
+## Opening the site on a slow phone
+
+Chromium with a processor four times slower, 1.6 Mbit/s and 150 ms delay, loading a real search. Checked against Google Chrome's [modern web guidance](https://github.com/GoogleChrome/modern-web-guidance).
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| First paint | 1.9 s | 1.2 s |
+| Page movement while loading (good is below 0.1) | 0.17 | 0 |
+| Site code sent | 270 KB | 72 KB |
+| Station list sent | 301 KB | 232 KB |
+| Slowest response while typing a station | 40 ms | 40 ms |
