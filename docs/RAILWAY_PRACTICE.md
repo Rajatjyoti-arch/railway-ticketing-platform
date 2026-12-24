@@ -1,6 +1,6 @@
 # How large railway booking systems work, and what Railpass does
 
-Researched on 23 December 2026 to settle design questions by real practice. The sites themselves could not be opened from the build environment, so these facts come from search summaries of the linked pages. Check the originals before relying on a number. No internal IRCTC architecture document was found.
+Researched on 23 and 24 December 2026 to settle design questions by real practice. IRCTC's cancellation page and the Wikipedia article on CRIS were read directly. The news pages could not be opened from the build environment, so those facts come from search summaries. Check the originals before relying on a number. No internal IRCTC architecture document was found.
 
 ## Architecture
 
@@ -17,6 +17,7 @@ Researched on 23 December 2026 to settle design questions by real practice. The 
 | Question | Railway practice | Decision |
 | --- | --- | --- |
 | Should a waiting group block smaller bookings? | Nobody overtakes the list, and each passenger in a group is confirmed separately | The same. Free seats go to the front group at once, and the rest of it keeps its place |
+| What if only part of a group is confirmed? | [IRCTC refunds the whole group](https://contents.irctc.co.in/en/eticketCancel.html), less a small charge, if all of it cancels up to 30 minutes before departure | Each part is paid for separately and can be cancelled for a full refund |
 | How long may the list be? | [60% of berths in AC classes and 30% in others](https://www.theweek.in/wire-updates/national/2025/06/29/del48-rail-enhances-waiting-list.html) since June 2025 | The same, and at least 12 passengers |
 | How early does booking open? | 60 days | 60 days for timetabled trains |
 | When does Tatkal open? | The day before, 10:00 for AC and 11:00 for other classes | The same. One berth in ten, and none in first AC |
@@ -26,6 +27,6 @@ Researched on 23 December 2026 to settle design questions by real practice. The 
 
 1. **Verified identity.** Railways restrict the [first 15 minutes of a sale](https://www.newsonair.gov.in/railways-to-allow-general-ticket-booking-online-only-for-aadhaar-verified-users-during-first-15-minutes-from-next-month) to verified accounts. Railpass needs an email or SMS service first, then the same rule. Aadhaar checks need a licence.
 2. **Monthly limits.** IRCTC allows [12 tickets a month, or 24 with a verified identity](https://www.thenewsminute.com/article/now-book-24-train-tickets-month-if-irctc-user-id-linked-aadhaar-164709).
-3. **Cancellation charges.** Railpass refunds in full. Railways are reported to keep [25% from 72 hours and 50% from 24 hours before departure, and to refund nothing within 8 hours](https://www.businesstoday.in/india/story/indian-railways-revises-cancellation-charges-rules-heres-what-travellers-should-know-522104-2026-03-24), since April 2026. The operator must choose the policy.
+3. **Cancellation charges.** Railpass refunds in full. Sources disagree on the current railway rule. [IRCTC's page](https://contents.irctc.co.in/en/eticketCancel.html) keeps a flat ₹60 to ₹240 up to 48 hours before departure, then 25% up to 12 hours, 50% up to 4 hours, and refunds nothing later. News reports say the limits [became 72, 24 and 8 hours in April 2026](https://www.businesstoday.in/india/story/indian-railways-revises-cancellation-charges-rules-heres-what-travellers-should-know-522104-2026-03-24). The operator must choose the policy.
 4. **Charting.** Finalise berths about 8 hours before departure, cancel and refund whoever is still waiting, and release unsold Tatkal seats.
 5. **Growth.** Add a standby database, then read replicas for search. Split inventory by train only when one database is measured to be the limit, because a seat belongs to exactly one train.
