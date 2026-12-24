@@ -54,7 +54,7 @@ def main():
     api_url = f"http://127.0.0.1:{api_port}"
     prom_url = f"http://127.0.0.1:{prom_port}"
     scoped_db = db + ("&" if "?" in db else "?") + urlencode({"options[search_path]": schema})
-    env = dict(os.environ, DATABASE_URL=scoped_db, BIND_ADDR=f"127.0.0.1:{api_port}",
+    env = dict(os.environ, DATABASE_URL=scoped_db, BIND_ADDR=f"127.0.0.1:{api_port}", REQUIRE_TRAVELLERS="false",
                KAFKA_BROKERS=brokers, KAFKA_TOPIC=topic, RUST_LOG="warn", MOCK_PAYMENT_OUTCOME="capture")
 
     def sql(query, scoped=False):

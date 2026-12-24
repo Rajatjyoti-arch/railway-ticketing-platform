@@ -21,12 +21,22 @@ pub struct Payment {
     pub state: String,
 }
 
+/// `Payment`, plus what the browser needs to collect a card.
+#[derive(Serialize)]
+pub struct Checkout {
+    #[serde(flatten)]
+    pub payment: Payment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+}
+
 impl Reservations {
     #[tracing::instrument(name = "payment.checkout", skip_all)]
     pub async fn checkout(&self, owner: Uuid, id: Uuid) -> Result<Payment, Error> {
         let mut tx = self.pool().begin().await?;
-        let (state, passengers): (String, i32) = sqlx::query_as(
-            "SELECT state, passengers FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+        let (state, amount): (String, i64) = sqlx::query_as(
+            "SELECT state, coalesce(fare_minor, passengers*10000::bigint)
+             FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",
         )
         .bind(owner)
         .bind(id)
@@ -39,27 +49,163 @@ impl Reservations {
                 .fetch_optional(&mut *tx)
                 .await?
         {
+            // Dropping the transaction would release the booking lock a little later,
+            // and the expiry worker skips locked bookings.
+            tx.commit().await?;
             return Ok(payment);
         }
-        let valid: bool =
-            sqlx::query_scalar("SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp() FROM bookings WHERE id=$1")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let (valid, named): (bool, bool) = sqlx::query_as(
+            "SELECT least(expires_at, booking_cutoff(run_id,from_stop)) > clock_timestamp(),
+                (SELECT count(*) FROM booking_passengers p WHERE p.booking_id=b.id)=passengers
+             FROM bookings b WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         if state != "HELD" || !valid {
             return Err(Error::TransitionConflict);
         }
+        if self.require_travellers && !named {
+            return Err(Error::TravellersRequired);
+        }
+        // Cancelled payments wait for the shared worker. One account must not fill its
+        // queue by opening and cancelling. The lock stops parallel checkouts passing.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(owner.as_u128() as i64)
+            .execute(&mut *tx)
+            .await?;
+        let unsettled: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM payments p JOIN bookings b ON b.id=p.booking_id
+             WHERE b.owner_id=$1 AND p.state='PENDING' AND b.state<>'HELD'",
+        )
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await?;
+        if unsettled >= 3 {
+            return Err(Error::AccountLimit);
+        }
         let payment = sqlx::query_as(
-            "INSERT INTO payments (booking_id, attempt_id, amount_minor, state)
-            VALUES ($1,$2,$3,'PENDING') RETURNING *",
+            "INSERT INTO payments (booking_id, attempt_id, amount_minor, state, provider)
+            VALUES ($1,$2,$3,'PENDING',$4) RETURNING *",
         )
         .bind(id)
         .bind(Uuid::new_v4())
-        .bind(i64::from(passengers) * 10000)
+        .bind(amount)
+        .bind(if self.stripe.is_some() {
+            "stripe"
+        } else {
+            "simulated"
+        })
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(payment)
+    }
+
+    /// Start or resume a payment. With Stripe this also returns the secret that
+    /// opens the card form, until the customer has approved the payment.
+    pub async fn open_payment(&self, owner: Uuid, id: Uuid) -> Result<Checkout, Error> {
+        let payment = self.checkout(owner, id).await?;
+        let Some(stripe) = self.stripe.as_ref().filter(|_| payment.state == "PENDING") else {
+            return Ok(Checkout {
+                payment,
+                client_secret: None,
+            });
+        };
+        let _slot = stripe.checkout_slot().await?;
+        let reference = match self.stored_reference(payment.attempt_id).await? {
+            Some(reference) => reference,
+            None => {
+                let created = stripe
+                    .create(PaymentOrder {
+                        attempt_id: payment.attempt_id,
+                        amount_minor: payment.amount_minor,
+                        currency: CURRENCY,
+                    })
+                    .await?;
+                // Nobody can approve it until the reference is stored and returned. If
+                // the hold has ended meanwhile, the empty payment simply stays unused.
+                self.record_reference(id, &created).await?;
+                created
+            }
+        };
+        let client_secret = stripe.client_secret(&reference).await?;
+        if client_secret.is_none() {
+            // Already approved, so have the worker finish it now.
+            self.wake_payment(&reference).await?;
+        }
+        Ok(Checkout {
+            payment,
+            client_secret,
+        })
+    }
+
+    async fn stored_reference(&self, attempt: Uuid) -> Result<Option<String>, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT provider_ref FROM payments WHERE attempt_id=$1")
+                .bind(attempt)
+                .fetch_one(self.pool())
+                .await?,
+        )
+    }
+
+    async fn record_reference(&self, booking: Uuid, reference: &str) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await?;
+        // Lock the booking first to serialize with cancellation and expiry.
+        sqlx::query("SELECT id FROM bookings WHERE id=$1 FOR UPDATE")
+            .bind(booking)
+            .execute(&mut *tx)
+            .await?;
+        let stored = sqlx::query(
+            "UPDATE payments p SET provider_ref=$2,
+                 charge_started_at=coalesce(p.charge_started_at,clock_timestamp())
+             FROM bookings b WHERE p.booking_id=$1 AND b.id=p.booking_id AND p.state='PENDING'
+               AND coalesce(p.provider_ref,$2)=$2
+               AND b.state='HELD' AND b.expires_at>clock_timestamp()",
+        )
+        .bind(booking)
+        .bind(reference)
+        .execute(&mut *tx)
+        .await?;
+        if stored.rows_affected() == 0 {
+            return Err(Error::TransitionConflict);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Check this payment on the next pass instead of after its retry delay. A paid
+    /// one gets a single check, in case it was refunded directly with the provider.
+    pub async fn wake_payment(&self, reference: &str) -> Result<(), Error> {
+        sqlx::query(
+            "WITH woken AS (
+                 UPDATE payments SET retry_count=0,retry_after=clock_timestamp()
+                 WHERE provider_ref=$1 AND state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED','PAID')
+                 RETURNING attempt_id,state)
+             INSERT INTO payment_inbox(event_id,attempt_id)
+             SELECT $2,attempt_id FROM woken WHERE state='PAID' AND NOT EXISTS
+                 (SELECT 1 FROM payment_inbox i WHERE i.attempt_id=woken.attempt_id AND i.processed_at IS NULL)",
+        )
+        .bind(reference)
+        .bind(Uuid::new_v4())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// A bank can reject a refund days after Stripe accepted it. The money is due again.
+    pub async fn reopen_refund(&self, reference: &str) -> Result<(), Error> {
+        let reopened = sqlx::query(
+            "UPDATE payments SET state='REFUND_PENDING',retry_count=0,retry_after=clock_timestamp()
+             WHERE provider_ref=$1 AND state='REFUNDED'",
+        )
+        .bind(reference)
+        .execute(self.pool())
+        .await?;
+        if reopened.rows_affected() > 0 {
+            tracing::error!(reference, "a completed refund failed and is due again");
+        }
+        Ok(())
     }
 
     /// Called by the mock provider transport. A callback only requests a ledger lookup.
@@ -76,7 +222,16 @@ impl Reservations {
         match saved {
             None => Err(Error::NotFound),
             Some(id) if id != attempt => Err(Error::KeyConflict),
-            Some(_) => Ok(()),
+            Some(_) => {
+                sqlx::query(
+                    "UPDATE payments SET retry_after=clock_timestamp() WHERE attempt_id=$1
+                     AND state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')",
+                )
+                .bind(attempt)
+                .execute(self.pool())
+                .await?;
+                Ok(())
+            }
         }
     }
 
@@ -127,7 +282,13 @@ impl Reservations {
                 }
             }
             ("REVIEW_REQUIRED", Outcome::Captured) => "REFUND_PENDING",
-            ("REVIEW_REQUIRED", Outcome::Refunded) => "REFUNDED",
+            ("PENDING" | "REVIEW_REQUIRED", Outcome::Refunded) => {
+                // Refunded directly with the provider before it settled here.
+                if state == "HELD" {
+                    transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
+                }
+                "REFUNDED"
+            }
             ("PENDING" | "REVIEW_REQUIRED", Outcome::Declined) => {
                 if state == "HELD" {
                     transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
@@ -135,6 +296,14 @@ impl Reservations {
                 "FAILED"
             }
             ("REFUND_PENDING", Outcome::Refunded) => "REFUNDED",
+            // Refunded directly with the provider after it settled here. The ticket
+            // was paid for with money the passenger now has back.
+            ("PAID", Outcome::Refunded) => {
+                if state == "CONFIRMED" {
+                    transition(&mut tx, id, "CANCELLED", "BookingCancelled", true).await?;
+                }
+                "REFUNDED"
+            }
             _ => payment.state.as_str(),
         };
         sqlx::query(
@@ -156,7 +325,7 @@ impl Reservations {
         let attempts: Vec<(Uuid, i64, String, i16)> = sqlx::query_as(
             "WITH due AS (
                 SELECT attempt_id FROM payments
-                WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED')
+                WHERE state IN ('PENDING','REFUND_PENDING','REVIEW_REQUIRED') AND provider=$3
                   AND retry_after<=statement_timestamp()
                   AND (lease_until IS NULL OR lease_until<=statement_timestamp())
                 ORDER BY retry_after,attempt_id LIMIT $2 FOR UPDATE SKIP LOCKED
@@ -164,7 +333,7 @@ impl Reservations {
                 SELECT p.attempt_id FROM payments p
                 JOIN (SELECT DISTINCT attempt_id FROM payment_inbox WHERE processed_at IS NULL) i
                 USING (attempt_id)
-                WHERE p.state IN ('PAID','FAILED','REFUNDED') AND p.retry_after<=statement_timestamp()
+                WHERE p.state IN ('PAID','FAILED','REFUNDED') AND p.provider=$3 AND p.retry_after<=statement_timestamp()
                   AND (p.lease_until IS NULL OR p.lease_until<=statement_timestamp())
                 ORDER BY p.retry_after,p.attempt_id
                 LIMIT ($2 - (SELECT count(*) FROM due)) FOR UPDATE OF p SKIP LOCKED
@@ -175,6 +344,7 @@ impl Reservations {
         )
         .bind(lease)
         .bind(PAYMENT_BATCH_SIZE as i64)
+        .bind(provider.name())
         .fetch_all(self.pool())
         .await?;
         let count = attempts.len();
@@ -295,8 +465,11 @@ impl Reservations {
         provider: &impl PaymentProvider,
     ) -> Result<bool, Error> {
         let mut observation = provider.observe(order.attempt_id).await?;
+        let outcome = observation.as_ref().map(|found| found.outcome);
         let mut sent = false;
-        match (state, &observation) {
+        match (state, outcome) {
+            // Checkout opens the payment, so there is nothing to approve yet.
+            ("PENDING", None) if provider.customer_approves() => return Ok(false),
             ("PENDING", None) => {
                 if !self.record_dispatch(order.attempt_id, lease).await? {
                     return Ok(false);
@@ -304,11 +477,24 @@ impl Reservations {
                 provider.capture(order).await?;
                 sent = true;
             }
-            ("REVIEW_REQUIRED", None) => {
+            ("PENDING", Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
+                if !self.record_dispatch(order.attempt_id, lease).await? {
+                    // The seats are gone. Withdraw before the customer can be charged.
+                    observation = provider.close_unsubmitted(order).await?;
+                } else if outcome == Some(Outcome::Authorized) {
+                    provider.capture(order).await?;
+                    sent = true;
+                } else {
+                    return Ok(false);
+                }
+            }
+            ("REVIEW_REQUIRED", None | Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
                 observation = provider.close_unsubmitted(order).await?;
             }
-            ("REFUND_PENDING", Some(found)) if found.outcome == Outcome::Captured => {
-                if found.amount_minor != order.amount_minor || found.currency != order.currency {
+            ("REFUND_PENDING", Some(Outcome::Captured)) => {
+                if observation.as_ref().is_some_and(|found| {
+                    found.amount_minor != order.amount_minor || found.currency != order.currency
+                }) {
                     return Err(Error::TransitionConflict);
                 }
                 provider.refund(order).await?;

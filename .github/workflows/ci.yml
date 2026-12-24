@@ -41,6 +41,10 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/ops/observability:/rules:ro" --entrypoint=/bin/promtool
           prom/prometheus:v3.5.0 test rules /rules/railway-rules.test.yaml
+      - name: Audit Rust dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
@@ -77,10 +81,20 @@ jobs:
 
       - name: Verify OpenAPI coverage
         run: python3 scripts/check-contract.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the passenger site
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+          npm run build
       - name: Passenger recovery and accessibility in Chromium
         env:
           DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_demo
           BIND_ADDR: 127.0.0.1:18053
+          RAILWAY_BIN: target/debug/railway-api
         run: |
           psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_demo'
           npm ci --prefix scripts/browser --ignore-scripts
@@ -90,3 +104,27 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "http://$BIND_ADDR/health/ready"
           npm test --prefix scripts/browser
+      - name: Card payment flow against a local imitation
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_cards
+          RAILWAY_BIN: target/debug/railway-api
+        run: |
+          psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_cards'
+          node scripts/browser/stripe.cjs
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+      - name: Check both AWS setups offline
+        run: |
+          terraform fmt -check -recursive ops/terraform
+          for root in ops/terraform ops/terraform/staging; do
+            terraform -chdir=$root init -backend=false -input=false -lockfile=readonly
+            terraform -chdir=$root validate
+            terraform -chdir=$root test
+          done
+          node ops/terraform/staging/gate.test.cjs

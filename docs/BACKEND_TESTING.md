@@ -1,5 +1,7 @@
 # Backend correctness, security and recovery testing
 
+> **Record of the 13 December 2026 release.** Accounts, the passenger site, card payment code, AWS files and the national timetable came later. See the [launch plan](LAUNCH_PLAN.md) for the current status.
+
 See [13 December verification](RELEASE_VERIFICATION.md) for the latest mixed workload, query changes, browser checks and deployment evidence.
 
 Use this guide to decide whether a change is safe to release and what evidence is still missing. The strongest ticketing test follows one passenger from queue entry through payment, interrupts the journey at a known point, and reconciles what the passenger saw with the seat claims and payment ledger. Passing tests establish confidence for the workloads, failure windows and environments exercised. They cannot establish that the service is bug-free.

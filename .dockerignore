@@ -3,3 +3,10 @@
 !Cargo.lock
 !crates
 !crates/**
+!web
+!web/**
+web/node_modules
+web/dist
+!ops
+ops/*
+!ops/certs

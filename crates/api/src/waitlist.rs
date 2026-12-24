@@ -39,6 +39,28 @@ impl Reservations {
         if key.is_empty() || key.len() > 128 || !key.is_ascii() {
             return Err(Error::Invalid("invalid idempotency key"));
         }
+        // Refuse what cannot succeed before waiting for the train's lock, so refused
+        // requests never delay real ones. Both rules are checked again under the lock.
+        let (known, active, gated): (bool, i64, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM waitlist_entries WHERE owner_id=$1 AND idempotency_key=$3),
+                (SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2
+                    AND state='HELD' AND expires_at>clock_timestamp())
+              + (SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2
+                    AND state='WAITING' AND boarding_deadline>clock_timestamp()),
+                EXISTS(SELECT 1 FROM sales WHERE run_id=$2)",
+        )
+        .bind(owner)
+        .bind(request.run_id)
+        .bind(key)
+        .fetch_one(self.pool())
+        .await?;
+        if !known && active >= self.account_limit {
+            return Err(Error::AccountLimit);
+        }
+        if !known && gated && grant.is_none() {
+            return Err(Error::AdmissionRequired);
+        }
+        self.ensure_run(request.run_id).await?;
         let mut tx = self.pool().begin().await?;
         let stops: i32 =
             sqlx::query_scalar("SELECT stop_count FROM train_runs WHERE id=$1 FOR UPDATE")
@@ -61,11 +83,17 @@ impl Reservations {
         .bind(key)
         .fetch_one(&mut *tx)
         .await?;
+        let requested: i32 = sqlx::query_scalar(
+            "SELECT coalesce(requested,passengers) FROM waitlist_entries WHERE id=$1",
+        )
+        .bind(entry.id)
+        .fetch_one(&mut *tx)
+        .await?;
         if (
             entry.run_id,
             entry.from_stop,
             entry.to_stop,
-            entry.passengers,
+            requested,
             entry.accept_rac,
             entry.travel_class,
             entry.quota,
@@ -83,6 +111,8 @@ impl Reservations {
         if inserted == 1 {
             crate::reservation::require_bookable(&mut tx, &request).await?;
             quota::check(&mut tx, owner, &request).await?;
+            self.check_allowance(&mut tx, owner, request.run_id, id)
+                .await?;
             let capacity: i64 = sqlx::query_scalar(
                 "SELECT greatest(count(*) FILTER(WHERE rac_berth IS NULL),
                                  count(*) FILTER(WHERE rac_berth IS NOT NULL AND $2))
@@ -100,6 +130,24 @@ impl Reservations {
             .await?;
             if capacity < i64::from(request.passengers) {
                 return Err(Error::Invalid("group exceeds train inventory"));
+            }
+            if self.railway_waitlist && request.quota == Quota::General {
+                // Count only journeys that compete for the same berths.
+                let full: bool = sqlx::query_scalar(
+                    "SELECT coalesce(sum(passengers),0)>waitlist_limit($2,$3) FROM active_waiters
+                     WHERE run_id=$1 AND travel_class=$2 AND quota='GENERAL' AND state='WAITING'
+                       AND from_stop<$5 AND to_stop>$4",
+                )
+                .bind(request.run_id)
+                .bind(request.travel_class.code())
+                .bind(capacity)
+                .bind(request.from_stop)
+                .bind(request.to_stop)
+                .fetch_one(&mut *tx)
+                .await?;
+                if full {
+                    return Err(Error::QuotaWaitlistFull);
+                }
             }
             if request.quota == Quota::Tatkal {
                 let waiting: i64 = sqlx::query_scalar(
@@ -138,7 +186,49 @@ impl Reservations {
         Ok(current)
     }
 
+    /// Offer seats in queue order. Under the railway rules, a group at the front that is
+    /// too large for the free seats is offered those now, and the rest keeps its place.
     pub async fn promote_waiters(&self) -> Result<(), Error> {
+        self.offer_seats().await?;
+        if self.railway_waitlist && self.split_waiting_groups().await? {
+            self.offer_seats().await?;
+        }
+        Ok(())
+    }
+
+    async fn split_waiting_groups(&self) -> Result<bool, Error> {
+        let split = sqlx::query(
+            "WITH front AS (
+                SELECT w.id,(SELECT count(*) FROM quota_inventory s WHERE s.run_id=w.run_id
+                    AND s.rac_berth IS NULL AND s.travel_class=w.travel_class
+                    AND quota_allows(s.tatkal_reserved,s.released_at,s.opens_at,s.quota_from,s.quota_to,
+                                     w.quota,w.from_stop,w.to_stop)
+                    AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id
+                        AND c.seat_no=s.seat_no AND c.segment>=w.from_stop AND c.segment<w.to_stop)) AS free
+                FROM active_waiters w WHERE w.state='WAITING' AND w.passengers>1
+                  AND NOT EXISTS (SELECT 1 FROM active_waiters older
+                    WHERE older.run_id=w.run_id AND older.travel_class=w.travel_class AND older.quota=w.quota
+                      AND older.ticket<w.ticket AND older.from_stop<w.to_stop AND older.to_stop>w.from_stop)
+                ORDER BY w.ticket LIMIT 16
+             ), chosen AS (
+                SELECT w.*,f.free FROM waitlist_entries w JOIN front f USING (id)
+                WHERE w.state='WAITING' AND f.free BETWEEN 1 AND w.passengers-1
+                FOR UPDATE OF w SKIP LOCKED
+             ), rest AS (
+                INSERT INTO waitlist_entries(id,ticket,owner_id,idempotency_key,run_id,from_stop,to_stop,
+                    passengers,accept_rac,travel_class,quota)
+                SELECT gen_random_uuid(),ticket,owner_id,chr(31)||'rest:'||gen_random_uuid(),run_id,from_stop,
+                    to_stop,passengers-free,accept_rac,travel_class,quota FROM chosen
+             )
+             UPDATE waitlist_entries w SET passengers=c.free,requested=coalesce(w.requested,w.passengers)
+             FROM chosen c WHERE w.id=c.id",
+        )
+        .execute(self.pool())
+        .await?;
+        Ok(split.rows_affected() > 0)
+    }
+
+    async fn offer_seats(&self) -> Result<(), Error> {
         let candidates:Vec<(Uuid,Uuid,bool)>=sqlx::query_as("SELECT w.id,w.owner_id,kind.shared FROM active_waiters w
           CROSS JOIN (VALUES(false),(true)) kind(shared)
           WHERE (NOT kind.shared OR (w.accept_rac AND w.state='WAITING'))
@@ -180,6 +270,7 @@ impl Reservations {
                     | Error::AllocationBusy
                     | Error::TransitionConflict
                     | Error::BookingClosed
+                    | Error::FareUnavailable
                     | Error::QuotaClosed
                     | Error::QuotaIneligible,
                 ) => {}

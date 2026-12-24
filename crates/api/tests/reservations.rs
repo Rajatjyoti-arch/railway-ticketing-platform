@@ -13,6 +13,10 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet};
 use tower::ServiceExt;
 use uuid::Uuid;
+#[path = "reservations/account_limits.rs"]
+mod account_limits;
+#[path = "reservations/accounts.rs"]
+mod accounts;
 #[path = "reservations/availability.rs"]
 mod availability;
 #[path = "reservations/ownership.rs"]
@@ -23,6 +27,10 @@ mod payment_resilience;
 mod quota_histories;
 #[path = "reservations/readiness.rs"]
 mod readiness;
+#[path = "reservations/stripe.rs"]
+mod stripe;
+#[path = "reservations/timetable.rs"]
+mod timetable;
 #[path = "reservations/trips.rs"]
 mod trips;
 
@@ -80,7 +88,10 @@ impl Fixture {
         Self {
             admin,
             schema,
-            service: Reservations::new(pool, hold_seconds).unwrap(),
+            service: Reservations::new(pool, hold_seconds)
+                .unwrap()
+                // Most tests drive many bookings through one owner.
+                .with_account_limit(i64::MAX),
             run,
             owner: Uuid::new_v4(),
         }

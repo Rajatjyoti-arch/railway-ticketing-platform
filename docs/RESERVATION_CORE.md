@@ -8,7 +8,7 @@ A train run identifies a service and its origin departure date. Stops are zero-i
 
 `seat_segment_claims` has a primary key on `(run_id, seat_no, segment)`. This database constraint, not a cache or in-process lock, arbitrates competing allocations. Seat assignments remain in `booking_seats` after cancellation/expiry for audit. The allocation transaction inserts the booking, all assignments and claims, and an outbox event together. Failed partial claims roll back. The service makes up to four attempts when another transaction takes a candidate seat. Exhausted contention returns `409 inventory_busy` with `Retry-After: 1`. The original key and unconsumed admission grant can be retried. A request with no eligible allocation returns `409 inventory_unavailable`.
 
-Each successful hold gets up to 120 seconds using database wall time after acquiring claims. The boarding cutoff can shorten this deadline. The transaction commit establishes ownership; the hold deadline remains authoritative if a response is delayed. The allocator selects the lowest suitable seat numbers after checking waitlist priority. It makes no guarantee of adjacent seats or individual seat preferences.
+Each successful hold gets up to 300 seconds by default (`HOLD_SECONDS`) using database wall time after acquiring claims. The boarding cutoff can shorten this deadline. The transaction commit establishes ownership; the hold deadline remains authoritative if a response is delayed. The allocator selects the lowest suitable seat numbers after checking waitlist priority. It makes no guarantee of adjacent seats or individual seat preferences.
 
 ## Commands and responses
 
@@ -37,6 +37,10 @@ Responses include booking UUID, run UUID, interval, passenger count, state, vers
 
 The key is scoped to the asserted owner and must contain 1–128 ASCII bytes. A different request with a committed key returns a conflict. A replay returns the booking's **current** state and original identity; it does not extend the deadline or resurrect a cancelled booking. Failed allocation attempts are rolled back and do not reserve an idempotency key. Retention is indefinite in this initial implementation.
 
+## Passengers, fare and PNR
+
+The hold fixes the group fare from the class prices and route distance, so later price changes do not affect it. Runs without any distances use a flat ₹100 per passenger, but never with Stripe. A route with only some distances returns `409 fare_unavailable` where the price is unknown. `PUT /v1/bookings/{id}/travellers` replaces every passenger's name and age while the booking is held and unpaid. Checkout returns `409 travellers_required` until that is complete, unless `REQUIRE_TRAVELLERS=false`. Confirmation assigns a unique ten-digit PNR. Names are stored in `booking_passengers` and never enter events, logs or trip lists.
+
 ## Expiration, confirmation, cancellation
 
 Each API replica runs an expiry worker that processes up to 100 due holds per second. The worker scans the indexed hold deadlines. A timetable correction that advances boarding shortens existing deadlines in the timetable transaction. Workers lock bookings using `FOR UPDATE SKIP LOCKED`, release only their claims, update state/version and append an event in one transaction. Multiple instances can run the worker. A backlog may temporarily retain expired inventory; Redis TTL is not involved.
@@ -51,10 +55,12 @@ Mock checkout serializes settlement and cancellation on the booking row. Ordinar
 - An outbox insert failure aborts the allocation transaction; no partial booking survives.
 - Confirmed claims survive the hold deadline and are released only by cancellation.
 - Postgres durability and constraints form the allocation safety boundary. The [recovery drills](OPERATIONS.md#exercise-primary-loss) verify fencing, standby promotion, and restore using disposable local databases.
-- Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](../README.md#run-the-event-pipeline).
+- Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](LOCAL_DEVELOPMENT.md#run-the-event-pipeline).
 - The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
 - SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
-- Startup applies embedded migrations for local development. Production migration rollout and roles need a separate deployment design.
+- Startup applies embedded migrations by default. Set `AUTO_MIGRATE=false` to check them instead, and run `railway-api migrate` before a release. See [schema releases](OPERATIONS.md#schema-releases).
+- An account may keep two unpaid holds and waiting entries per train, counted together. Further new commands return `409 account_limit`. Replays are exempt, and a waitlist offer replaces its waiting entry. A new account starts with a fresh allowance, so public sales still need a waiting room and sign-up controls.
+- Each client address may send 120 requests per second to the search, booking and queue route groups of an API instance, with at most 4, 8 and 4 unfinished at once. Sign-in allows 30 per minute. Request bodies are limited to 64 KB and 10 seconds, and are received before a request takes a shared slot.
 
 ## Verification
 

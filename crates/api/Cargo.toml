@@ -17,6 +17,9 @@ tracing-subscriber.workspace = true
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
+argon2 = { version = "0.5", features = ["std"] }
+tower-http = { version = "0.6", features = ["fs"] }
 rdkafka = { version = "0.40", features = ["cmake-build"] }
 redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager"] }
 async-stream = "0.3"
@@ -26,6 +29,8 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 tracing-opentelemetry = { version = "0.34", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+moka = { version = "0.12", default-features = false, features = ["future"] }
+flate2 = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

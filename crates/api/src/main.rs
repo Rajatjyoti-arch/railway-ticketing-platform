@@ -1,12 +1,14 @@
 mod demo;
 use railway_api::{
-    MIGRATOR,
     availability::{self, AvailabilityCache},
     events::{Projector, Relay, WorkerError},
     http,
+    payment_provider::{MockProvider, Provider},
     reservation::Reservations,
+    schema,
+    traffic::{AddressSource, TrustedProxy},
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{net::SocketAddr, time::Duration};
 
 #[tokio::main]
@@ -38,16 +40,35 @@ async fn main() -> Result<(), WorkerError> {
         };
         return tokio::select! { result = consume => result, _ = shutdown() => Ok(()) };
     }
-    let database_url = std::env::var("DATABASE_URL")?;
+    // Without a URL, use PGHOST, PGUSER, PGPASSWORD and the other standard variables,
+    // so a stored password never has to be pasted into an address.
+    let database: PgConnectOptions = match std::env::var("DATABASE_URL") {
+        Ok(url) => url.parse()?,
+        Err(_) if std::env::var_os("PGHOST").is_some() => PgConnectOptions::new(),
+        Err(_) => return Err("set DATABASE_URL, or PGHOST and its related variables".into()),
+    };
+    if args == ["migrate"] {
+        return schema::apply(&database).await;
+    }
+    // Deployments apply schema changes once with `migrate`. Local runs stay one step.
+    let auto_migrate = match std::env::var("AUTO_MIGRATE").as_deref() {
+        Ok("true") | Err(std::env::VarError::NotPresent) => true,
+        Ok("false") => false,
+        _ => return Err("AUTO_MIGRATE must be true or false".into()),
+    };
     let sandbox = args == ["demo"];
     if sandbox {
         let address: SocketAddr = std::env::var("BIND_ADDR")
             .unwrap_or_else(|_| "127.0.0.1:8080".into())
             .parse()?;
-        demo::validate(address, &database_url)?;
+        demo::validate(address, &database)?;
     }
-    let pool = database_pool(12).connect(&database_url).await?;
-    MIGRATOR.run(&pool).await?;
+    let pool = database_pool(12).connect_with(database.clone()).await?;
+    if auto_migrate {
+        schema::apply(&database).await?;
+    } else {
+        schema::verify(&pool).await?;
+    }
     if args == ["publish-outbox"] {
         let relay = Relay::new(pool, &std::env::var("KAFKA_BROKERS")?, topic)?;
         let publish = async {
@@ -93,6 +114,24 @@ async fn main() -> Result<(), WorkerError> {
             .map_err(|error| format!("Tatkal eligibility failed: {error:?}"))?;
         return Ok(());
     }
+    if let [command, email] = &args[..]
+        && (command == "revoke-admin" || command == "release-email")
+    {
+        let result = if command == "revoke-admin" {
+            railway_api::accounts::revoke_admin(&pool, email).await
+        } else {
+            railway_api::accounts::release_email(&pool, email).await
+        };
+        return result.map_err(|error| format!("{command} failed: {error:?}").into());
+    }
+    if let [command, email, account] = &args[..]
+        && command == "grant-admin"
+    {
+        railway_api::accounts::grant_admin(&pool, email, account.parse()?)
+            .await
+            .map_err(|error| format!("admin grant failed: {error:?}"))?;
+        return Ok(());
+    }
     if let [command, run, class, from, to, seats @ ..] = &args[..]
         && command == "configure-tatkal"
     {
@@ -127,7 +166,7 @@ async fn main() -> Result<(), WorkerError> {
     }
     if !args.is_empty() && !sandbox {
         return Err(
-            "usage: railway-api [demo | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
+            "usage: railway-api [demo | migrate | issue-session OWNER_UUID | enable-sale RUN_UUID GRANTS_PER_SECOND CAPACITY [OPENS_AT_RFC3339] | configure-tatkal RUN CLASS FROM TO SEAT... | allow-tatkal OWNER_UUID | grant-admin EMAIL ACCOUNT_ID | revoke-admin EMAIL | release-email EMAIL | chart-tatkal RUN CLASS | publish-outbox | project-availability]"
                 .into(),
         );
     }
@@ -142,6 +181,22 @@ async fn main() -> Result<(), WorkerError> {
         Ok("capture") | Err(std::env::VarError::NotPresent) => false,
         _ => return Err("MOCK_PAYMENT_OUTCOME must be capture or decline".into()),
     };
+    let stripe = match std::env::var("PAYMENT_PROVIDER").as_deref() {
+        Ok("simulated") | Err(std::env::VarError::NotPresent) => None,
+        Ok("stripe") if sandbox => return Err("the demo uses simulated payments".into()),
+        Ok("stripe") => {
+            let settings = railway_api::stripe::Settings {
+                secret_key: std::env::var("STRIPE_SECRET_KEY")?,
+                publishable_key: std::env::var("STRIPE_PUBLISHABLE_KEY")?,
+                webhook_secret: std::env::var("STRIPE_WEBHOOK_SECRET")?,
+                allow_live: std::env::var("STRIPE_ALLOW_LIVE").as_deref() == Ok("true"),
+                api_base: std::env::var("STRIPE_API_BASE").ok(),
+            };
+            let provider = railway_api::stripe::StripeProvider::new(pool.clone(), settings)?;
+            Some(std::sync::Arc::new(provider))
+        }
+        _ => return Err("PAYMENT_PROVIDER must be simulated or stripe".into()),
+    };
     let max_streams = std::env::var("QUEUE_MAX_STREAMS")
         .unwrap_or_else(|_| "128".into())
         .parse()?;
@@ -150,30 +205,83 @@ async fn main() -> Result<(), WorkerError> {
         .parse()?;
     let streams =
         railway_api::queue_stream::QueueStreams::new(max_streams, Duration::from_secs(max_age))?;
-    let trusted_proxy = std::env::var("TRUSTED_PROXY_IP")
-        .ok()
-        .map(|address| address.parse())
-        .transpose()?;
-    let queue_pool = database_pool(5).connect(&database_url).await?;
-    let service = Reservations::new(pool.clone(), 120).expect("valid configured hold lifetime");
+    let address_source = match std::env::var("CLIENT_ADDRESS_HEADER").as_deref() {
+        Ok("x-real-ip") | Err(std::env::VarError::NotPresent) => AddressSource::RealIp,
+        Ok("cloudfront-viewer-address") => AddressSource::CloudFront,
+        _ => {
+            return Err(
+                "CLIENT_ADDRESS_HEADER must be x-real-ip or cloudfront-viewer-address".into(),
+            );
+        }
+    };
+    let trusted_proxy = match std::env::var("TRUSTED_PROXY_IP") {
+        Ok(network) => Some(
+            TrustedProxy::new(&network, address_source)
+                .ok_or("TRUSTED_PROXY_IP must be an address or a network such as 10.0.0.0/16")?,
+        ),
+        Err(_) => None,
+    };
+    let events_published = match std::env::var("EVENT_PIPELINE").as_deref() {
+        Ok("kafka") | Err(std::env::VarError::NotPresent) => true,
+        Ok("off") => false,
+        _ => return Err("EVENT_PIPELINE must be kafka or off".into()),
+    };
+    let queue_pool = database_pool(5).connect_with(database).await?;
+    let hold_seconds = std::env::var("HOLD_SECONDS")
+        .unwrap_or_else(|_| "300".into())
+        .parse()?;
+    let require_travellers = match std::env::var("REQUIRE_TRAVELLERS").as_deref() {
+        Ok("true") | Err(std::env::VarError::NotPresent) => true,
+        Ok("false") => false,
+        _ => return Err("REQUIRE_TRAVELLERS must be true or false".into()),
+    };
+    let railway_waitlist = match std::env::var("WAITLIST_RULES").as_deref() {
+        Ok("railway") | Err(std::env::VarError::NotPresent) => true,
+        Ok("whole-groups") => false,
+        _ => return Err("WAITLIST_RULES must be railway or whole-groups".into()),
+    };
+    let service = Reservations::new(pool.clone(), hold_seconds)
+        .map_err(|_| "HOLD_SECONDS must be between 1 and 600")?
+        .require_travellers(require_travellers)
+        .railway_waitlist(railway_waitlist);
+    let service = match &stripe {
+        Some(stripe) => service.with_stripe(stripe.clone()),
+        None => service,
+    };
     let sweeper = service.clone();
     let expiry = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if let Err(error) = sweeper.promote_waiters().await {
-                tracing::error!(?error, "waitlist promotion failed");
-            }
+            // Expire first, so freed seats reach the waitlist in the same pass.
             match sweeper.expire_due().await {
                 Ok(count) if count > 0 => tracing::info!(count, "holds expired"),
                 Err(error) => tracing::error!(?error, "expiry pass failed"),
                 _ => {}
             }
+            if let Err(error) = sweeper.promote_waiters().await {
+                tracing::error!(?error, "waitlist promotion failed");
+            }
+        }
+    });
+    let cleanup_pool = pool.clone();
+    let cleanup = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            match railway_api::maintenance::purge(&cleanup_pool, events_published).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "expired records removed"),
+                Err(error) => tracing::error!(%error, "cleanup failed"),
+            }
         }
     });
     let payments = service.clone();
-    let payment_provider = railway_api::payment_provider::MockProvider::new(pool.clone(), decline);
+    let payment_provider = match &stripe {
+        Some(stripe) => Provider::Stripe(stripe.clone()),
+        None => Provider::Simulated(MockProvider::new(pool.clone(), decline)),
+    };
     let worker = tokio::spawn(async move {
         loop {
             match payments.payment_tick(&payment_provider).await {
@@ -221,6 +329,12 @@ async fn main() -> Result<(), WorkerError> {
             }
         }
     });
+    let reads = availability::router(pool.clone(), cache)
+        .merge(railway_api::search::router(pool.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            std::sync::Arc::new(railway_api::traffic::PeerLimits::new(trusted_proxy).concurrent(4)),
+            railway_api::traffic::limit_peer,
+        ));
     let app = http::router(
         service,
         webhook_key,
@@ -228,15 +342,26 @@ async fn main() -> Result<(), WorkerError> {
         queue_pool.clone(),
         trusted_proxy,
     )
-    .merge(availability::router(pool.clone(), cache));
-    let app =
-        railway_api::metrics::instrument(app.merge(railway_api::search::router(pool.clone())));
+    .merge(reads);
+    let app = railway_api::metrics::instrument(app.merge(railway_api::web::config(
+        sandbox,
+        hold_seconds,
+        stripe.as_ref().map(|s| s.publishable_key()),
+    )));
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
         eprintln!("Passenger demo ready at http://{address} (synthetic data, mock payments)");
         app
     } else {
         app
+    };
+    let site = std::env::var_os("WEB_DIR").or_else(|| sandbox.then(|| "web/dist".into()));
+    let app = match site {
+        Some(directory) => app.merge(railway_api::web::site(
+            directory.as_ref(),
+            stripe.is_some(),
+        )?),
+        None => app,
     };
     let result = axum::serve(
         listener,
@@ -247,6 +372,8 @@ async fn main() -> Result<(), WorkerError> {
         streams.stop();
     })
     .await;
+    cleanup.abort();
+    let _ = cleanup.await;
     backlog_sampler.abort();
     let _ = backlog_sampler.await;
     notifications.abort();

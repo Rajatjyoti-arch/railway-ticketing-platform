@@ -4,6 +4,12 @@
 
 Schedule a maintenance window for this upgrade. Drain and stop old API and relay processes before applying the new schema. Old dispatchers ignore class-specific queue rules and old payment workers ignore payment leases. Start a single new process to apply the migrations, then bring up the other replicas and verify queue status, hold expiry and payment reconciliation before opening admission. On a large database, rehearse the deadline backfill and index creation on a restored copy to measure the write pause.
 
+## Schema releases
+
+`railway-api migrate` applies pending migrations on its own connection. It has no statement timeout, so long index builds can finish, and it gives up after waiting 30 seconds for a lock. Repeating it is safe. With `AUTO_MIGRATE=false`, the API, relay and operator commands refuse to start when the database lacks one of their migrations or a checksum differs. The Kubernetes manifests set this and run `migrate` in an API init container.
+
+A binary accepts a database that is **newer** than itself, so the previous image can restart after a rollback. This is only safe when each migration keeps the previous release working. Add columns and indexes first, and remove or rename things one release later. The release before migration 0020 charges a flat ₹100 per passenger, so stop new sales before rolling back past it. Migrations 0014 and 0015 do not meet this rule and still need the maintenance window above.
+
 ## Writer readiness and deployment
 
 `GET /health/live` checks the process. `GET /health/ready` returns 503 if pool acquisition and the database query exceed 500 ms, PostgreSQL is in recovery or the transaction is read-only. A saturation failure can remove capacity during a spike. Check pool pressure, active requests and rejection rate before scaling further. A writable connection alone cannot prove a previous writer has been fenced. Use the [writer recovery procedure](RECOVERY.md).
@@ -184,4 +190,6 @@ A separate local broker-stop drill confirmed a paid booking with Kafka offline. 
 
 Run `python3 bench/tls_edge.py --connections 1024` with PostgreSQL, NGINX, OpenSSL and the release binary available locally. Set `NGINX_BIN` to pass a specific binary. The harness starts two API processes and an NGINX TLS listener bound to loopback, trusts a temporary certificate in its clients, and creates a disposable PostgreSQL schema. It holds streams open through the proxy timeout, kills one API replica, and checks queue tickets, grant uniqueness and paid booking completion on the surviving replica. Use `--socket-peer-only` to measure aggregation under the default per-socket-peer rate limit.
 
-`TRUSTED_PROXY_IP` enables the waiting-room limiter to read a single `X-Real-IP` value from one configured socket peer. The proxy must overwrite that header with its observed client address. Keep the API listener behind that trusted peer and use network isolation to protect the trust boundary. Direct traffic from any other peer uses its transport address. An invalid, missing or repeated address from the configured proxy receives HTTP 400.
+`TRUSTED_PROXY_IP` accepts one address or a network such as `10.0.0.0/16`. Set `CLIENT_ADDRESS_HEADER=cloudfront-viewer-address` behind CloudFront. The default is `x-real-ip`.
+
+`TRUSTED_PROXY_IP` enables the per-client limiters on queue, booking, search and availability routes to read a single `X-Real-IP` value from one configured socket peer. The proxy must overwrite that header with its observed client address. Keep the API listener behind that trusted peer and use network isolation to protect the trust boundary. Direct traffic from any other peer uses its transport address. An invalid, missing or repeated address from the configured proxy receives HTTP 400.

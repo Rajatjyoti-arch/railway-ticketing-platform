@@ -7,6 +7,9 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use uuid::Uuid;
 
+/// Enough for a few tabs. One account must not use up every stream.
+const STREAMS_PER_ACCOUNT: usize = 4;
+
 type SubscriberKey = (Uuid, Uuid);
 type Subscribers = HashMap<SubscriberKey, watch::Sender<()>>;
 
@@ -43,12 +46,18 @@ impl QueueStreams {
     }
 
     pub(crate) fn subscribe(&self, run: Uuid, owner: Uuid) -> Option<Subscription> {
-        let permit = self.slots.clone().try_acquire_owned().ok()?;
         let key = (run, owner);
-        let updates = self
-            .subscribers
-            .lock()
-            .expect("queue subscribers")
+        let mut subscribers = self.subscribers.lock().expect("queue subscribers");
+        let open: usize = subscribers
+            .iter()
+            .filter(|((_, id), _)| *id == owner)
+            .map(|(_, sender)| sender.receiver_count())
+            .sum();
+        if open >= STREAMS_PER_ACCOUNT {
+            return None;
+        }
+        let permit = self.slots.clone().try_acquire_owned().ok()?;
+        let updates = subscribers
             .entry(key)
             .or_insert_with(|| watch::channel(()).0)
             .subscribe();
@@ -148,6 +157,19 @@ impl Drop for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_account_cannot_use_every_stream() {
+        let streams = QueueStreams::default();
+        let owner = Uuid::new_v4();
+        let open: Vec<_> = (0..STREAMS_PER_ACCOUNT)
+            .map(|_| streams.subscribe(Uuid::new_v4(), owner).unwrap())
+            .collect();
+        assert!(streams.subscribe(Uuid::new_v4(), owner).is_none());
+        assert!(streams.subscribe(Uuid::new_v4(), Uuid::new_v4()).is_some());
+        drop(open);
+        assert!(streams.subscribe(Uuid::new_v4(), owner).is_some());
+    }
 
     #[tokio::test]
     async fn drops_only_the_final_subscriber_and_returns_capacity() {

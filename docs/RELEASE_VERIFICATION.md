@@ -1,5 +1,7 @@
 # Local release verification · 13 December 2026
 
+> **Record of the 13 December 2026 release.** Accounts, the passenger site, card payment code, AWS files and the national timetable came later. See the [launch plan](LAUNCH_PLAN.md) for the current status.
+
 **Decision.** Ready for a local demonstration and further staging work. The release uses a synthetic timetable, guest identities and mock payments. No hosted service or independent-host failure tolerance is claimed.
 
 The [improvement plan](IMPROVEMENTS.md) records the hypotheses and acceptance checks. The [tested revision](https://github.com/Rajatjyoti-arch/railway-ticketing-platform/commit/3cd86e90257af263ac437e806a8c3b0bde115336) includes the final query, stricter benchmark and browser recovery tests.

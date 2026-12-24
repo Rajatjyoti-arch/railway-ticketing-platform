@@ -1,5 +1,7 @@
 # Launch checklist
 
+> **Record of the 13 December 2026 release.** Accounts, the passenger site, card payment code, AWS files and the national timetable came later. See the [launch plan](LAUNCH_PLAN.md) for the current status.
+
 This is the acceptance checklist for the railway ticketing project. Each row records the current evidence and the work required in its owning phase. The [verified local release](RELEASE_VERIFICATION.md) includes the backend and a loopback passenger demo. The public frontend, real sign-in and payments, hosted infrastructure and independent physical hosts remain later phases. Mark an item verified when its acceptance check passes in the intended environment. Some technologies are alternatives or depend on a feature being present.
 
 ## 1. SEO, performance and launch
@@ -16,7 +18,7 @@ The local demo serves a prebuilt page, a custom 404, an SVG icon and a sized tra
 
 ## 2. UI, UX and conversion
 
-The local [passenger app](../crates/api/web/) supports search, live waiting-room grants, timed holds, checkout, refund status and waitlist offers. The [browser regression](../scripts/browser/smoke.cjs) checks keyboard cancellation, mobile layout, quota validation, interrupted requests and accessibility. Complete remaining checks on the public client.
+The local [passenger app](../web/) supports search, live waiting-room grants, timed holds, checkout, refund status and waitlist offers. The [browser regression](../scripts/browser/smoke.cjs) checks keyboard cancellation, mobile layout, quota validation, interrupted requests and accessibility. Complete remaining checks on the public client.
 
 | Area | Acceptance check |
 |---|---|

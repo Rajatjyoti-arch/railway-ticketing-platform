@@ -56,6 +56,9 @@ pub struct Booking {
     pub seat_numbers: Vec<i32>,
     pub shared_berth: bool,
     pub rac_places: serde_json::Value,
+    pub fare_minor: Option<i64>,
+    pub pnr: Option<String>,
+    pub travellers: serde_json::Value,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,14 @@ pub enum Error {
     QuotaClosed,
     BookingClosed,
     CancellationClosed,
+    AccountLimit,
+    TravellersRequired,
+    TrainExists,
+    FareUnavailable,
+    EmailTaken,
+    LoginFailed,
+    SignInBusy,
+    AdminOnly,
     QuotaIneligible,
     ProofRequired,
     AdmissionRequired,
@@ -84,10 +95,20 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+const EXPIRY_BATCH: usize = 100;
+
+/// Unpaid holds and waiting entries one account may keep per train, counted together.
+/// A waitlist offer turns one into the other, so it cannot add to the total.
+pub const ACCOUNT_LIMIT: i64 = 2;
+
 #[derive(Clone)]
 pub struct Reservations {
     pool: PgPool,
     hold_seconds: i32,
+    pub(crate) account_limit: i64,
+    pub(crate) railway_waitlist: bool,
+    pub(crate) require_travellers: bool,
+    pub(crate) stripe: Option<std::sync::Arc<crate::stripe::StripeProvider>>,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
 }
 
@@ -101,8 +122,35 @@ impl Reservations {
         Ok(Self {
             pool,
             hold_seconds,
+            account_limit: ACCOUNT_LIMIT,
+            railway_waitlist: false,
+            require_travellers: false,
+            stripe: None,
             provider_breaker: Default::default(),
         })
+    }
+
+    pub fn with_account_limit(mut self, limit: i64) -> Self {
+        self.account_limit = limit;
+        self
+    }
+
+    /// Limit the waiting list and fill groups in part, as Indian Railways does.
+    /// Otherwise a waiting group gets all its seats together, however long that takes.
+    pub fn railway_waitlist(mut self, enabled: bool) -> Self {
+        self.railway_waitlist = enabled;
+        self
+    }
+
+    /// Refuse checkout until every passenger has a name and age.
+    pub fn require_travellers(mut self, required: bool) -> Self {
+        self.require_travellers = required;
+        self
+    }
+
+    pub fn with_stripe(mut self, stripe: std::sync::Arc<crate::stripe::StripeProvider>) -> Self {
+        self.stripe = Some(stripe);
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -149,7 +197,9 @@ impl Reservations {
             ));
         }
         let payload = serde_json::to_value(&request).expect("HoldRequest is serializable");
-        for _ in 0..4 {
+        let mut tries = 0;
+        while tries < 4 {
+            tries += 1;
             let mut tx = self.pool.begin().await?;
             sqlx::query("SET LOCAL lock_timeout = '2s'")
                 .execute(&mut *tx)
@@ -162,7 +212,13 @@ impl Reservations {
                     .bind(request.run_id)
                     .fetch_optional(&mut *tx)
                     .await?;
-            let stops = stops.ok_or(Error::NotFound)?;
+            let Some(stops) = stops else {
+                // The first booking on a timetabled train creates its coaches.
+                tx.rollback().await?;
+                self.ensure_run(request.run_id).await?;
+                tries -= 1;
+                continue;
+            };
             if request.to_stop >= stops {
                 return Err(Error::Invalid("destination is outside this route"));
             }
@@ -207,6 +263,8 @@ impl Reservations {
             quota::check(&mut tx, owner, &request).await?;
             crate::waitlist::priority(&mut tx, &request, waiter, shared).await?;
             if waiter.is_none() {
+                self.check_allowance(&mut tx, owner, request.run_id, id)
+                    .await?;
                 crate::admission::redeem(&mut tx, &request, owner, grant).await?;
             }
             if !claim_group(&mut tx, id, &request, shared).await? {
@@ -215,17 +273,25 @@ impl Reservations {
                 continue;
             }
             // Set the deadline after claims are acquired, not before contention waits.
-            let updated = sqlx::query(
-                "UPDATE bookings SET expires_at = least(booking_cutoff(run_id,from_stop),
+            let priced: Option<bool> = sqlx::query_scalar(
+                "UPDATE bookings SET
+                    fare_minor=passengers*journey_fare(run_id,from_stop,to_stop,travel_class,quota),
+                    expires_at = least(booking_cutoff(run_id,from_stop),
                     clock_timestamp() + make_interval(secs => $2::double precision))
-                 WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()",
+                 WHERE id=$1 AND booking_cutoff(run_id,from_stop)>clock_timestamp()
+                 RETURNING fare_minor IS NOT NULL AND (NOT $3 OR EXISTS(
+                     SELECT 1 FROM run_stops s WHERE s.run_id=bookings.run_id AND s.distance_km IS NOT NULL))",
             )
             .bind(id)
             .bind(f64::from(self.hold_seconds))
-            .execute(&mut *tx)
+            // The flat simulation price must never be charged to a real card.
+            .bind(self.stripe.is_some())
+            .fetch_optional(&mut *tx)
             .await?;
-            if updated.rows_affected() == 0 {
-                return Err(Error::BookingClosed);
+            match priced {
+                None => return Err(Error::BookingClosed),
+                Some(false) => return Err(Error::FareUnavailable),
+                Some(true) => {}
             }
             if let Some(waiter) = waiter {
                 sqlx::query(
@@ -243,10 +309,52 @@ impl Reservations {
         Err(Error::AllocationBusy)
     }
 
+    /// Refuse a new hold or waiting entry beyond the account's allowance. The lock
+    /// stops parallel requests from each seeing a count below it. Take it before
+    /// claiming any seats.
+    pub(crate) async fn check_allowance(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        run: Uuid,
+        new: Uuid,
+    ) -> Result<(), Error> {
+        let key = (owner.as_u128() ^ run.as_u128().rotate_left(64)) as i64;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(key)
+            .execute(&mut **tx)
+            .await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                     AND state='HELD' AND expires_at>clock_timestamp())
+                  + (SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2 AND id<>$3
+                     AND state='WAITING' AND boarding_deadline>clock_timestamp())",
+        )
+        .bind(owner)
+        .bind(run)
+        .bind(new)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active >= self.account_limit {
+            return Err(Error::AccountLimit);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn ensure_run(&self, run: Uuid) -> Result<(), Error> {
+        let exists: bool = sqlx::query_scalar("SELECT ensure_run($1)")
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await?;
+        if exists { Ok(()) } else { Err(Error::NotFound) }
+    }
+
     pub async fn get(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         sqlx::query_as(
             "SELECT b.id, b.run_id, b.from_stop, b.to_stop, b.passengers, b.state, b.travel_class, b.quota,
-                    b.version, b.expires_at,b.shared_berth,
+                    b.version, b.expires_at,b.shared_berth,b.fare_minor,b.pnr,
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object('name',p.full_name,'age',p.age) ORDER BY p.position)
+                        FROM booking_passengers p WHERE p.booking_id=b.id),'[]'::jsonb) AS travellers,
                     COALESCE((SELECT jsonb_agg(jsonb_build_object('seat_no',s.seat_no,'berth',s.rac_berth,'half',s.rac_half) ORDER BY s.seat_no)
                         FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                         WHERE bs.booking_id=b.id AND b.shared_berth AND s.rac_berth IS NOT NULL),'[]'::jsonb) AS rac_places,
@@ -297,8 +405,8 @@ impl Reservations {
         self.get(owner, id).await
     }
 
-    /// Internal only: the future payment worker must verify payment before calling.
-    /// There is intentionally no public confirmation endpoint.
+    /// Internal only, with no public endpoint. Settlement confirms through
+    /// `reconcile`; this serves tests that need a confirmed booking without a payment.
     pub async fn confirm(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
         let mut tx = self.pool.begin().await?;
         let state: Option<String> = sqlx::query_scalar(
@@ -342,11 +450,25 @@ impl Reservations {
     }
 
     pub async fn expire_due(&self) -> Result<usize, Error> {
+        // A popular sale creates many holds that all end within seconds, so keep
+        // going until none are due instead of returning seats 100 per second.
+        let mut total = 0;
+        loop {
+            let count = self.expire_batch().await?;
+            total += count;
+            if count < EXPIRY_BATCH {
+                return Ok(total);
+            }
+        }
+    }
+
+    async fn expire_batch(&self) -> Result<usize, Error> {
         let mut tx = self.pool.begin().await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM bookings WHERE state = 'HELD' AND expires_at <= statement_timestamp()
-             ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
+             ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED",
         )
+        .bind(EXPIRY_BATCH as i64)
         .fetch_all(&mut *tx)
         .await?;
         for id in &ids {

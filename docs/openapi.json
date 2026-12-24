@@ -10,11 +10,12 @@
   "paths": {
     "/v1/search": {
       "get": {
-        "operationId": "search", "summary": "Find services between two distinct stations on the train's origin date", "security": [],
+        "operationId": "search", "summary": "Find trains that leave a station on a date in India", "security": [],
         "parameters": [
           {"in":"query","name":"from","required":true,"schema":{"$ref":"#/components/schemas/Station"},"example":"NDLS"},
           {"in":"query","name":"to","required":true,"schema":{"$ref":"#/components/schemas/Station"},"example":"HWH"},
-          {"in":"query","name":"origin_date","required":true,"schema":{"type":"string","format":"date"},"example":"2030-01-01"},
+          {"in":"query","name":"origin_date","required":true,"description":"The day passengers board. A train that started a day earlier has an earlier origin_date in the answer.","schema":{"type":"string","format":"date"},"example":"2030-01-01"},
+          {"in":"query","name":"unreserved","description":"List trains without reservations instead.","schema":{"type":"boolean","default":false}},
           {"in":"query","name":"after","description":"Use next_after from the preceding page with the same filters.","schema":{"$ref":"#/components/schemas/Id"}}
         ],
         "responses": {
@@ -23,6 +24,30 @@
         }
       }
     },
+    "/v1/config": {"get": {"operationId":"config","summary":"Read site settings","security":[],"responses":{"200":{"description":"Demo mode, payment mode and hold length.","content":{"application/json":{"schema":{"type":"object","required":["demo","payments","stripe_key","hold_seconds"],"properties":{"demo":{"type":"boolean"},"payments":{"type":"string","enum":["simulated","stripe"]},"stripe_key":{"type":["string","null"],"description":"Stripe publishable key when Stripe is on."},"hold_seconds":{"type":"integer"}}}}}}}}},
+    "/v1/stations": {"get": {"operationId":"stations","summary":"List stations by name","security":[],"responses":{"200":{"description":"At most 10,000 stations.","content":{"application/json":{"schema":{"type":"object","required":["stations"],"properties":{"stations":{"type":"array","items":{"type":"object","required":["code","name"],"properties":{"code":{"$ref":"#/components/schemas/Station"},"name":{"type":"string"},"state":{"type":["string","null"]},"latitude":{"type":["number","null"]},"longitude":{"type":["number","null"]},"trains":{"type":"integer","minimum":0,"description":"Timetabled trains that stop here."}}}}}}}}},"429":{"$ref":"#/components/responses/Limited"},"503":{"description":"Station list unavailable."}}}},
+    "/v1/auth/register": {"post": {"operationId":"register","summary":"Create an account and sign in","security":[],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name","email","password"],"properties":{"name":{"type":"string"},"email":{"type":"string","format":"email"},"password":{"type":"string","minLength":10,"maxLength":128}}}}}},
+      "responses":{"200":{"description":"One-hour bearer session.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SignedIn"}}}},"400":{"$ref":"#/components/responses/BadInput"},"409":{"$ref":"#/components/responses/Conflict"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/auth/login": {"post": {"operationId":"login","summary":"Sign in","description":"After five consecutive failures an account pauses for a minute. Every failure returns the same answer.","security":[],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["email","password"],"properties":{"email":{"type":"string","format":"email"},"password":{"type":"string"}}}}}},
+      "responses":{"200":{"description":"One-hour bearer session.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SignedIn"}}}},"400":{"$ref":"#/components/responses/BadInput"},"401":{"description":"Sign-in failed.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/me": {"get": {"operationId":"me","summary":"Read the signed-in profile","responses":{"200":{"description":"Operator and demo sessions appear as Guest.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Profile"}}}},"401":{"$ref":"#/components/responses/Unauthorized"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/me/password": {"put": {"operationId":"changePassword","summary":"Change the password and end every other session",
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["current","new"],"additionalProperties":false,"properties":{"current":{"type":"string"},"new":{"type":"string","minLength":10,"maxLength":128}}}}}},
+      "responses":{"200":{"description":"A new one-hour bearer session.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SignedIn"}}}},"400":{"$ref":"#/components/responses/BadInput"},"401":{"$ref":"#/components/responses/Unauthorized"},"404":{"$ref":"#/components/responses/Missing"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/bookings/{id}/travellers": {"put": {"operationId":"setTravellers","summary":"Replace passenger names and ages before payment","parameters":[{"$ref":"#/components/parameters/Id"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["travellers"],"properties":{"travellers":{"type":"array","items":{"$ref":"#/components/schemas/Traveller"},"minItems":1,"maxItems":6}}}}}},
+      "responses":{"200":{"$ref":"#/components/responses/Booking"},"400":{"$ref":"#/components/responses/BadInput"},"401":{"$ref":"#/components/responses/Unauthorized"},"404":{"$ref":"#/components/responses/Missing"},"409":{"$ref":"#/components/responses/Conflict"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/admin/overview": {"get": {"operationId":"adminOverview","summary":"Read upcoming train sales and payments needing review","responses":{"200":{"description":"Current totals.","content":{"application/json":{"schema":{"type":"object"}}}},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/admin/trains": {"post": {"operationId":"createTrain","summary":"Publish a dated train","description":"Routes and seats cannot be edited after publishing.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewTrain"}}}},
+      "responses":{"201":{"description":"Created.","content":{"application/json":{"schema":{"type":"object","required":["run_id"],"properties":{"run_id":{"$ref":"#/components/schemas/Id"}}}}}},"400":{"$ref":"#/components/responses/BadInput"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"409":{"$ref":"#/components/responses/Conflict"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/admin/fares": {"get": {"operationId":"adminFares","summary":"Read class prices","responses":{"200":{"description":"Prices by class.","content":{"application/json":{"schema":{"type":"object","propertyNames":{"$ref":"#/components/schemas/Class"},"additionalProperties":{"$ref":"#/components/schemas/Fare"}}}}},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"$ref":"#/components/responses/Limited"},"503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/admin/fares/{class}": {"put": {"operationId":"setFare","summary":"Set a class price for future holds","parameters":[{"in":"path","name":"class","required":true,"schema":{"$ref":"#/components/schemas/Class"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fare"}}}},
+      "responses":{"200":{"description":"Saved price.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fare"}}}},"400":{"$ref":"#/components/responses/BadInput"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
+    "/v1/admin/tatkal-eligibility": {"post": {"operationId":"allowTatkal","summary":"Allow an account to book Tatkal",
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["email","account_id"],"properties":{"email":{"type":"string","format":"email"},"account_id":{"$ref":"#/components/schemas/Id"}}}}}},
+      "responses":{"204":{"description":"Allowed."},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"description":"The account is not an administrator.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"404":{"$ref":"#/components/responses/Missing"},"429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}}}},
     "/v1/runs/{id}/availability": {
       "get": {
         "operationId":"availability", "summary":"Read a potentially stale full-seat count before submitting a hold", "security":[],
@@ -93,7 +118,7 @@
     "/v1/holds": {
       "post": {
         "operationId":"hold", "summary":"Hold the whole group or allocate nothing",
-        "description":"The default hold lasts 120 seconds. Use the same payload, key and grant after a lost response or inventory_busy.",
+        "description":"The default hold lasts 300 seconds. Use the same payload, key and grant after a lost response or inventory_busy.",
         "parameters":[{"$ref":"#/components/parameters/Key"},{"$ref":"#/components/parameters/Grant"}],
         "requestBody":{"$ref":"#/components/requestBodies/Journey"},
         "responses":{
@@ -166,7 +191,7 @@
         "description":"Repeat this call to check settlement. Wait for the booking to become CONFIRMED before treating seats as ticketed.",
         "parameters":[{"$ref":"#/components/parameters/Id"}],
         "responses":{
-          "200":{"description":"Payment attempt in INR minor units.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Payment"}}}},
+          "200":{"description":"Payment attempt in INR minor units. With Stripe, client_secret opens the card form until the customer approves.","content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/Payment"},{"type":"object","properties":{"client_secret":{"type":"string"}}}]}}}},
           "400":{"$ref":"#/components/responses/BadInput"}, "401":{"$ref":"#/components/responses/Unauthorized"}, "404":{"$ref":"#/components/responses/Missing"},
           "409":{"$ref":"#/components/responses/Conflict"}, "429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}
         }
@@ -174,7 +199,11 @@
     },
     "/v1/me/trips": {
       "get": {
-        "operationId":"recentTrips", "summary":"Recover the 20 most recent bookings and 20 active waiters in one snapshot",
+        "operationId":"recentTrips", "summary":"Read 20 bookings, newest first, and 20 active waiters in one snapshot",
+        "parameters":[
+          {"in":"query","name":"before","description":"Pass next_before from the preceding page to read older bookings.","schema":{"$ref":"#/components/schemas/Id"}},
+          {"in":"query","name":"booking","description":"Read only this booking.","schema":{"$ref":"#/components/schemas/Id"}}
+        ],
         "responses":{
           "200":{"description":"Bookings newest first and active waiters by descending ticket.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Trips"}}}},
           "401":{"$ref":"#/components/responses/Unauthorized"}, "429":{"$ref":"#/components/responses/Limited"}, "503":{"$ref":"#/components/responses/Unavailable"}
@@ -190,6 +219,10 @@
         }
       }
     },
+    "/v1/stripe/webhooks": {"post": {"operationId":"stripeEvent","summary":"Receive a signed Stripe event","description":"Present only when Stripe is on. The event wakes the payment worker, which reads the real state from Stripe.","security":[],
+      "parameters":[{"in":"header","name":"Stripe-Signature","required":true,"schema":{"type":"string"}}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object"}}}},
+      "responses":{"204":{"description":"Accepted. Unknown payments are ignored."},"400":{"description":"The signature is missing, wrong or older than five minutes."},"429":{"$ref":"#/components/responses/Limited"},"503":{"$ref":"#/components/responses/Unavailable"}}}},
     "/v1/mock/webhooks": {
       "post": {
         "operationId":"mockCallback", "summary":"Queue a mock ledger lookup when MOCK_WEBHOOK_KEY is configured",
@@ -242,7 +275,7 @@
     "schemas": {
       "Id": {"type":"string","format":"uuid"},
       "Hex": {"type":"string","pattern":"^[a-fA-F0-9]{64}$"},
-      "Station": {"type":"string","pattern":"^[A-Z0-9]{2,8}$"},
+      "Station": {"type":"string","pattern":"^[A-Z0-9]{1,8}$"},
       "Class": {"type":"string","enum":["SL","2S","FC","3E","3A","2A","CC","EC","1A"],"default":"SL"},
       "Quota": {"type":"string","enum":["GENERAL","TATKAL"],"default":"GENERAL"},
       "FromStop": {"type":"integer","minimum":0,"maximum":998},
@@ -251,7 +284,7 @@
       "PaymentState": {"type":"string","enum":["PENDING","PAID","FAILED","REVIEW_REQUIRED","REFUND_PENDING","REFUNDED"]},
       "Journey": {
         "type": "object",
-        "required": ["run_id","from_stop","to_stop","service_code","origin_date","departure_at","destination_at","gated","tatkal_opens"],
+        "required": ["run_id","from_stop","to_stop","service_code","origin_date","departure_at","destination_at","gated","tatkal_opens","service_name","distance_km","fares"],
         "properties": {
           "run_id": {"$ref":"#/components/schemas/Id"},
           "from_stop": {"$ref":"#/components/schemas/FromStop"},
@@ -261,7 +294,33 @@
           "departure_at": {"type":["string","null"],"format":"date-time"},
           "destination_at": {"type":["string","null"],"format":"date-time"},
           "gated": {"type":"boolean"},
-          "tatkal_opens": {"type":"object","propertyNames":{"$ref":"#/components/schemas/Class"},"additionalProperties":{"type":"string","format":"date-time"},"description":"Unreleased Tatkal class opening times covering this journey."}
+          "tatkal_opens": {"type":"object","propertyNames":{"$ref":"#/components/schemas/Class"},"additionalProperties":{"type":"string","format":"date-time"},"description":"Unreleased Tatkal class opening times covering this journey."},
+          "service_name": {"type":["string","null"]},
+          "distance_km": {"type":["integer","null"],"minimum":1},
+          "fares": {"type":"object","propertyNames":{"$ref":"#/components/schemas/Class"},"additionalProperties":{"$ref":"#/components/schemas/ClassPrice"},"description":"Current price per passenger in paise. The hold fixes the group price."}
+        }
+      },
+      "ClassPrice": {"type":"object","required":["GENERAL","TATKAL"],"properties":{"GENERAL":{"type":"integer","minimum":1},"TATKAL":{"type":"integer","minimum":1}}},
+      "Traveller": {"type":"object","required":["name","age"],"properties":{"name":{"type":"string","minLength":2,"maxLength":80},"age":{"type":"integer","minimum":0,"maximum":120}}},
+      "Profile": {"type":"object","required":["account_id","name","email","is_admin"],"properties":{"account_id":{"$ref":"#/components/schemas/Id"},"name":{"type":"string"},"email":{"type":["string","null"]},"is_admin":{"type":"boolean"}}},
+      "SignedIn": {
+        "type":"object","required":["token","profile"],
+        "properties":{"token":{"$ref":"#/components/schemas/Hex"},"profile":{"$ref":"#/components/schemas/Profile"}}
+      },
+      "Fare": {
+        "type":"object","required":["base_minor","per_km_minor","tatkal_percent"],
+        "properties":{"base_minor":{"type":"integer","minimum":0,"maximum":10000000},"per_km_minor":{"type":"integer","minimum":0,"maximum":100000},"tatkal_percent":{"type":"integer","minimum":0,"maximum":200}},
+        "examples":[{"base_minor":5000,"per_km_minor":45,"tatkal_percent":30}]
+      },
+      "NewStop": {"type":"object","required":["station_code","station_name","departure_at","distance_km"],"properties":{"station_code":{"$ref":"#/components/schemas/Station"},"station_name":{"type":"string"},"departure_at":{"type":"string","format":"date-time"},"distance_km":{"type":"integer","minimum":0,"maximum":20000,"description":"Distance from the first stop. Must increase."}}},
+      "NewCoach": {"type":"object","required":["class","seats"],"properties":{"class":{"$ref":"#/components/schemas/Class"},"seats":{"type":"integer","minimum":1,"maximum":2000},"tatkal_seats":{"type":"integer","minimum":0,"maximum":2000}}},
+      "NewTrain": {
+        "type":"object","required":["service_code","service_name","origin_date","stops","coaches"],
+        "properties":{
+          "service_code":{"type":"string","pattern":"^[A-Z0-9]{2,12}$"},"service_name":{"type":"string"},"origin_date":{"type":"string","format":"date"},
+          "stops":{"type":"array","items":{"$ref":"#/components/schemas/NewStop"},"minItems":2,"maxItems":100},
+          "coaches":{"type":"array","items":{"$ref":"#/components/schemas/NewCoach"},"minItems":1,"maxItems":9},
+          "waiting_room":{"type":["object","null"],"required":["grants_per_second","capacity"],"properties":{"grants_per_second":{"type":"integer","minimum":1,"maximum":1000},"capacity":{"type":"integer","minimum":1,"maximum":1000000},"opens_at":{"type":["string","null"],"format":"date-time"}},"description":"Opens the sale through a waiting room from the moment the train is published."}
         }
       },
       "SearchPage": {
@@ -271,16 +330,16 @@
           "journeys": {"type":"array","items":{"$ref":"#/components/schemas/Journey"},"maxItems":50},
           "next_after": {"type":["string","null"],"format":"uuid"}
         },
-        "examples": [{"journeys":[{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"service_code":"DEMO-001","origin_date":"2030-01-01","departure_at":null,"destination_at":null,"gated":false,"tatkal_opens":{}}],"next_after":null}]
+        "examples": [{"journeys":[{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"service_code":"DEMO-001","origin_date":"2030-01-01","departure_at":null,"destination_at":null,"gated":false,"tatkal_opens":{},"service_name":null,"distance_km":null,"fares":{"SL":{"GENERAL":10000,"TATKAL":10000}}}],"next_after":null}]
       },
       "Availability": {
         "type": "object",
-        "required": ["available_seats","as_of"],
+        "required": ["available_seats","waitlist_required","as_of"],
         "properties": {
           "available_seats": {"type":"integer","minimum":0},
-          "as_of": {"type":"string","format":"date-time"}
+          "waitlist_required":{"type":"boolean","description":"Someone is already queued for an overlapping journey. A direct hold is refused even when seats are free, so join the waitlist."}, "as_of": {"type":"string","format":"date-time"}
         },
-        "examples": [{"available_seats":20,"as_of":"2029-12-31T12:00:00Z"}]
+        "examples": [{"available_seats":20,"waitlist_required":false,"as_of":"2029-12-31T12:00:00Z"}]
       },
       "Challenge": {
         "type": "object",
@@ -334,7 +393,7 @@
       },
       "Booking": {
         "type": "object",
-        "required": ["id","run_id","from_stop","to_stop","passengers","class","quota","state","version","expires_at","seat_numbers","shared_berth","rac_places"],
+        "required": ["id","run_id","from_stop","to_stop","passengers","class","quota","state","version","expires_at","seat_numbers","shared_berth","rac_places","fare_minor","pnr","travellers"],
         "properties": {
           "id": {"$ref":"#/components/schemas/Id"},
           "run_id": {"$ref":"#/components/schemas/Id"},
@@ -348,9 +407,12 @@
           "expires_at": {"type":"string","format":"date-time"},
           "seat_numbers": {"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true},
           "shared_berth": {"type":"boolean"},
-          "rac_places": {"type":"array","items":{"$ref":"#/components/schemas/RacPlace"}}
+          "rac_places": {"type":"array","items":{"$ref":"#/components/schemas/RacPlace"}},
+          "fare_minor": {"type":["integer","null"],"minimum":1,"description":"Group price fixed at the hold, in paise. Null on bookings made before pricing."},
+          "pnr": {"type":["string","null"],"pattern":"^[1-9][0-9]{9}$","description":"Assigned at confirmation."},
+          "travellers": {"type":"array","items":{"$ref":"#/components/schemas/Traveller"},"maxItems":6}
         },
-        "examples": [{"id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2,"class":"SL","quota":"GENERAL","state":"HELD","version":1,"expires_at":"2029-12-31T12:02:00Z","seat_numbers":[1,2],"shared_berth":false,"rac_places":[]}]
+        "examples": [{"id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2,"class":"SL","quota":"GENERAL","state":"HELD","version":1,"expires_at":"2029-12-31T12:02:00Z","seat_numbers":[1,2],"shared_berth":false,"rac_places":[],"fare_minor":20000,"pnr":null,"travellers":[{"name":"Asha Rao","age":31},{"name":"Dev Rao","age":4}]}]
       },
       "WaitlistEntry": {
         "type": "object",
@@ -392,7 +454,7 @@
       },
       "TripBooking": {
         "type": "object",
-        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","run_id","state","created_at","expires_at","departure_at","payment","amount_minor","seat_numbers","shared_berth"],
+        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","run_id","state","created_at","expires_at","departure_at","payment","amount_minor","seat_numbers","shared_berth","fare_minor","pnr","service_name","destination_at"],
         "properties": {
           "id": {"$ref":"#/components/schemas/Id"},
           "passengers": {"type":"integer","minimum":1,"maximum":6},
@@ -410,12 +472,16 @@
           "payment": {"anyOf":[{"$ref":"#/components/schemas/PaymentState"},{"type":"null"}]},
           "amount_minor": {"type":["integer","null"],"minimum":1},
           "seat_numbers": {"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true},
-          "shared_berth": {"type":"boolean"}
+          "shared_berth": {"type":"boolean"},
+          "fare_minor": {"type":["integer","null"],"minimum":1},
+          "pnr": {"type":["string","null"]},
+          "service_name": {"type":["string","null"]},
+          "destination_at": {"type":["string","null"],"format":"date-time"}
         }
       },
       "TripWaiter": {
         "type": "object",
-        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","ticket"],
+        "required": ["id","passengers","class","quota","service_code","origin_date","origin","destination","ticket","service_name"],
         "properties": {
           "id": {"$ref":"#/components/schemas/Id"},
           "passengers": {"type":"integer","minimum":1,"maximum":6},
@@ -425,24 +491,26 @@
           "origin_date": {"type":"string","format":"date"},
           "origin": {"type":["string","null"]},
           "destination": {"type":["string","null"]},
-          "ticket": {"type":"integer","minimum":1,"format":"int64"}
+          "ticket": {"type":"integer","minimum":1,"format":"int64"},
+          "service_name": {"type":["string","null"]}
         }
       },
       "Trips": {
         "type": "object",
-        "required": ["bookings","waiting","as_of"],
+        "required": ["bookings","waiting","next_before","as_of"],
         "properties": {
           "bookings": {"type":"array","items":{"$ref":"#/components/schemas/TripBooking"},"maxItems":20},
           "waiting": {"type":"array","items":{"$ref":"#/components/schemas/TripWaiter"},"maxItems":20},
+          "next_before": {"type":["string","null"],"format":"uuid"},
           "as_of": {"type":"string","format":"date-time"}
         },
-        "examples": [{"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"seat_numbers":[1,2],"shared_berth":false}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9}]}]
+        "examples": [{"next_before":null,"as_of":"2029-12-31T12:00:00Z","bookings":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000001","state":"HELD","created_at":"2029-12-31T12:00:00Z","expires_at":"2029-12-31T12:02:00Z","departure_at":null,"payment":null,"amount_minor":null,"seat_numbers":[1,2],"shared_berth":false,"fare_minor":20000,"pnr":null,"service_name":null,"destination_at":null}],"waiting":[{"passengers":2,"class":"SL","quota":"GENERAL","service_code":"DEMO-001","origin_date":"2030-01-01","origin":"NDLS","destination":"HWH","id":"00000000-0000-4000-8000-000000000003","ticket":9,"service_name":null}]}]
       },
       "Error": {
         "type": "object",
         "required": ["code","message"],
         "properties": {
-          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
+          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","travellers_required","train_exists","fare_unavailable","email_taken","login_failed","sign_in_busy","admin_only","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
           "message": {"type":"string"}
         },
         "examples": [{"code":"inventory_busy","message":"retry the original hold using the same idempotency key and admission grant"}]

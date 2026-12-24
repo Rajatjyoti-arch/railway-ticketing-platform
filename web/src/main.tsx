@@ -1,0 +1,61 @@
+import "@fontsource-variable/anybody/standard.css";
+import "@fontsource-variable/hanken-grotesk";
+import { StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { SignIn } from "./account";
+import { Admin } from "./admin";
+import { Book, Recover } from "./book";
+import { NotFound, Search } from "./search";
+import { go, Link, Problem, SiteProvider, usePath, useSite } from "./state";
+import { Trip, TripList } from "./trips";
+import "./style.css";
+
+/* Tell screen readers a field is wrong at the moment it is marked on screen, and not before. */
+const mark = (event: Event) => {
+  const field = event.target;
+  // The station boxes manage their own state.
+  if (!(field instanceof HTMLInputElement) || field.getAttribute("role") === "combobox") return;
+  field.setAttribute("aria-invalid", String(event.type === "invalid" || field.matches(":user-invalid")));
+};
+for (const type of ["focusin", "input", "change", "focusout", "invalid"]) document.addEventListener(type, mark, true);
+
+function Page({ path }: { path: string }) {
+  if (path === "/") return <Search />;
+  if (path === "/book") return <Book />;
+  if (path === "/recover") return <Recover />;
+  if (path === "/trips") return <TripList />;
+  if (path === "/sign-in") return <SignIn />;
+  if (path === "/admin") return <Admin />;
+  const trip = /^\/trip\/([0-9a-f-]{36})$/.exec(path);
+  return trip ? <Trip key={trip[1]} id={trip[1]!} /> : <NotFound />;
+}
+
+function App() {
+  const path = usePath().split("?")[0]!;
+  const { ready, profile, signOut, siteError, reload, config, signOutProblem } = useSite();
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    addEventListener("online", update);
+    addEventListener("offline", update);
+    return () => { removeEventListener("online", update); removeEventListener("offline", update); };
+  }, []);
+  const tab = (href: string, text: string) => <Link href={href} aria-current={path === href ? "page" : undefined}>{text}</Link>;
+  return <>
+    <a className="skip" href="#main">Skip to content</a>
+    <header className="site">
+      <Link href="/" className="brand">Railpass</Link>
+      <nav aria-label="Main">{tab("/", "Find a train")}{tab("/trips", "My trips")}{profile?.is_admin && tab("/admin", "Administration")}
+        {profile ? <button type="button" onClick={() => { void signOut(); go("/"); }} aria-label={`Sign out ${profile.name}`}>Sign out</button> : tab("/sign-in", "Sign in")}</nav>
+    </header>
+    {!online && <p className="offline" role="status">You are offline. Seats and trips will update when you reconnect.</p>}
+    {signOutProblem && <p className="offline" role="alert">You are signed out here, but the server did not confirm it. The session ends by itself within an hour.</p>}
+    <main id="main" tabIndex={-1}>
+      {siteError ? <div className="page narrow"><Problem error={{ message: siteError }}><button type="button" onClick={reload}>Try again</button></Problem></div>
+        : ready && <Page path={path} />}
+    </main>
+    <footer className="site-foot"><p>{config?.demo ? "Demo site with made-up trains and fares." : "Test site. Fares are samples."}{config?.payments === "simulated" && " Payments are simulated."} Times are India time. Not connected to Indian Railways or IRCTC.</p></footer>
+  </>;
+}
+
+createRoot(document.getElementById("root")!).render(<StrictMode><SiteProvider><App /></SiteProvider></StrictMode>);

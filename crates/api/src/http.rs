@@ -4,12 +4,12 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{payments::Payment, sessions};
+use crate::{payments::Checkout, sessions, stripe::Changed};
 use axum::{
     Extension,
     body::Bytes,
@@ -29,7 +29,7 @@ pub fn router(
     webhook_key: Option<Vec<u8>>,
     streams: crate::queue_stream::QueueStreams,
     queue_pool: sqlx::PgPool,
-    trusted_proxy: Option<std::net::IpAddr>,
+    trusted_proxy: Option<crate::traffic::TrustedProxy>,
 ) -> Router {
     let auth = middleware::from_fn_with_state(service.pool().clone(), authenticate);
     let queue = Router::new()
@@ -43,13 +43,16 @@ pub fn router(
             Arc::new(Semaphore::new(8)),
             limit,
         ))
+        .layer(middleware::from_fn(receive_body))
         .layer(middleware::from_fn_with_state(
-            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy)),
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(4)),
             crate::traffic::limit_peer,
         ));
     let protected = Router::new()
         .route("/v1/me/trips", get(crate::trips::recent))
+        .route("/v1/me", get(crate::accounts::me))
         .route("/v1/session", delete(sign_out))
+        .route("/v1/me/password", put(crate::accounts::password_route))
         .route("/v1/holds", post(hold))
         .route("/v1/waitlist", post(join_waitlist))
         .route("/v1/waitlist/{id}", get(waitlist))
@@ -57,7 +60,27 @@ pub fn router(
         .route("/v1/bookings/{id}", get(booking))
         .route("/v1/bookings/{id}/cancel", post(cancel))
         .route("/v1/bookings/{id}/checkout", post(checkout))
+        .route("/v1/bookings/{id}/travellers", put(crate::passengers::put))
+        .merge(
+            crate::admin::routes().route_layer(middleware::from_fn_with_state(
+                service.pool().clone(),
+                crate::accounts::require_admin,
+            )),
+        )
         .route_layer(auth);
+    // Password guessing gets a much smaller allowance than ordinary requests.
+    let sign_in = Router::new()
+        .route("/v1/auth/register", post(crate::accounts::register_route))
+        .route("/v1/auth/login", post(crate::accounts::login_route))
+        .layer(middleware::from_fn(receive_body))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(
+                crate::traffic::PeerLimits::new(trusted_proxy)
+                    .budget(30, 60)
+                    .concurrent(4),
+            ),
+            crate::traffic::limit_peer,
+        ));
     let mut writes = protected;
     if let Some(key) = webhook_key {
         writes = writes.route(
@@ -65,20 +88,52 @@ pub fn router(
             post(callback).layer(Extension(Arc::new(key))),
         );
     }
-    let writes = writes.layer(middleware::from_fn_with_state(
-        Arc::new(Semaphore::new(32)),
-        limit,
-    ));
+    if service.stripe.is_some() {
+        writes = writes.route("/v1/stripe/webhooks", post(stripe_event));
+    }
+    let writes = writes
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Semaphore::new(32)),
+            limit,
+        ))
+        .layer(middleware::from_fn(receive_body))
+        // One client must not occupy the shared slots, signed in or not.
+        .layer(middleware::from_fn_with_state(
+            Arc::new(crate::traffic::PeerLimits::new(trusted_proxy).concurrent(8)),
+            crate::traffic::limit_peer,
+        ));
     Router::new()
         .merge(writes)
+        .merge(sign_in)
         .merge(queue)
         .route("/health/live", get(|| async { "ok" }))
-        .route("/health/ready", get(ready))
+        .merge(Router::new().route("/health/ready", get(ready)).layer(
+            middleware::from_fn_with_state(
+                Arc::new(crate::traffic::PeerLimits::new(None).concurrent(2)),
+                crate::traffic::limit_peer,
+            ),
+        ))
         .with_state(service)
 }
 
+// The largest valid request is a train with 100 stops, at about 20 KB.
+const LARGEST_BODY: usize = 64 * 1024;
+
+/// Receive the whole body before the request takes a shared slot, so a client that
+/// sends slowly delays only itself.
+async fn receive_body(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let received = axum::body::to_bytes(body, LARGEST_BODY);
+    match tokio::time::timeout(Duration::from_secs(10), received).await {
+        Ok(Ok(bytes)) => next.run(Request::from_parts(parts, bytes.into())).await,
+        Ok(Err(_)) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
 async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next) -> Response {
-    let Ok(_permit) = slots.try_acquire_owned() else {
+    // Wait briefly, in order, so someone paying is not refused by a moment's rush.
+    let Some(_permit) = crate::search::turn(&slots).await else {
         tracing::warn!("request concurrency limit reached");
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -92,17 +147,17 @@ async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next
     response
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get("authorization")?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
 async fn authenticate(
     State(pool): State<sqlx::PgPool>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = request
-        .headers()
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .unwrap_or("");
+    let token = bearer(request.headers()).unwrap_or_default();
     let mut response = match sessions::authenticate(&pool, token).await {
         Ok(Some((owner, expires_at))) => {
             request.extensions_mut().insert(owner);
@@ -123,11 +178,7 @@ async fn sign_out(
     State(service): State<Reservations>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let token = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .ok_or(Error::Invalid("missing bearer token"))?;
+    let token = bearer(&headers).ok_or(Error::Invalid("missing bearer token"))?;
     sessions::revoke(service.pool(), token)
         .await
         .map_err(Error::from)?;
@@ -138,8 +189,8 @@ async fn checkout(
     State(service): State<Reservations>,
     Extension(owner): Extension<Uuid>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Payment>, ApiError> {
-    Ok(Json(service.checkout(owner, id).await?))
+) -> Result<Json<Checkout>, ApiError> {
+    Ok(Json(service.open_payment(owner, id).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -168,6 +219,28 @@ async fn callback(
         .enqueue_callback(notice.event_id, notice.attempt_id)
         .await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn stripe_event(
+    State(service): State<Reservations>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let stripe = service.stripe.as_ref().ok_or(Error::NotFound)?;
+    let signature = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp();
+    let Ok(changed) = stripe.changed_payment(signature, &body, now) else {
+        return Ok(StatusCode::BAD_REQUEST);
+    };
+    match changed {
+        Some(Changed::Payment(reference)) => service.wake_payment(&reference).await?,
+        Some(Changed::RefundFailed(reference)) => service.reopen_refund(&reference).await?,
+        None => {}
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ready(State(service): State<Reservations>) -> Response {
@@ -250,6 +323,46 @@ impl IntoResponse for ApiError {
                 "cancellation_closed",
                 "Cancellation has closed at the boarding stop",
             ),
+            Error::AccountLimit => (
+                StatusCode::CONFLICT,
+                "account_limit",
+                "Finish or release your earlier requests first",
+            ),
+            Error::TravellersRequired => (
+                StatusCode::CONFLICT,
+                "travellers_required",
+                "Enter a name and age for every passenger before paying",
+            ),
+            Error::TrainExists => (
+                StatusCode::CONFLICT,
+                "train_exists",
+                "This train number is already published for that date",
+            ),
+            Error::FareUnavailable => (
+                StatusCode::CONFLICT,
+                "fare_unavailable",
+                "This journey has no fare yet, so it cannot be booked",
+            ),
+            Error::EmailTaken => (
+                StatusCode::CONFLICT,
+                "email_taken",
+                "An account already uses this email. Sign in instead",
+            ),
+            Error::LoginFailed => (
+                StatusCode::UNAUTHORIZED,
+                "login_failed",
+                "Email or password is incorrect. After repeated attempts, wait a minute",
+            ),
+            Error::SignInBusy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sign_in_busy",
+                "Sign-in is busy. Try again in a moment",
+            ),
+            Error::AdminOnly => (
+                StatusCode::FORBIDDEN,
+                "admin_only",
+                "This account is not an administrator",
+            ),
             Error::QuotaClosed => (
                 StatusCode::CONFLICT,
                 "quota_closed",
@@ -263,23 +376,23 @@ impl IntoResponse for ApiError {
             Error::QuotaWaitlistFull => (
                 StatusCode::CONFLICT,
                 "quota_waitlist_full",
-                "The quota waitlist has reached its passenger limit",
+                "The waiting list for this class is full",
             ),
             Error::QueueFull => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",
-                "sale registration is full",
+                "The waiting room for this train is full",
             ),
             Error::AdmissionRequired => (
                 StatusCode::FORBIDDEN,
                 "admission_required",
-                "a current admission grant is required",
+                "Your waiting room turn has ended, or this account already booked on this train",
             ),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "resource not found"),
             Error::Unavailable => (
                 StatusCode::CONFLICT,
                 "inventory_unavailable",
-                "no allocation available for this journey",
+                "Not enough seats are left, or other passengers are waiting for them",
             ),
             Error::AllocationBusy => (
                 StatusCode::CONFLICT,
@@ -294,7 +407,7 @@ impl IntoResponse for ApiError {
             Error::TransitionConflict => (
                 StatusCode::CONFLICT,
                 "state_conflict",
-                "booking can no longer transition",
+                "This booking can no longer be changed",
             ),
             Error::PaymentProvider(error) => {
                 tracing::error!(?error, "payment provider unavailable");
@@ -364,12 +477,7 @@ async fn queue_events(
     let Some(mut updates) = streams.subscribe(run, owner) else {
         return Ok((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response());
     };
-    let token = headers
-        .get("authorization")
-        .and_then(|header| header.to_str().ok())
-        .and_then(|header| header.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .to_owned();
+    let token = bearer(&headers).unwrap_or_default().to_owned();
     let mut shutdown = streams.shutdown();
     let mut current = crate::admission::status(&pool, run, owner).await?;
     let session_remaining = (expires_at - chrono::Utc::now())
@@ -459,4 +567,35 @@ async fn withdraw(
 struct WaitOptions {
     #[serde(default)]
     accept_rac: bool,
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn answers(work: Duration, visitors: usize) -> Vec<StatusCode> {
+        let app = Router::new()
+            .route("/", get(move || tokio::time::sleep(work)))
+            .layer(middleware::from_fn_with_state(
+                Arc::new(Semaphore::new(1)),
+                limit,
+            ));
+        let send = (0..visitors).map(|_| {
+            let request = Request::get("/").body(Body::empty()).unwrap();
+            app.clone().oneshot(request)
+        });
+        let answers = futures_util::future::join_all(send).await;
+        answers.into_iter().map(|a| a.unwrap().status()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_short_rush_waits_for_a_slot_and_a_long_one_is_refused() {
+        let short = answers(Duration::from_millis(50), 6).await;
+        assert!(short.iter().all(|status| *status == StatusCode::OK));
+        let long = answers(Duration::from_secs(1), 3).await;
+        let refused = |s: &&StatusCode| **s == StatusCode::TOO_MANY_REQUESTS;
+        assert_eq!(long.iter().filter(refused).count(), 2);
+    }
 }

@@ -4,7 +4,7 @@ Use the [project README](../README.md) for the short booking demo. This guide co
 
 ## Passenger demo
 
-On Linux, use Python 3, Cargo, the build prerequisites below and native PostgreSQL 17 server tools on PATH. If needed, run `export PATH="$(pg_config --bindir):$PATH"`. The demo runs as an ordinary user. The API serves embedded HTML, CSS, SVG and JavaScript. No Node build is needed to use it.
+On Linux, use Python 3, Cargo, the build prerequisites below and native PostgreSQL 17 server tools on PATH. If needed, run `export PATH="$(pg_config --bindir):$PATH"`. The demo runs as an ordinary user. The launcher also needs Node.js 22 with npm, and builds the React site in `web/`. Set `RAILWAY_WEB_DIR` to a finished build to skip that step.
 
 ```sh
 python3 scripts/demo-local.py --port 18053
@@ -12,9 +12,84 @@ python3 scripts/demo-local.py --port 18053
 
 Open [Railpass on port 18053](http://127.0.0.1:18053/). The launcher starts a private temporary PostgreSQL cluster on a Unix socket. Ctrl+C stops both processes and discards those fixtures. It ignores an inherited database or Redis URL. Set `RAILWAY_BIN` only when using a known prebuilt binary.
 
-For an existing **disposable local** PostgreSQL database, use `cargo run --locked -p railway-api -- demo` with the local DATABASE_URL. This alternative persists demo rows. It seeds three services in each direction for the next seven origin dates, inserting inventory only for new runs. Restart to extend the window. Use a separate database for real data. Default API mode excludes both the web routes and the guest issuer.
+For an existing **disposable local** PostgreSQL database, run `npm ci && npm run build` in `web/`, then `cargo run --locked -p railway-api -- demo` from the repository root with the local DATABASE_URL. This alternative persists demo rows. It seeds three services in each direction for the next seven origin dates, inserting inventory only for new runs. Restart to extend the window. Use a separate database for real data. Default API mode excludes the guest issuer, and serves the site only when `WEB_DIR` names a build.
 
-The demo uses a random one-hour guest bearer session in this tab’s session storage. Every guest is locally eligible for Tatkal and fares are simulated at ₹100 per passenger. No personal or card details are collected. Ending a session discards access to its trips. To exercise a waitlist, hold all six General Sleeper seats on Sunset Rajdhani. In a separate private window, join the waitlist for the same trip. Release the first hold, then open My trips in the second window to see the new offer.
+For frontend work, keep the API running on port 8080 and run `npm run dev` in `web/`.
+
+Create an account or continue as a guest. Both use a one-hour bearer session in this tab’s session storage. Guests are eligible for Tatkal, and signing out discards access to their trips. New accounts need `allow-tatkal` or an administrator. Fares are samples based on class and distance, and no card details are collected. To exercise a waitlist, hold all six General Sleeper seats on Sunset Rajdhani. In a separate private window, join the waitlist for the same trip. Release the first hold, then open My trips in the second window to see the new offer.
+
+### Accounts and administration
+
+Grant the first administrator from the command line after they create an account. Because addresses are not verified, the command also needs the account ID shown in their My trips page. The Administration page then publishes trains, sets fares and allows Tatkal booking. Each change is recorded in `admin_actions`.
+
+```sh
+cargo run --locked -p railway-api -- grant-admin you@example.com ACCOUNT_ID
+```
+
+`revoke-admin you@example.com` removes the role and signs that account out everywhere. `release-email someone@example.com` frees an address that a stranger registered.
+
+There is no email service yet, so addresses are not verified and a forgotten password cannot be reset by the passenger.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
+| `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
+| `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
+| `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
+| `WEB_DIR` | unset | Serve a built site from this directory |
+| `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
+| `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
+
+### Shared answers
+
+Each server keeps the answer to a search for five seconds and the station list for a minute, so many visitors asking the same thing cost one database read. Browsers also keep the station list for a minute. A newly published train or price can take that long to appear in search. Seat counts and bookings never use these copies.
+
+### Run the API with Compose
+
+For persistent local data, use Docker Compose or Podman Compose, curl and Python 3. From the repository root, start PostgreSQL.
+
+```sh
+podman-compose up -d postgres
+podman-compose ps
+```
+
+With Docker Compose, use `docker compose` in place of `podman-compose`. Once PostgreSQL is healthy, start the API. By default it applies the migrations at startup.
+
+```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
+cargo run --locked -p railway-api
+```
+
+### Book two seats with curl
+
+Open a second terminal in the repository root. Wait for readiness before seeding the demo train.
+
+```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
+API=http://127.0.0.1:8080
+curl --fail --silent --show-error "$API/health/ready"
+podman-compose exec -T postgres psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
+
+TOKEN=$(target/debug/railway-api issue-session 00000000-0000-4000-8000-000000000002)
+BOOKING_ID=$(
+  curl --fail-with-body --silent --show-error "$API/v1/holds" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Idempotency-Key: demo-$(date +%s)" \
+    -H 'Content-Type: application/json' \
+    -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}' |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+)
+
+curl --fail-with-body --silent --show-error -X PUT "$API/v1/bookings/$BOOKING_ID/travellers" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"travellers":[{"name":"Asha Rao","age":31},{"name":"Dev Rao","age":4}]}' > /dev/null
+
+curl --fail-with-body --silent --show-error -X POST \
+  -H "Authorization: Bearer $TOKEN" "$API/v1/bookings/$BOOKING_ID/checkout" |
+  python3 -m json.tool
+```
+
+Repeat the checkout request to read the same payment attempt. The worker advances it to `PAID`. Fetch `GET /v1/bookings/$BOOKING_ID` with the same bearer token to see the `CONFIRMED` booking and its seat numbers. The hold covers three route segments for each passenger.
 
 ### Browser regression
 
@@ -27,7 +102,7 @@ npm test --prefix scripts/browser
 python3 scripts/check-contract.py
 ```
 
-Set `CHROME_BIN` to an existing Chromium executable to skip the browser download. See [the HTTP contract](openapi.json) for requests, responses and error examples. The contract excludes the local-only guest issuer.
+Set `RAILWAY_BIN` and the demo’s `DATABASE_URL` to include the administration checks. Set `CHROME_BIN` to an existing Chromium executable to skip the browser download. See [the HTTP contract](openapi.json) for requests, responses and error examples. The contract excludes the local-only guest issuer.
 
 ## Requirements for Compose
 
@@ -189,7 +264,7 @@ Search accepts uppercase station codes and the train's origin date. Results cont
 curl 'http://127.0.0.1:8080/v1/search?from=NDLS&to=HWH&origin_date=2030-01-01'
 ```
 
-A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service can offer the entire group a normal hold. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
+A passenger can POST the hold payload to `/v1/waitlist` with a bearer session, an idempotency key and, for a gated run, the admission grant. The service offers a group the seats that are free as a normal hold, and the rest of the group keeps its place as a separate waiting entry. The list accepts up to 60% of a class's berths in AC classes and 30% in others, and at least 12 passengers. With `WAITLIST_RULES=whole-groups` it offers only entire groups. The owner reads `GET /v1/waitlist/{id}` to find the booking and checks out through its normal endpoint. Withdraw a pending entry with `POST /v1/waitlist/{id}/cancel`. Once an offer exists, cancel its booking.
 
 Add `?accept_rac=true` to the waitlist request to accept a shared berth in the demo's dedicated RAC coach. Each RAC berth has two separately claimable places per route segment. `shared_berth` and `rac_places` in the booking identify the accommodation. The demo charges the same fixed fare. An upgrade atomically acquires full seats and releases shared claims, preserves the booking, payment and original deadline, and emits one versioned event. For overlapping journeys, older eligible entries take precedence for their resource type. Disjoint trips may proceed. Head-of-line blocking of smaller groups is an explicit fairness choice.
 

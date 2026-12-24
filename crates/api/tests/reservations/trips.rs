@@ -313,3 +313,60 @@ async fn search_reports_overnight_times_gate_and_only_applicable_tatkal_windows(
     assert_eq!(journey("BBB").await["tatkal_opens"], json!({}));
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn an_old_ticket_stays_reachable_behind_many_newer_bookings() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let app = router(&f, QueueStreams::default());
+    let token = sessions::issue(pool, f.owner).await.unwrap();
+    let rival = sessions::issue(pool, Uuid::new_v4()).await.unwrap();
+    let ticket = f
+        .service
+        .hold(f.owner, "ticket", f.request(0, 1, 1))
+        .await
+        .unwrap();
+    f.service.confirm(f.owner, ticket.id).await.unwrap();
+    // Several rows share a creation time, which the page boundary must handle.
+    sqlx::query(
+        "INSERT INTO bookings(id,owner_id,idempotency_key,request,run_id,from_stop,to_stop,
+             passengers,state,expires_at,created_at)
+         SELECT gen_random_uuid(),$2,'newer '||i,'{}',$1,0,1,1,'CANCELLED',now(),
+             now()+(i/7)*interval '1 minute' FROM generate_series(7,51) i",
+    )
+    .bind(f.run)
+    .bind(f.owner)
+    .execute(pool)
+    .await
+    .unwrap();
+    let read = |token: String, query: String| {
+        let app = app.clone();
+        async move {
+            let path = format!("/v1/me/trips{query}");
+            let body = private(&app, Method::GET, &path, Some(&token), StatusCode::OK).await;
+            let bytes = to_bytes(body.into_body(), 64 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut query = String::new();
+    for expected in [20, 20, 6] {
+        let page = read(token.clone(), query).await;
+        let rows = page["bookings"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        seen.extend(rows.iter().map(|b| b["id"].as_str().unwrap().to_owned()));
+        query = match page["next_before"].as_str() {
+            Some(id) => format!("?before={id}"),
+            None => String::new(),
+        };
+    }
+    assert!(query.is_empty());
+    assert_eq!(seen.len(), 46);
+    assert!(seen.contains(&ticket.id.to_string()));
+    let one = format!("?booking={}", ticket.id);
+    let found = read(token, one.clone()).await;
+    assert_eq!(found["bookings"][0]["state"], "CONFIRMED");
+    assert_eq!(read(rival, one).await["bookings"], json!([]));
+    f.clean().await;
+}

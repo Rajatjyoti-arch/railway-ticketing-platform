@@ -31,11 +31,35 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      # Waits for or applies pending migrations before this revision takes traffic.
+      # sqlx holds a database-wide lock, so concurrent pods apply them once.
+      initContainers:
+        - name: migrate
+          image: railway-api:local
+          imagePullPolicy: IfNotPresent
+          args: ["migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: railway-connections, key: DATABASE_URL}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
       containers:
         - name: app
           image: railway-api:local
           imagePullPolicy: IfNotPresent
           env:
+            - {name: AUTO_MIGRATE, value: "false"}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: {name: railway-connections, key: DATABASE_URL}

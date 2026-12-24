@@ -1,0 +1,4 @@
+# Neither crate is compiled. Cargo.lock lists them for sqlx's unused MySQL and
+# SQLite support. Confirm with `cargo tree -i rsa --target all`.
+[advisories]
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0459"]

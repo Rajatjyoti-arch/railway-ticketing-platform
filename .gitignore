@@ -9,3 +9,5 @@ __pycache__/
 /recipes.json
 /ANTIGRAVITY_HANDOFF.md
 /scripts/browser/node_modules/
+/web/node_modules/
+/web/dist/

@@ -2,11 +2,10 @@
 //! synthetic identity issuer is mounted in the default API or deployment.
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
-    middleware::{self, Next},
-    response::{Html, Response},
-    routing::{get, post},
+    middleware,
+    routing::post,
 };
 use railway_api::{quota, sessions, traffic};
 use sqlx::{PgPool, postgres::PgConnectOptions};
@@ -18,10 +17,9 @@ use uuid::Uuid;
 
 pub fn validate(
     address: SocketAddr,
-    database: &str,
+    database: &PgConnectOptions,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let db = database.parse::<PgConnectOptions>()?;
-    if !address.ip().is_loopback() || !local(db.get_host()) {
+    if !address.ip().is_loopback() || !local(database.get_host()) {
         return Err("demo requires a loopback listener and local PostgreSQL".into());
     }
     Ok(())
@@ -36,35 +34,14 @@ pub async fn router(pool: PgPool) -> Result<Router, sqlx::Error> {
         .execute(&pool)
         .await?;
     Ok(Router::new()
-        .route("/", get(|| async { Html(include_str!("../web/index.html")) }))
-        .route("/rail.css", get(|| async { ([("content-type","text/css")], include_str!("../web/rail.css")) }))
-        .route("/rail.js", get(|| async { ([("content-type","text/javascript")], include_str!("../web/rail.js")) }))
-        .route("/express.svg", get(|| async { ([("content-type","image/svg+xml")], include_str!("../web/express.svg")) }))
-        .route("/icon.svg", get(|| async { ([("content-type","image/svg+xml")], include_str!("../web/icon.svg")) }))
-        .route("/robots.txt",get(|| async { "User-agent: *\nDisallow: /\n" }))
-        .route("/demo/session",post(guest).layer(middleware::from_fn_with_state(
-            Arc::new(traffic::PeerLimits::new(None)), traffic::limit_peer)))
-        .fallback(|| async { (StatusCode::NOT_FOUND,Html("<title>Page not found</title><h1>Page not found</h1><a href='/'>Find a train</a>")) })
-        .layer(middleware::from_fn(browser_policy))
+        .route(
+            "/demo/session",
+            post(guest).layer(middleware::from_fn_with_state(
+                Arc::new(traffic::PeerLimits::new(None)),
+                traffic::limit_peer,
+            )),
+        )
         .with_state(pool))
-}
-
-async fn browser_policy(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    for (name, value) in [
-        (
-            "content-security-policy",
-            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-        ),
-        ("x-content-type-options", "nosniff"),
-        ("referrer-policy", "no-referrer"),
-        ("cache-control", "no-store"),
-        ("x-robots-tag", "noindex"),
-    ] {
-        headers.insert(name, axum::http::HeaderValue::from_static(value));
-    }
-    response
 }
 
 fn same_origin(headers: &HeaderMap) -> bool {
@@ -104,9 +81,15 @@ mod tests {
     #[test]
     fn guest_issuer_is_local_and_explicit() {
         let address = "127.0.0.1:8080".parse().unwrap();
-        assert!(validate(address, "postgres://localhost/demo").is_ok());
-        assert!(validate(address, "postgres://example.org/demo").is_err());
-        assert!(validate("0.0.0.0:8080".parse().unwrap(), "postgres://localhost/demo").is_err());
+        assert!(validate(address, &"postgres://localhost/demo".parse().unwrap()).is_ok());
+        assert!(validate(address, &"postgres://example.org/demo".parse().unwrap()).is_err());
+        assert!(
+            validate(
+                "0.0.0.0:8080".parse().unwrap(),
+                &"postgres://localhost/demo".parse().unwrap()
+            )
+            .is_err()
+        );
         let mut headers = HeaderMap::new();
         headers.insert("host", "localhost:8080".parse().unwrap());
         headers.insert("origin", "http://localhost:8080".parse().unwrap());

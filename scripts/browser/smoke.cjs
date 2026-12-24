@@ -1,48 +1,92 @@
 // Run only against an isolated "railway-api demo" with fresh fixtures.
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
+const { resolve } = require("node:path");
 const { chromium } = require("playwright");
+
+// npm runs this file from scripts/browser, but callers name paths from the repository root.
+const root = resolve(__dirname, "../..");
 
 const base = process.env.DEMO_URL || "http://127.0.0.1:18053";
 assert.match(base, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
+const shots = process.env.SHOTS;
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-const title = (page, name) => page.getByRole("heading", { name, exact: true }).waitFor();
+const heading = (page, name) => page.getByRole("heading", { name, exact: true }).waitFor();
 const errors = [];
+const password = "a long test phrase";
+const unique = Date.now();
 
-async function inspect(page) {
+async function inspect(page, name) {
+  await page.evaluate(() => document.fonts.ready);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} scrolls sideways`);
   await page.evaluate(readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"));
-  const problems = await page.evaluate(async () => (await axe.run()).violations.map(v => [v.id, v.nodes.map(n => n.target)]));
-  assert.deepEqual(problems, []);
+  const problems = await page.evaluate(async () =>
+    (await axe.run()).violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])]));
+  assert.deepEqual(problems, [], name);
+  if (shots) await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 }
 
-async function passenger(browser, width) {
-  const page = await browser.newPage({ viewport: { width, height: 910 }, timezoneId: "America/New_York" });
+async function open(browser, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, timezoneId: "America/New_York" });
+  const page = await context.newPage();
   page.on("pageerror", e => errors.push(e.message));
-  page.setDefaultTimeout(12000);
+  page.on("console", m => { if (/Content Security Policy|unique "key"/.test(m.text())) errors.push(m.text()); });
+  page.setDefaultTimeout(8000);
+  await page.addInitScript(() => {
+    window.shift = 0;
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) if (!entry.hadRecentInput) window.shift += entry.value;
+    }).observe({ type: "layout-shift", buffered: true });
+  });
   const response = await page.goto(base);
   assert.match(response.headers()["content-security-policy"], /frame-ancestors 'none'/);
   assert.equal(response.headers()["x-robots-tag"], "noindex");
-  await title(page, "Ganga Express");
-  assert.equal(await page.locator("article").count(), 3);
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await inspect(page);
+  await heading(page, "Ganga Express");
+  assert.equal(await page.locator(".timetable li").count(), 3);
+  const shift = await page.evaluate(() => window.shift);
+  assert(shift < 0.1, `the page jumped by ${shift} while loading`);
   return page;
 }
 
-async function choose(page, count, service) {
-  const result = page.waitForResponse(r => r.url().includes("/availability?"));
-  await page.selectOption("#people", String(count));
-  await result;
-  await page.locator("article").filter({ hasText: service }).getByRole("button").click();
+async function register(page, name) {
+  await heading(page, "Sign in");
+  await button(page, "Create an account").click();
+  const email = page.getByLabel("Email");
+  assert.equal(await page.locator("[aria-invalid=true]").count(), 0);
+  await email.fill("not an address");
+  await email.press("Tab");
+  assert.equal(await email.getAttribute("aria-invalid"), "true");
+  await page.getByLabel("Full name").fill(name);
+  await page.getByLabel("Email").fill(`${name.split(" ")[0].toLowerCase()}-${unique}@example.com`);
+  assert.equal(await email.getAttribute("aria-invalid"), "false");
+  await page.getByLabel("Password").fill(password);
+  await button(page, "Create account").click();
+}
+
+async function goTo(page, code) {
+  const field = page.getByRole("combobox", { name: "To", exact: true });
+  await field.fill(code);
+  await field.press("Enter");
+}
+async function choose(page, count, action) {
+  await page.getByRole("combobox", { name: "Passengers", exact: true }).selectOption(String(count));
+  await button(page, action).click();
+}
+async function nameAll(page, names) {
+  for (const [i, name] of names.entries()) {
+    const group = page.getByRole("group", { name: `Passenger ${i + 1}` });
+    await group.getByLabel("Full name").fill(name);
+    await group.getByLabel("Age").fill(String(30 + i));
+  }
 }
 
 // A drop after commit must trigger a read, never an automatic second POST.
 async function interruptOnce(page, action) {
   let calls = 0;
-  await page.route("**/v1/bookings/*/" + action, async route => {
+  await page.route(`**/v1/bookings/*/${action}`, async route => {
     calls++;
-    const result = await route.fetch();
-    assert.equal(result.status(), 200);
+    assert.equal((await route.fetch()).status(), 200);
     await route.abort("connectionreset");
   });
   return () => assert.equal(calls, 1);
@@ -51,111 +95,216 @@ async function interruptOnce(page, action) {
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   try {
-    const first = await passenger(browser, 1366);
+    const first = await open(browser, 1366);
+    await inspect(first, "search");
     const rejected = await first.request.post(base + "/demo/session", { headers: { Origin: "https://unrelated.example", "X-Rail-Demo": "1" } });
     assert.equal(rejected.status(), 403);
-    // Commit the hold but drop its HTTP response. Reload the tab, then
-    // verify the client replays the same key and recovers exactly one trip.
+
+    // Commit the hold but drop its answer. Reload, then check the client
+    // sends the same key again and recovers exactly one booking.
     const keys = [];
     await first.route("**/v1/holds", async route => {
       keys.push(route.request().headers()["idempotency-key"]);
       if (keys.length !== 1) return route.continue();
-      const response = await route.fetch();
-      assert.equal(response.status(), 200);
+      assert.equal((await route.fetch()).status(), 200);
       await route.abort("connectionreset");
     });
-    await choose(first, 2, "Ganga Express");
-    await button(first, "Hold seats").click();
-    await title(first, "Check your request");
+    await choose(first, 2, "Choose Ganga Express");
+    await button(first, "Sign in or create an account").click();
+    await register(first, "Asha Rao");
+    await heading(first, "Who is travelling?");
+    await inspect(first, "book");
+    await nameAll(first, ["Asha Rao", "Dev Rao"]);
+    await button(first, "Hold 2 seats for 5 minutes").click();
+    await heading(first, "We did not get an answer");
+    await inspect(first, "recover");
     await first.reload();
-    await button(first, "Retry same request").click();
-    await title(first, "Seats held");
+    await button(first, "Check request").click();
+    await heading(first, "Pay to confirm your seats");
     assert(keys[0] && keys.length === 2 && keys[0] === keys[1]);
+    await first.getByText(/Held for \d:\d\d/).waitFor();
+    await inspect(first, "held");
     const oneCheckout = await interruptOnce(first, "checkout");
-    await button(first, "Pay ₹200 · Simulate").click();
-    await title(first, "Booking confirmed");
-    await inspect(first);
-    await button(first, "My trips").click();
-    await button(first, "View trip").waitFor();
-    assert.equal(await first.locator("#history article").count(), 1);
-    await first.context().setOffline(true);
-    await button(first, "Refresh").click();
-    await first.getByText(/Connection interrupted/).waitFor();
-    await first.context().setOffline(false);
-    await button(first, "Refresh").click();
-    await button(first, "View trip").click();
-    await button(first, "Cancel trip").click();
-    assert.equal(await first.evaluate(() => document.activeElement.textContent), "Keep trip");
-    await first.keyboard.press("Escape");
-    await button(first, "View trip").click();
-    await button(first, "Cancel trip").click();
-    const oneCancel = await interruptOnce(first, "cancel");
-    await button(first, "Yes, cancel").click();
-    await first.locator("dd").getByText("refunded", {exact:true}).waitFor();
-    await button(first, "My trips").click();
+    await button(first, "Pay ₹1,410").click();
+    await heading(first, "You are booked");
+    assert.match(await first.locator(".pnr b").innerText(), /^\d{3} \d{3} \d{4}$/);
+    await first.getByRole("cell", { name: "Dev Rao" }).waitFor();
+    await inspect(first, "ticket");
     oneCheckout();
+
+    await first.getByRole("link", { name: "My trips", exact: true }).click();
+    await heading(first, "My trips");
+    await first.getByText("Confirmed").waitFor();
+    assert.equal(await first.locator(".trips li").count(), 1);
+    await inspect(first, "trips");
+    await first.context().setOffline(true);
+    await first.getByText(/You are offline/).waitFor();
+    await first.context().setOffline(false);
+    await first.getByText(/You are offline/).waitFor({ state: "hidden" });
+    await first.getByRole("link", { name: "New Delhi to Howrah Junction" }).click();
+    await button(first, "Cancel this trip").click();
+    assert.equal(await first.evaluate(() => document.activeElement.textContent), "Keep trip");
+    await button(first, "Keep trip").click();
+    await button(first, "Cancel this trip").click();
+    const oneCancel = await interruptOnce(first, "cancel");
+    await button(first, "Cancel trip").click();
+    await heading(first, "Cancelled, refunded");
     oneCancel();
     await first.unroute("**/v1/bookings/*/cancel");
-    await first.locator("#findLink").click();
-    console.log("Dropped hold, checkout and cancellation responses, retry, offline refresh and refund passed.");
+    console.log("Sign-up, dropped hold, payment and cancellation answers, names, PNR and refund passed.");
 
-    // One guest takes the evening train's six general seats. Another
-    // joins the waitlist, then receives the freed seat automatically.
+    // One passenger takes the evening train's six general seats. Another joins
+    // the waitlist on a phone, then receives a freed seat automatically.
     let streamed = false;
     first.on("response", r => { if (r.url().endsWith("/queue/events") && r.status() === 200) streamed = true; });
-    await choose(first, 6, "Sunset Rajdhani");
-    await button(first, "Hold seats").click();
-    await title(first, "Seats held");
+    await first.getByRole("link", { name: "Find a train", exact: true }).click();
+    await choose(first, 6, "Choose Sunset Rajdhani");
+    await nameAll(first, ["One Rao", "Two Rao", "Three Rao", "Four Rao", "Five Rao", "Six Rao"]);
+    await button(first, "Hold 6 seats for 5 minutes").click();
+    await heading(first, "Pay to confirm your seats");
     assert(streamed);
-    const second = await passenger(browser, 390);
-    await button(second, "Waitlist").click();
+    const second = await open(browser, 390);
+    await inspect(second, "search-mobile");
+    await button(second, "Join waitlist for Sunset Rajdhani").click();
+    await button(second, "Sign in or create an account").click();
+    await button(second, "Continue as a guest").click();
+    await heading(second, "Join the waitlist");
     await button(second, "Join waitlist").click();
-    await button(second, "My trips").click();
-    await button(second, "Leave waitlist").waitFor();
-    assert.equal(await second.locator("#history article").count(), 1);
-    await button(first, "Release hold").click();
-    await button(first, "Yes, cancel").click();
-    await title(first, "Trip cancelled");
-    await button(second, "View trip").click();
-    await button(second, "Pay ₹100 · Simulate").click();
-    await title(second, "Booking confirmed");
-    await button(second, "Cancel trip").click();
-    await button(second, "Yes, cancel").click();
-    await second.locator("dd").getByText("refunded", {exact:true}).waitFor();
-    await second.keyboard.press("Escape");
-    await button(second, "Demo guide").click();
-    await button(second, "End guest session").click();
-    await second.getByText(/No journeys yet/).waitFor();
-    await second.locator("#findLink").click();
-    await title(second, "Ganga Express");
-    await second.selectOption("#destination", "NDLS");
-    assert.equal(await second.locator("#results article").count(), 0);
-    assert.equal(await second.locator("#origin").evaluate(el => el.validity.valid), false);
-    await second.selectOption("#destination", "HWH");
-    await second.selectOption("#date", {index: 2});
-    await second.selectOption("#coach", "3A");
-    await second.getByLabel("Tatkal").check();
-    assert.equal(await second.locator("#people option").count(), 4);
-    await button(second, "Opening").last().click();
-    await second.getByText(/at 10:00 IST/).waitFor();
-    await second.keyboard.press("Escape");
-    await second.getByLabel("General").check();
-    await title(second, "Sunset Rajdhani");
-    assert.equal((await second.locator("sup").first().innerText()).trim(), "+1");
+    await second.getByText(/Waiting with ticket/).waitFor();
+    // Anyone else now sees that a queue exists.
+    const third = await open(browser, 820);
+    await third.getByText("People are waiting for seats").waitFor();
+    await inspect(third, "search-tablet");
+    await button(first, "Release these seats").click();
+    await button(first, "Release seats").click();
+    await heading(first, "Cancelled");
+    await second.getByText("Held, not paid").waitFor();
+    await inspect(second, "trips-mobile");
+    await second.getByRole("link", { name: "New Delhi to Howrah Junction" }).click();
+    await heading(second, "Add passenger details");
+    await nameAll(second, ["Meera Das"]);
+    await button(second, "Save passengers").click();
+    await button(second, "Pay ₹705").waitFor();
+    // The payment settles between the page's two reads, so the first one is stale.
+    const booking = /\/v1\/bookings\/[0-9a-f-]{36}$/;
+    let stale = false;
+    await second.route(booking, async route => {
+      const response = await route.fetch();
+      if (stale) return route.fulfill({ response });
+      stale = true;
+      await second.waitForTimeout(1500);
+      await route.fulfill({ response, json: { ...await response.json(), state: "HELD", pnr: null } });
+    });
+    await button(second, "Pay ₹705").click();
+    await heading(second, "You are booked");
+    assert(stale);
+    await second.unroute(booking);
+    await inspect(second, "ticket-mobile");
+    console.log("Waiting room, waitlist offer and mobile payment passed.");
 
-    // Revoke the guest after preparing a new command. An old key must
-    // never be resubmitted automatically with a different identity.
-    const oldGuest = await first.evaluate(() => sessionStorage.getItem("guest"));
-    const signOut = await first.request.delete(base + "/v1/session", { headers: { Authorization: "Bearer " + oldGuest } });
-    assert.equal(signOut.status(), 204);
-    await first.keyboard.press("Escape");
-    await choose(first, 1, "Eastern Mail");
-    await button(first, "Hold seats").click();
-    await title(first, "Your guest session expired");
-    await button(first, "Start over").click();
-    assert(await first.evaluate(() => !sessionStorage.getItem("guest") && !sessionStorage.getItem("pending")));
+    // Search controls
+    await second.getByRole("link", { name: "Find a train", exact: true }).click();
+    await goTo(second, "NDLS");
+    await second.getByText("Choose two different stations to see trains.").waitFor();
+    assert.equal(await second.locator(".timetable li").count(), 0);
+    // Record any moment in which the old results are shown for the new search.
+    await second.evaluate(() => {
+      window.shown = 0;
+      new MutationObserver(() => {
+        const busy = document.querySelector(".results-head p")?.textContent !== "Checking seats";
+        if (!window.loaded && document.querySelector(".timetable")) window.shown++;
+        if (!busy) window.loaded = true;
+      }).observe(document.querySelector("#root"), { childList: true, subtree: true, characterData: true });
+    });
+    await goTo(second, "HWH");
+    await heading(second, "Ganga Express");
+    assert.equal(await second.evaluate(() => window.shown), 0, "old results shown for a new search");
+    assert.equal(await second.locator(".times small").count(), 2);
+    const day = new Date(Date.now() + 3 * 86400000).toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" });
+    await second.getByLabel("Travel date").fill(day);
+    await second.getByRole("combobox", { name: "Class", exact: true }).selectOption("3A");
+    await second.getByLabel("Tatkal").check();
+    await second.getByText(/Tatkal opens .* at 10:00/).first().waitFor();
+    assert.equal(await second.getByRole("combobox", { name: "Passengers", exact: true }).locator("option").count(), 4);
+    await second.goto(base + "/sign-in?next=//unrelated.example/");
+    await second.goto(base + "/nowhere");
+    await heading(second, "This page does not exist");
+
+    // An unanswered request must never be sent under a different sign-in.
+    await first.unroute("**/v1/holds");
+    let sent = 0;
+    await first.route("**/v1/holds", route => { sent++; return route.abort("connectionreset"); });
+    await first.getByRole("link", { name: "Find a train", exact: true }).click();
+    await choose(first, 1, "Choose Eastern Mail");
+    await nameAll(first, ["Asha Rao"]);
+    await button(first, "Hold seat for 5 minutes").click();
+    await heading(first, "We did not get an answer");
+    const token = await first.evaluate(() => sessionStorage.getItem("session"));
+    const revoked = await first.request.delete(base + "/v1/session", { headers: { Authorization: "Bearer " + token } });
+    assert.equal(revoked.status(), 204);
+    await first.reload();
+    // Signed out, the page must not reveal whose journey it was.
+    await first.getByText(/sent from this tab/).waitFor();
+    assert.equal(await first.locator("main").getByText(/Howrah/).count(), 0);
+    await button(first, "Sign in").click();
+    await button(first, "Continue as a guest").click();
+    await heading(first, "Nothing is waiting");
+    assert.equal(await first.evaluate(() => sessionStorage.getItem("pending")), null);
+    assert.equal(sent, 1);
+    await first.getByRole("button", { name: /^Sign out/ }).click();
+    assert.equal(await first.evaluate(() => sessionStorage.length), 0);
+    console.log("Search rules, session isolation and sign-out passed.");
+
+    // Administration needs the operator command line to grant access.
+    if (process.env.RAILWAY_BIN) {
+      const admin = await open(browser, 1100);
+      await admin.getByRole("link", { name: "Sign in", exact: true }).click();
+      await register(admin, "Oper Ator");
+      await admin.waitForURL(base + "/");
+      await admin.getByRole("link", { name: "My trips", exact: true }).click();
+      const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
+      execFileSync(resolve(root, process.env.RAILWAY_BIN), ["grant-admin", `oper-${unique}@example.com`, account]);
+      await admin.reload();
+      await admin.getByRole("link", { name: "Administration" }).click();
+      await heading(admin, "Upcoming trains");
+      const field = (label, value, index = 0) => admin.getByLabel(label).nth(index).fill(value);
+      await field("Train number", "rx9");
+      await field("Train name", "River Express");
+      for (const [i, code, name, at, km] of [[0, "NDLS", "New Delhi", "07:00", "0"], [1, "HWH", "Howrah Junction", "21:30", "1447"]]) {
+        await field("Station code", code, i);
+        await field("Station name", name, i);
+        await field(/India time/, `${day}T${at}`, i);
+        await field("Kilometres", km, i);
+      }
+      await admin.getByLabel("Seats", { exact: true }).fill("12");
+      await button(admin, "Publish train").click();
+      await admin.getByText("River Express is published.").waitFor();
+      await admin.getByLabel("Base fare").fill("60");
+      await button(admin, "Save fare").click();
+      await admin.getByText("Sleeper fare saved.").waitFor();
+      await inspect(admin, "admin");
+      await admin.goto(`${base}/?from=NDLS&to=HWH&date=${day}`);
+      // Identical searches share an answer for five seconds, so a new train may need one more try.
+      const river = admin.getByRole("heading", { name: "River Express", exact: true });
+      for (let i = 0; i < 7; i++) {
+        await admin.getByRole("button", { name: /^(Choose|Join waitlist)/ }).first().waitFor();
+        if (await river.count()) break;
+        await admin.waitForTimeout(1000);
+        await admin.reload();
+      }
+      await river.waitFor();
+      assert.equal(await admin.locator(".timetable li").count(), 4);
+      await admin.getByRole("link", { name: "My trips", exact: true }).click();
+      await button(admin, "Change password").click();
+      await admin.getByLabel("Current password").fill(password);
+      await admin.getByLabel("New password").fill(`${password} again`);
+      await button(admin, "Change password").click();
+      await admin.getByText("Every other device is signed out.").waitFor();
+      await inspect(admin, "password");
+      console.log("Administration and password change passed.");
+    }
     assert.deepEqual(errors, []);
-    console.log("Queue stream, waitlist promotion, session isolation, mobile checkout, logout and axe checks passed.");
+    console.log("Every page passed axe and fits its screen.");
   } finally { await browser.close(); }
 }
 
