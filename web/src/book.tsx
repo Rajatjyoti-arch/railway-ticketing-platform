@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { pending, session, submit, type Command, type Traveller } from "./api";
-import { classes, day, people, quotas, rupees, time } from "./format";
+import { isoDay, classes, day, people, quotas, rupees, time } from "./format";
 import { choice } from "./search";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 
@@ -31,7 +31,7 @@ export function Book() {
   const wait = selected.seats.waitlist_required || selected.seats.available_seats < passengers;
   const minutes = Math.round((config?.hold_seconds ?? 300) / 60);
   const held = pending.get();
-  const back = `/?${new URLSearchParams({ from: selected.from, to: selected.to, date: journey.origin_date, class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
+  const back = `/?${new URLSearchParams({ from: selected.from, to: selected.to, date: isoDay(journey.departure_at!), class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -62,8 +62,8 @@ export function Book() {
       : !profile ? <div className="gate"><p>Sign in so your seats and ticket stay with you.</p>
         <button type="button" className="primary" onClick={() => go("/sign-in?next=/book")}>Sign in or create an account</button></div>
       : <form onSubmit={send}>
-        {wait ? <p>We will offer you {passengers === 1 ? "a seat" : `${passengers} seats together as one booking`} when enough are free.
-            The offer lasts {minutes} minutes and appears in My trips. We cannot message you yet, so keep checking.</p>
+        {wait ? <p>We will offer you {passengers === 1 ? "a seat" : "seats"} in turn as they come free.
+            {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. We cannot message you yet, so keep checking.</p>
           : <><p>Enter each name as it appears on the ID they will carry.</p>
             <TravellerFields count={passengers} busy={busy} /></>}
         <p role="status" className="progress">{busy && note}</p>
