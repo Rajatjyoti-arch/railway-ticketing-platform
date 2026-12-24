@@ -27,7 +27,13 @@ pub fn site(directory: &Path, stripe: bool) -> Result<Router, String> {
         ));
     }
     // Page addresses are resolved in the browser, so they all load the same document.
-    let files = ServeDir::new(directory).fallback(ServeFile::new(index));
+    let page = ServeFile::new(index)
+        .precompressed_br()
+        .precompressed_gzip();
+    let files = ServeDir::new(directory)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(page);
     Ok(Router::new()
         .fallback_service(files)
         .layer(middleware::from_fn_with_state(stripe, browser_policy)))
@@ -69,6 +75,8 @@ async fn browser_policy(State(stripe): State<bool>, request: Request, next: Next
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, cache),
+        // The build stores compressed copies beside each file.
+        (header::VARY, "accept-encoding"),
         // Remove only when the public launch checklist is complete.
         (header::HeaderName::from_static("x-robots-tag"), "noindex"),
     ] {
@@ -109,6 +117,22 @@ mod tests {
             assert_eq!(response.status().as_u16(), status, "{path}");
             assert_eq!(response.headers()["cache-control"], cache, "{path}");
             assert!(response.headers().contains_key("content-security-policy"));
+        }
+        std::fs::write(dir.join("assets/app-1.js.br"), "small").unwrap();
+        std::fs::write(dir.join("index.html.gz"), "page").unwrap();
+        for (path, accepts, body) in [
+            ("/assets/app-1.js", "gzip, br", "small"),
+            ("/assets/app-1.js", "identity", "1"),
+            ("/trips/anything", "gzip", "page"),
+        ] {
+            let request = Request::get(path)
+                .header("accept-encoding", accepts)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.headers()["vary"], "accept-encoding");
+            let bytes = axum::body::to_bytes(response.into_body(), 99).await;
+            assert_eq!(bytes.unwrap(), body, "{path}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
