@@ -163,6 +163,7 @@ export function Trip({ id }: { id: string }) {
         <div><dt>Class</dt><dd>{classes[booking.class]}, {quotas[booking.quota]}</dd></div>
         {!named && <div><dt>Seats</dt><dd>{booking.seat_numbers.map(berth).join(", ")}</dd></div>}
         <div className="total"><dt>Total fare</dt><dd>{rupees(total)}</dd></div>
+        {booking.state === "CANCELLED" && trip?.refund_minor != null && <div><dt>Refund</dt><dd>{rupees(trip.refund_minor)}</dd></div>}
       </dl>
       {/* Real train names make this look genuine, so it must say so on paper too. */}
       <p className="test-ticket">Test ticket. Not valid for travel, and not issued by Indian Railways.</p>
@@ -187,12 +188,22 @@ export function Trip({ id }: { id: string }) {
       </div></>}
     {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}
     {(payable || booking.state === "CONFIRMED") && (confirming
-      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : "Your seats will be released and your payment refunded. You cannot undo this."}</p>
+      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : refund(trip)}</p>
         <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
-      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => setConfirming(true)}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
+      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => { setConfirming(true); void load(); }}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
   </div>;
+}
+
+/** Says what comes back before the passenger decides. */
+function refund(trip: TripBooking | undefined): string {
+  const back = trip?.refund_minor, paid = trip?.amount_minor;
+  const undo = "Your seats will be released, and you cannot undo this.";
+  if (back == null || paid == null) return undo;
+  return back === 0 ? `No refund is due this close to departure, or for this kind of ticket. ${undo}`
+    : back === paid ? `You will get ${rupees(back)} back. ${undo}`
+    : `You will get ${rupees(back)} of ${rupees(paid)} back. ${undo}`;
 }
 
 function Countdown({ until, onEnd }: { until: number; onEnd: () => Promise<void> }) {

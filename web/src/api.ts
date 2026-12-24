@@ -24,7 +24,7 @@ export interface TripBooking {
   service_code: string; service_name: string | null; origin_date: string; origin: string | null;
   destination: string | null; departure_at: string | null; destination_at: string | null; expires_at: string;
   payment: "PENDING" | "PAID" | "FAILED" | "REVIEW_REQUIRED" | "REFUND_PENDING" | "REFUNDED" | null;
-  amount_minor: number | null; fare_minor: number | null; pnr: string | null; seat_numbers: number[]; shared_berth: boolean;
+  amount_minor: number | null; refund_minor: number | null; fare_minor: number | null; pnr: string | null; seat_numbers: number[]; shared_berth: boolean;
 }
 export interface TripWaiter {
   id: string; ticket: number; passengers: number; class: ClassCode; quota: Quota; service_code: string;

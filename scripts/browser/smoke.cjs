@@ -146,9 +146,14 @@ async function main() {
     assert.equal(await first.evaluate(() => document.activeElement.textContent), "Keep trip");
     await button(first, "Keep trip").click();
     await button(first, "Cancel this trip").click();
+    const offer = await first.getByText(/you cannot undo this/).innerText();
+    const offered = /You will get (₹[\d,.]+)/.exec(offer)?.[1];
+    assert(offered || /No refund is due/.test(offer), offer);
     const oneCancel = await interruptOnce(first, "cancel");
     await button(first, "Cancel trip").click();
-    await heading(first, "Cancelled, refunded");
+    // What comes back depends on how soon the train leaves, so it must match the offer.
+    await heading(first, offered ? "Cancelled, refunded" : "Cancelled, no refund due");
+    if (offered) await first.getByText(offered, { exact: true }).waitFor();
     oneCancel();
     await first.unroute("**/v1/bookings/*/cancel");
     console.log("Sign-up, dropped hold, payment and cancellation answers, names, PNR and refund passed.");
