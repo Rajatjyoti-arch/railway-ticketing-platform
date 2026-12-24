@@ -44,6 +44,53 @@ There is no email service yet, so addresses are not verified and a forgotten pas
 
 Each server keeps the answer to a search for five seconds and the station list for a minute, so many visitors asking the same thing cost one database read. Browsers also keep the station list for a minute. A newly published train or price can take that long to appear in search. Seat counts and bookings never use these copies.
 
+### Run the API with Compose
+
+For persistent local data, use Docker Compose or Podman Compose, curl and Python 3. From the repository root, start PostgreSQL.
+
+```sh
+podman-compose up -d postgres
+podman-compose ps
+```
+
+With Docker Compose, use `docker compose` in place of `podman-compose`. Once PostgreSQL is healthy, start the API. By default it applies the migrations at startup.
+
+```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
+cargo run --locked -p railway-api
+```
+
+### Book two seats with curl
+
+Open a second terminal in the repository root. Wait for readiness before seeding the demo train.
+
+```sh
+export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
+API=http://127.0.0.1:8080
+curl --fail --silent --show-error "$API/health/ready"
+podman-compose exec -T postgres psql -U railway -d railway -v ON_ERROR_STOP=1 < scripts/seed-demo.sql
+
+TOKEN=$(target/debug/railway-api issue-session 00000000-0000-4000-8000-000000000002)
+BOOKING_ID=$(
+  curl --fail-with-body --silent --show-error "$API/v1/holds" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Idempotency-Key: demo-$(date +%s)" \
+    -H 'Content-Type: application/json' \
+    -d '{"run_id":"00000000-0000-4000-8000-000000000001","from_stop":0,"to_stop":3,"passengers":2}' |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+)
+
+curl --fail-with-body --silent --show-error -X PUT "$API/v1/bookings/$BOOKING_ID/travellers" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"travellers":[{"name":"Asha Rao","age":31},{"name":"Dev Rao","age":4}]}' > /dev/null
+
+curl --fail-with-body --silent --show-error -X POST \
+  -H "Authorization: Bearer $TOKEN" "$API/v1/bookings/$BOOKING_ID/checkout" |
+  python3 -m json.tool
+```
+
+Repeat the checkout request to read the same payment attempt. The worker advances it to `PAID`. Fetch `GET /v1/bookings/$BOOKING_ID` with the same bearer token to see the `CONFIRMED` booking and its seat numbers. The hold covers three route segments for each passenger.
+
 ### Browser regression
 
 With a fresh launcher on port 18053, run the following in a second terminal. These tests create, pay and cancel synthetic bookings. Browser downloads are only needed for testing.

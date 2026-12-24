@@ -55,7 +55,7 @@ Mock checkout serializes settlement and cancellation on the booking row. Ordinar
 - An outbox insert failure aborts the allocation transaction; no partial booking survives.
 - Confirmed claims survive the hold deadline and are released only by cancellation.
 - Postgres durability and constraints form the allocation safety boundary. The [recovery drills](OPERATIONS.md#exercise-primary-loss) verify fencing, standby promotion, and restore using disposable local databases.
-- Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](../README.md#run-the-event-pipeline).
+- Each booking version has one durable outbox row. The relay publishes it with a stable event ID. The availability consumer tolerates duplicate delivery and rebuilds counts from current claims. See the [event pipeline and recovery procedure](LOCAL_DEVELOPMENT.md#run-the-event-pipeline).
 - The binary uses a bounded 12-connection pool, 3-second acquisition timeout, 2-second lock timeout and 5-second statement timeout. These are starting values, not a capacity plan.
 - SQL statement parameters are bound; raw database errors are logged server-side and not returned to clients.
 - Startup applies embedded migrations by default. Set `AUTO_MIGRATE=false` to check them instead, and run `railway-api migrate` before a release. See [schema releases](OPERATIONS.md#schema-releases).
