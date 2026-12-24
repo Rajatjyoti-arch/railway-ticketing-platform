@@ -282,6 +282,29 @@ async fn main() -> Result<(), WorkerError> {
             }
         }
     });
+    let chart_hours: i32 = std::env::var("CHART_HOURS")
+        .unwrap_or_else(|_| "8".into())
+        .parse()?;
+    if !(0..=24).contains(&chart_hours) {
+        return Err("CHART_HOURS must be between 0 and 24".into());
+    }
+    let clerk = service.clone();
+    let charts = tokio::spawn(async move {
+        if chart_hours == 0 {
+            return;
+        }
+        loop {
+            match clerk.prepare_charts(chart_hours).await {
+                Ok(count) if count > 0 => tracing::info!(count, "charts prepared"),
+                Err(error) => tracing::error!(?error, "charting failed"),
+                _ => {}
+            }
+            if let Err(error) = clerk.close_waiting_lists().await {
+                tracing::error!(?error, "closing waiting lists failed");
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
     let cleanup_pool = pool.clone();
     let cleanup = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
@@ -407,6 +430,8 @@ async fn main() -> Result<(), WorkerError> {
     let _ = backlog_sampler.await;
     notifications.abort();
     let _ = notifications.await;
+    charts.abort();
+    let _ = charts.await;
     post.abort();
     let _ = post.await;
     admission_worker.abort();

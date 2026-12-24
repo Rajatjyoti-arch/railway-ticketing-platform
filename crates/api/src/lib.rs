@@ -7,6 +7,7 @@ pub mod accounts;
 mod admin;
 pub mod admission;
 pub mod availability;
+mod chart;
 pub mod events;
 pub mod mail;
 pub mod maintenance;

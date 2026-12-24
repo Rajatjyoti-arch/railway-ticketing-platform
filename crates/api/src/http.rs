@@ -353,6 +353,11 @@ impl IntoResponse for ApiError {
                 "fare_unavailable",
                 "This journey has no fare yet, so it cannot be booked",
             ),
+            Error::WaitlistClosed => (
+                StatusCode::CONFLICT,
+                "waitlist_closed",
+                "The passenger list for this train is final, so its waiting list has closed",
+            ),
             Error::EmailUnconfirmed => (
                 StatusCode::FORBIDDEN,
                 "email_unconfirmed",

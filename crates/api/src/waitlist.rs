@@ -110,6 +110,14 @@ impl Reservations {
         }
         if inserted == 1 {
             crate::reservation::require_bookable(&mut tx, &request).await?;
+            let charted: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM charts WHERE run_id=$1)")
+                    .bind(request.run_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if charted {
+                return Err(Error::WaitlistClosed);
+            }
             quota::check(&mut tx, owner, &request).await?;
             self.check_allowance(&mut tx, owner, request.run_id, id)
                 .await?;

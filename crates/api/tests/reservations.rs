@@ -21,6 +21,8 @@ mod accounts;
 mod availability;
 #[path = "reservations/cancellation.rs"]
 mod cancellation;
+#[path = "reservations/chart.rs"]
+mod chart;
 #[path = "reservations/mail.rs"]
 mod mail;
 #[path = "reservations/ownership.rs"]

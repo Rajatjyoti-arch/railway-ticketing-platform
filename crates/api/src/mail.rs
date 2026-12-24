@@ -334,9 +334,9 @@ impl Mailer {
                 }
             }
             _ => Letter {
-                subject: format!("No seats came free, {route}"),
+                subject: format!("Your waiting request has ended, {route}"),
                 lines: {
-                    lines.push("The passenger list for this train is final, and your waiting request has ended. You were not charged.".into());
+                    lines.push("No more seats came free before the passenger list was final. You were not charged for this request.".into());
                     lines
                 },
                 button: (

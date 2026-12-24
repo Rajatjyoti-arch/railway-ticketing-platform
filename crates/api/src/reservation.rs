@@ -76,6 +76,7 @@ pub enum Error {
     TravellersRequired,
     TrainExists,
     EmailUnconfirmed,
+    WaitlistClosed,
     LinkExpired,
     FareUnavailable,
     EmailTaken,
