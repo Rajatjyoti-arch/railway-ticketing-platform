@@ -29,7 +29,9 @@ curl "http://127.0.0.1:8080/v1/runs/$RUN_ID/availability?from_stop=1&to_stop=3&c
 cargo run -p railway-api -- chart-tatkal "$RUN_ID" 3A
 ```
 
-The operator triggers charting after the configured opening. Repeating the chart command succeeds without changing the release time. The train-run lock serializes the chart with allocations and waitlist joins. The database's unique physical seat-and-segment key protects ownership across both quotas and every API replica. Redis availability can lag charting or opening by up to the existing 15-second cache lifetime.
+The server prepares each train's chart 8 hours before it leaves its first station (`CHART_HOURS`). That releases unsold Tatkal berths to General, ends Tatkal waiting requests and refuses new ones. General passengers keep getting offers in order for 10 more minutes. Then the list closes, and everyone still waiting is told by email and in My trips. They have not paid, so there is nothing to refund. Free berths can still be booked directly until departure.
+
+An operator can also release one class early with the command above, after its opening. Repeating the chart command succeeds without changing the release time. The train-run lock serializes the chart with allocations and waitlist joins. The database's unique physical seat-and-segment key protects ownership across both quotas and every API replica. Redis availability can lag charting or opening by up to the existing 15-second cache lifetime.
 
 ## Boarding cutoff and waiting room
 

@@ -48,6 +48,7 @@ Messages are saved with the change they report and sent by a worker, which retri
 | `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
 | `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
 | `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
+| `CHART_HOURS` | `8` | Prepare the [final passenger list](TATKAL_QUOTA.md) this long before departure. `0` turns it off |
 | `CANCELLATION_RULES` | `railway` | Keep a [cancellation charge](RESERVATION_CORE.md#cancellation-charges). `full-refund` returns everything |
 | `SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL` | unset | [Send email](#email) and require confirmed addresses |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |

@@ -22,11 +22,13 @@ Researched on 23 and 24 December 2026 to settle design questions by real practic
 | How early does booking open? | 60 days | 60 days for timetabled trains |
 | When does Tatkal open? | The day before, 10:00 for AC and 11:00 for other classes | The same. One berth in ten, and none in first AC |
 | How many passengers per booking? | Six, or four in Tatkal | The same |
+| What does cancelling cost? | A flat charge, then 25% and 50% nearer departure. Sources disagree on the times: [IRCTC's page](https://contents.irctc.co.in/en/eticketCancel.html) says 48, 12 and 4 hours, and news reports say [72, 24 and 8 since April 2026](https://www.businesstoday.in/india/story/indian-railways-revises-cancellation-charges-rules-heres-what-travellers-should-know-522104-2026-03-24) | The newer times, with IRCTC's flat charges. [Details](RESERVATION_CORE.md#cancellation-charges) |
+| When is the passenger list final? | About 8 hours before departure, reported from 2025 | 8 hours, then 10 minutes of last offers |
+| Who may book? | Verified accounts first | Confirmed email addresses, on sites that send email |
 
 ## Next, in this order
 
-1. **Verified identity.** Railways restrict the [first 15 minutes of a sale](https://www.newsonair.gov.in/railways-to-allow-general-ticket-booking-online-only-for-aadhaar-verified-users-during-first-15-minutes-from-next-month) to verified accounts. Railpass needs an email or SMS service first, then the same rule. Aadhaar checks need a licence.
+1. **Early access.** Railways restrict the [first 15 minutes of a sale](https://www.newsonair.gov.in/railways-to-allow-general-ticket-booking-online-only-for-aadhaar-verified-users-during-first-15-minutes-from-next-month) to verified people. An email address is weaker proof than a national ID.
 2. **Monthly limits.** IRCTC allows [12 tickets a month, or 24 with a verified identity](https://www.thenewsminute.com/article/now-book-24-train-tickets-month-if-irctc-user-id-linked-aadhaar-164709).
-3. **Cancellation charges.** Railpass refunds in full. Sources disagree on the current railway rule. [IRCTC's page](https://contents.irctc.co.in/en/eticketCancel.html) keeps a flat ₹60 to ₹240 up to 48 hours before departure, then 25% up to 12 hours, 50% up to 4 hours, and refunds nothing later. News reports say the limits [became 72, 24 and 8 hours in April 2026](https://www.businesstoday.in/india/story/indian-railways-revises-cancellation-charges-rules-heres-what-travellers-should-know-522104-2026-03-24). The operator must choose the policy.
-4. **Charting.** Finalise berths about 8 hours before departure, cancel and refund whoever is still waiting, and release unsold Tatkal seats.
-5. **Growth.** Add a standby database, then read replicas for search. Split inventory by train only when one database is measured to be the limit, because a seat belongs to exactly one train.
+3. **Prepaid waiting.** Railways take the fare when a passenger joins the waiting list and refund it if no berth comes free. Railpass asks for payment only when it offers a seat.
+4. **Growth.** Add read replicas for search. Split inventory by train only when one database is measured to be the limit, because a seat belongs to exactly one train.
