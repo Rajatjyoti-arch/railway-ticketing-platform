@@ -51,11 +51,15 @@ def classes_of(train):
 
 
 SPELLED = {"SF": "Superfast", "EXP": "Express", "SPL": "Special", "H": "Holiday", "JN": "Junction"}
+# Cities renamed since the source was compiled.
+RENAMED = {"BANGALORE": "Bengaluru", "MYSORE": "Mysuru", "MANGALORE": "Mangaluru", "BELGAUM": "Belagavi", "HUBLI": "Hubballi",
+           "SHIMOGA": "Shivamogga", "TUMKUR": "Tumakuru", "GULBARGA": "Kalaburagi", "GURGAON": "Gurugram",
+           "TRIVANDRUM": "Thiruvananthapuram", "ALLAHABAD": "Prayagraj", "CANT": "Cantt", "CNTL": "Central"}
 CAPITALS = {"AC", "MEMU", "DEMU", "EMU", "MMTS", "KSR", "SMVT", "BG", "MG"}
 
 
 def readable(text):
-    words = [w if w.upper() in CAPITALS else SPELLED.get(w.upper(), w.capitalize() if w.isupper() else w)
+    words = [w if w.upper() in CAPITALS else (SPELLED | RENAMED).get(w.upper(), w.capitalize() if w.isupper() else w)
              for w in text.split()]
     return " ".join(words)[:80]
 
@@ -73,6 +77,9 @@ def name_of(train):
     if start and set(words[start:]) - GENERIC:
         words = words[start:]
     codes = {train["origin_code"], train["destination_code"]}
+    # 'MAS MYS VANDE BHARAT' needs its codes only when nothing else names the train.
+    if set(words) - GENERIC - codes:
+        words = [w for w in words if w not in codes]
     return " ".join(w if w in codes else readable(w) for w in words)[:80]
 
 
