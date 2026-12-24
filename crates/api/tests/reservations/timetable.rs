@@ -154,3 +154,29 @@ async fn stations_and_repeated_searches_are_served_without_the_database() {
     let other = get(search.replace("to=CC", "to=BB"), &[]).await.unwrap();
     assert_eq!(other.status(), 503);
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn search_and_ticket_agree_on_the_arrival_time_at_a_stop_along_the_way() {
+    let f = Fixture::new(1, 120).await;
+    let day = overnight(&f).await;
+    let pool = f.service.pool();
+    // The train reaches BB at 01:00 and leaves at 01:05.
+    let path = format!("/v1/search?from=A&to=BB&origin_date={day}");
+    let fresh = || railway_api::search::router(pool.clone());
+    let planned = read(&fresh(), path.clone()).await["journeys"][0].clone();
+    let run: Uuid = planned["run_id"].as_str().unwrap().parse().unwrap();
+    let mut request = service_request(run);
+    (request.from_stop, request.to_stop) = (0, 1);
+    f.service.hold(f.owner, "along", request).await.unwrap();
+    let booked = read(&fresh(), path).await["journeys"][0].clone();
+    assert_eq!(booked["destination_at"], planned["destination_at"]);
+    let trip: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT arrival_at FROM run_stops WHERE run_id=$1 AND stop_index=1")
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(json!(trip), planned["destination_at"]);
+    f.clean().await;
+}

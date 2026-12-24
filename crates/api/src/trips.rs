@@ -39,7 +39,7 @@ pub(crate) async fn recent(
             SELECT b.id, b.run_id, b.state, b.passengers, b.travel_class AS class, b.quota,
                    b.expires_at, b.created_at, b.shared_berth, b.fare_minor, b.pnr, r.service_code, r.service_name, r.origin_date,
                    a.station_code AS origin, z.station_code AS destination, a.departure_at,
-                   z.departure_at AS destination_at,
+                   coalesce(z.arrival_at,z.departure_at) AS destination_at,
                    p.state AS payment, p.amount_minor,
                    ARRAY(SELECT s.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                        WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth

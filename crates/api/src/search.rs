@@ -195,7 +195,7 @@ impl Catalog {
             .await
             .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
         let mut rows:Vec<Journey>=sqlx::query_as("SELECT * FROM (SELECT * FROM (SELECT DISTINCT ON (r.id) r.id AS run_id,r.service_code,r.origin_date,
-      a.stop_index AS from_stop,b.stop_index AS to_stop,a.departure_at,b.departure_at AS destination_at,
+      a.stop_index AS from_stop,b.stop_index AS to_stop,a.departure_at,coalesce(b.arrival_at,b.departure_at) AS destination_at,
       EXISTS(SELECT 1 FROM sales s WHERE s.run_id=r.id) AS gated,
       coalesce((SELECT jsonb_object_agg(p.travel_class,p.opens_at) FROM tatkal_pools p
          WHERE p.run_id=r.id AND p.released_at IS NULL AND p.from_stop<=a.stop_index
