@@ -132,7 +132,8 @@ async fn receive_body(request: Request, next: Next) -> Response {
 }
 
 async fn limit(State(slots): State<Arc<Semaphore>>, request: Request, next: Next) -> Response {
-    let Ok(_permit) = slots.try_acquire_owned() else {
+    // Wait briefly, in order, so someone paying is not refused by a moment's rush.
+    let Some(_permit) = crate::search::turn(&slots).await else {
         tracing::warn!("request concurrency limit reached");
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -566,4 +567,35 @@ async fn withdraw(
 struct WaitOptions {
     #[serde(default)]
     accept_rac: bool,
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn answers(work: Duration, visitors: usize) -> Vec<StatusCode> {
+        let app = Router::new()
+            .route("/", get(move || tokio::time::sleep(work)))
+            .layer(middleware::from_fn_with_state(
+                Arc::new(Semaphore::new(1)),
+                limit,
+            ));
+        let send = (0..visitors).map(|_| {
+            let request = Request::get("/").body(Body::empty()).unwrap();
+            app.clone().oneshot(request)
+        });
+        let answers = futures_util::future::join_all(send).await;
+        answers.into_iter().map(|a| a.unwrap().status()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_short_rush_waits_for_a_slot_and_a_long_one_is_refused() {
+        let short = answers(Duration::from_millis(50), 6).await;
+        assert!(short.iter().all(|status| *status == StatusCode::OK));
+        let long = answers(Duration::from_secs(1), 3).await;
+        let refused = |s: &&StatusCode| **s == StatusCode::TOO_MANY_REQUESTS;
+        assert_eq!(long.iter().filter(refused).count(), 2);
+    }
 }
