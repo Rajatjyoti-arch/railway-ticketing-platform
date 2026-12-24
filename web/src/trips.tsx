@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, change, openPayment, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
-import { ChangePassword } from "./account";
+import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
 import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
@@ -68,6 +68,7 @@ export function TripList() {
       const page = await api<Trips>(`/v1/me/trips?before=${next}`);
       setOlder({ bookings: [...(older ?? data).bookings, ...page.bookings], next_before: page.next_before });
     })}>Show older trips</button>}</>}
+    <UnconfirmedEmail />
     {profile.email && <ChangePassword />}
   </div>;
 }

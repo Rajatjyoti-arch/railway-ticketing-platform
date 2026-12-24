@@ -121,6 +121,8 @@ form > div:empty { margin-bottom: -1.1rem; }
   border: 0 solid; border-image: linear-gradient(var(--rail-deep) calc(100% - .5rem), #e3b400 0) fill 0 / 0 / 9rem 100vw var(--below); }
 .back { position: relative; z-index: 1; font-weight: 600; justify-self: start; color: #fff; background: var(--rail-deep); }
 .back:focus-visible { outline-color: var(--board); }
+.stack { display: grid; gap: 1rem; justify-items: start; }
+.stack > p:empty, .stack > div:empty { position: absolute; }
 .panel, .page > form, .split form { background: var(--paper); border-radius: 12px; padding: clamp(1.1rem, 3vw, 1.75rem); box-shadow: var(--lift); }
 .problem { display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.15rem; background: var(--stop-soft); border-left: 5px solid var(--stop); border-radius: 4px; }
 .notice { max-width: none; display: grid; gap: .75rem; justify-items: start; padding: .9rem 1.15rem; background: var(--wait-soft); border-radius: 4px; }
