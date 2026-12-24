@@ -4,7 +4,8 @@ ALTER TABLE run_stops ADD COLUMN arrival_at timestamptz;
 UPDATE run_stops s SET arrival_at=india_time(r.origin_date,p.arrives)
 FROM train_runs r JOIN service_stops p ON p.number=r.service_code
 WHERE s.run_id=r.id AND s.stop_index=p.stop_index AND s.station_code=p.station_code
-  AND r.id=service_run(r.service_code,r.origin_date);
+  -- Compare as text. Trains published by hand may have codes that fit no such ID.
+  AND r.id::text=r.service_code || to_char(r.origin_date,'"000-"YYYY"-8000-8000-00000000"MMDD');
 
 CREATE OR REPLACE FUNCTION ensure_run(run uuid) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE chosen record; stops integer; created integer;
