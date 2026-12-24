@@ -49,7 +49,7 @@ export function ChangePassword() {
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState(false);
   const { busy, error, run } = useAction();
-  return <section><h2>Password</h2>
+  return <section className="settings"><h2>Password</h2>
     <p role="status">{done && "Password changed. Every other device is signed out."}</p>
     {!open ? <button type="button" onClick={() => { setOpen(true); setDone(false); }}>Change password</button>
       : <form onSubmit={event => {

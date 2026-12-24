@@ -2,6 +2,7 @@
   --ink: #10243f; --soft: #4a5c74; --rail: #173f73; --rail-deep: #0f2d55; --sky: #e9f0f7; --paper: #fff;
   --line: #c3d0df; --board: #ffcb05; --board-ink: #14130c; --go: #12693f; --go-soft: #dcf1e5;
   --wait: #7a4a00; --wait-soft: #ffeec2; --stop: #a3241b; --stop-soft: #fbe3e0;
+  --lift: 0 1px 0 var(--line), 0 18px 40px -26px rgb(15 45 85 / .5);
   --display: "Anybody Variable", "Arial Narrow", sans-serif; --text: "Hanken Grotesk Variable", system-ui, sans-serif;
   font: 400 1.0625rem/1.5 var(--text); color: var(--ink); background: var(--sky); accent-color: var(--rail);
 }
@@ -48,7 +49,7 @@ form label > * { font-weight: 400; }
 /* Header and footer */
 .skip { position: absolute; left: 1rem; top: -4rem; background: var(--paper); padding: .6rem 1rem; z-index: 2; }
 .skip:focus { top: .5rem; }
-.site { background: var(--rail-deep); color: #fff; padding: .4rem clamp(1rem, 4vw, 3rem); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 2rem; }
+.site { position: relative; z-index: 2; background: var(--rail-deep); color: #fff; padding: .4rem clamp(1rem, 4vw, 3rem); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 2rem; }
 .site :focus-visible { outline-color: var(--board); }
 .site a, .site button { color: #fff; text-decoration: none; }
 .brand { font: 850 1.45rem/1 var(--display); font-stretch: 120%; padding: .6rem 0; }
@@ -57,7 +58,8 @@ form label > * { font-weight: 400; }
 .site nav a:hover, .site nav button:hover { text-decoration: underline; text-underline-offset: .3em; }
 .site nav [aria-current] { border-bottom-color: var(--board); }
 .offline { background: var(--wait-soft); color: var(--wait); padding: .7rem clamp(1rem, 4vw, 3rem); max-width: none; font-weight: 600; }
-.site-foot { padding: 1.5rem clamp(1rem, 4vw, 3rem) 2rem; color: var(--soft); font-size: .95rem; }
+.site-foot { padding: 1.6rem clamp(1rem, 4vw, 3rem) 2rem; background: var(--rail-deep); color: #c6d6ea; font-size: .95rem; }
+.site-foot p { max-width: none; }
 
 /* The station name board: a yellow plate on two posts, standing on the platform edge */
 .board { background: linear-gradient(var(--rail-deep) 0 5.5rem, transparent 5.5rem); padding: 1.6rem clamp(1rem, 4vw, 3rem) 0; }
@@ -79,9 +81,9 @@ form label > * { font-weight: 400; }
 .board label > span, .board legend { font-size: .975rem; font-weight: 600; padding: 0; }
 .board-names { display: grid; grid-template-columns: 1fr auto 1fr; gap: 1rem 1.5rem; align-items: end; }
 .board-names label { min-width: 0; }
-.station { position: relative; min-width: 0; }
+.station { position: relative; min-width: 0; container-type: inline-size; }
 .station > label { display: block; font-size: .975rem; font-weight: 600; }
-.station input { border: 0; border-bottom: 4px solid var(--board-ink); border-radius: 0; background: none; padding: 0 4.5rem 0 0; min-height: 0; font: 850 clamp(1.8rem, 1rem + 2.6vw, 3.1rem)/1.3 var(--display); font-stretch: max(50%, calc(84% - var(--long) * 4%)); font-size: calc(clamp(1.8rem, 1rem + 2.6vw, 3.1rem) * max(.55, 1 - var(--long) * .024)); line-height: 4rem; text-overflow: ellipsis; cursor: text; }
+.station input { border: 0; border-bottom: 4px solid var(--board-ink); border-radius: 0; background: none; padding: 0 4.5rem 0 0; min-height: 0; font: 850 clamp(1.8rem, 1rem + 2.6vw, 3.1rem)/1.3 var(--display); font-stretch: max(50%, calc(84% - var(--long) * 4%)); font-size: clamp(.9rem, (100cqw - 4.6rem) / var(--fit), clamp(1.8rem, 1rem + 2.6vw, 3.1rem)); line-height: 4rem; text-overflow: ellipsis; cursor: text; }
 .station input::selection { background: var(--board-ink); color: var(--board); }
 .station [aria-invalid="true"] { border-bottom-style: dashed; }
 .station .code { position: absolute; right: 0; bottom: .95rem; font: 750 1.05rem/1 var(--display); }
@@ -94,7 +96,10 @@ form label > * { font-weight: 400; }
 .swap { width: 3rem; height: 3rem; min-height: 0; padding: .6rem; margin-bottom: .4rem; background: var(--board-ink); border: 0; border-radius: 50%; }
 .swap:hover { background: #3a3720; }
 .swap svg { display: block; fill: none; stroke: var(--board); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-.board-details { display: grid; grid-template-columns: 1.2fr 1.2fr .8fr 1.4fr; gap: 1rem 1.5rem; margin-top: 1.5rem; align-items: end; }
+.board-details { display: grid; grid-template-columns: 1.2fr 1.2fr .8fr 1.4fr; gap: 1rem 1.5rem; margin-top: 1.5rem; align-items: start; }
+.board-details fieldset label { margin-top: .1rem; }
+.settings { justify-items: start; }
+.settings form { max-width: 30rem; }
 .board-details input, .board-details select { border-color: var(--board-ink); }
 .board-details fieldset { display: flex; flex-wrap: wrap; column-gap: 1.3rem; }
 .board-details fieldset label { display: flex; align-items: center; gap: .5rem; min-height: 2.9rem; font-weight: 600; accent-color: var(--board-ink); }
@@ -106,11 +111,17 @@ form label > * { font-weight: 400; }
 .page > * { min-width: 0; }
 .page > button { justify-self: start; }
 /* Message areas stay in the page so they are announced, but take no space while empty. */
-.page > div:empty { margin-bottom: -1.25rem; }
+.page > div:empty { position: absolute; }
 form > div:empty { margin-bottom: -1.1rem; }
 .page.narrow { max-width: 46rem; }
 .page section { display: grid; gap: .9rem; margin-top: 1.75rem; padding-top: 1.75rem; border-top: 2px solid var(--line); }
-.back { font-weight: 600; justify-self: start; }
+/* Every page opens on the same platform as the search board: a dark band that ends in the
+   yellow edge line. It is painted from the title, so it always fits the title's height. */
+.page > h1 { --below: 2.6rem; color: #fff; background: var(--rail-deep); margin-bottom: calc(var(--below) + 1rem);
+  border: 0 solid; border-image: linear-gradient(var(--rail-deep) calc(100% - .5rem), #e3b400 0) fill 0 / 0 / 9rem 100vw var(--below); }
+.back { position: relative; z-index: 1; font-weight: 600; justify-self: start; color: #fff; background: var(--rail-deep); }
+.back:focus-visible { outline-color: var(--board); }
+.panel, .page > form, .split form { background: var(--paper); border-radius: 12px; padding: clamp(1.1rem, 3vw, 1.75rem); box-shadow: var(--lift); }
 .problem { display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.15rem; background: var(--stop-soft); border-left: 5px solid var(--stop); border-radius: 4px; }
 .notice { max-width: none; display: grid; gap: .75rem; justify-items: start; padding: .9rem 1.15rem; background: var(--wait-soft); border-radius: 4px; }
 .empty { padding: 1.5rem 0; display: grid; gap: 1rem; justify-items: start; font-size: 1.15rem; }
@@ -123,7 +134,7 @@ form > div:empty { margin-bottom: -1.1rem; }
 /* Timetable */
 .results-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1.5rem; }
 .results-head p { color: var(--soft); }
-.timetable { background: var(--paper); border-radius: 8px; padding: .25rem 1.5rem; }
+.timetable { background: var(--paper); border-radius: 12px; box-shadow: var(--lift); padding: .25rem 1.5rem; }
 .timetable li, .clock { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 13.5rem; column-gap: 2rem; }
 .timetable li { align-items: center; padding: 1.35rem 0; border-top: 2px solid var(--sky); }
 .clock { height: 2.4rem; }
@@ -155,12 +166,13 @@ form > div:empty { margin-bottom: -1.1rem; }
 .unreserved td span { color: var(--soft); }
 
 /* Booking and ticket */
-.split { grid-template-columns: minmax(0, 1.5fr) minmax(16rem, 1fr); gap: 2rem 3.5rem; align-items: start; }
+.split { grid-template-columns: minmax(0, 1.5fr) minmax(16rem, 1fr); column-gap: 2.5rem; align-items: start; }
+.split > :is(.back, h1) { grid-column: 1 / -1; }
 .split > div { display: grid; gap: 1.25rem; }
 .gate { display: grid; gap: 1rem; justify-items: start; }
 .traveller { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem; gap: .5rem 1rem; }
 .traveller legend, .fields legend { font: 750 1.1rem var(--display); padding: 0 0 .4rem; }
-.summary, .ticket { background: var(--paper); border-radius: 8px; padding: 1.5rem; display: grid; gap: 1.25rem; }
+.summary, .ticket { background: var(--paper); border-radius: 12px; box-shadow: var(--lift); padding: 1.5rem; display: grid; gap: 1.25rem; }
 .stops { display: grid; }
 .stops li { display: grid; grid-template-columns: 4.2rem 1fr; column-gap: 2.2rem; position: relative; padding-bottom: 1.3rem; }
 .stops li:last-child { padding-bottom: 0; }
@@ -178,7 +190,7 @@ dt { color: var(--soft); } dd { text-align: right; }
 .countdown { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .countdown b { font: 750 1.4rem var(--display); }
 .ticket header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 1rem; margin: -1.5rem -1.5rem 0; padding: 1.25rem 1.5rem; background: var(--rail); color: #fff; border-radius: 8px 8px 0 0; }
-.ticket { border-radius: 14px; box-shadow: 0 1px 0 var(--line), 0 18px 40px -24px rgb(15 45 85 / .55); }
+.ticket { border-radius: 14px; }
 .ticket header { border-radius: 14px 14px 0 0; }
 .ticket table { position: relative; }
 .ticket dl { position: relative; border-top: 3px dotted var(--line); padding-top: 1.25rem; }
@@ -197,9 +209,9 @@ th, td { text-align: left; padding: .55rem .9rem .55rem 0; border-bottom: 2px so
 thead th { color: var(--soft); font-weight: 500; }
 tbody th { font-weight: 600; } th small { color: var(--soft); font-weight: 400; }
 .number { text-align: right; padding-right: 0; }
-.trips { background: var(--paper); border-radius: 8px; padding: 0 1.5rem; }
-.trips li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; padding: 1.25rem 0; border-top: 2px solid var(--sky); }
-.trips li:first-child { border: 0; }
+.trips { display: grid; gap: .9rem; }
+.trips li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; padding: 1.25rem 1.5rem; background: var(--paper); border-radius: 12px; border-left: .5rem solid var(--soft); box-shadow: var(--lift); }
+.trips li.go { border-color: var(--go); } .trips li.wait { border-color: var(--board); }
 .trips li > div:first-child { flex: 1 1 18rem; }
 .trips p { color: var(--soft); } .trips .tag { color: var(--stop); } .trips .tag.go { color: var(--go); } .trips .tag.wait { color: var(--wait); }
 
@@ -218,7 +230,7 @@ input[type="checkbox"] { width: 1.3rem; height: 1.3rem; min-height: 0; margin: 0
   .timetable li { grid-template-columns: minmax(0, 1fr) auto; gap: 1rem; }
   .clock { display: none; }
   .timetable li:first-child { border: 0; }
-  .station input { font-stretch: max(50%, calc(66% - var(--long) * 4%)); font-size: calc(2rem * max(.42, 1 - var(--long) * .024)); line-height: 3rem; }
+  .station input { font-stretch: max(50%, calc(66% - var(--long) * 2%)); line-height: 3rem; }
   .mapped { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .network { height: 22rem; order: 1; margin: 0; }
   .run { grid-column: 1 / -1; grid-row: 2; }
@@ -226,11 +238,14 @@ input[type="checkbox"] { width: 1.3rem; height: 1.3rem; min-height: 0; margin: 0
   .offer button { margin: 0; grid-column: 2; grid-row: 1 / 3; }
   .board-details { grid-template-columns: 1fr 1fr; }
   .split { grid-template-columns: minmax(0, 1fr); }
-  .split .summary { order: -1; }
+  .split .summary { grid-row: 3; }
 }
 @media (max-width: 38rem) {
   .board-names { grid-template-columns: minmax(0, 1fr) auto; }
   .station { grid-column: 1; }
+  /* The code moves up beside the label, so the name has the whole line. */
+  .station .code { top: .3rem; bottom: auto; }
+  .station input { padding-right: 0; font-size: clamp(.85rem, 100cqw / var(--fit) * 1.05, 2rem); }
   .times { align-items: start; }
   .times small { display: block; text-align: right; }
   .swap { grid-column: 2; grid-row: 1 / 3; align-self: center; margin: 0; }
@@ -239,4 +254,4 @@ input[type="checkbox"] { width: 1.3rem; height: 1.3rem; min-height: 0; margin: 0
   .pnr { text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; } }
-@media print { .site, .site-foot, .back, .no-print, .page > button, .skip { display: none !important; } :root { background: #fff; } .ticket { border: 1px solid; } .ticket header { color: #000; background: none; } }
+@media print { .page > h1 { color: #000; background: none; border-image: none; margin: 0; } .site, .site-foot, .back, .no-print, .page > button, .skip { display: none !important; } :root { background: #fff; } .ticket { border: 1px solid; } .ticket header { color: #000; background: none; } }

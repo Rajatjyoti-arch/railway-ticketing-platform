@@ -41,7 +41,7 @@ export function TripList() {
     {!data && !error && <div className="loading" aria-hidden="true"><i /><i /></div>}
     {data && !data.waiting.length && !data.bookings.length && <div className="empty"><p>You have no trips yet.</p>
       <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>}
-    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id}>
+    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className="wait">
       <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
         <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
         <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
@@ -57,7 +57,7 @@ export function TripList() {
     {profile.email && <p className="hint order-last">Your account ID is {profile.account_id}. Staff may ask for it when they check your identity.</p>}
     {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{bookings.map(trip => {
       const now = status(trip);
-      return <li key={trip.id}>
+      return <li key={trip.id} className={now.tone}>
         <div><h3><Link href={`/trip/${trip.id}`}>{station(trip.origin)} to {station(trip.destination)}</Link></h3>
           <p>{trip.service_name ?? trip.service_code}, {trip.departure_at ? `${day(trip.departure_at)} at ${time(trip.departure_at)}` : day(`${trip.origin_date}T12:00:00+05:30`)}</p>
           <p>{people(trip.passengers)}, {classes[trip.class]}{trip.pnr && `, PNR ${trip.pnr}`}</p></div>

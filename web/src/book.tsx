@@ -54,12 +54,12 @@ export function Book() {
   };
 
   return <div className="page split">
+    <Link href={back} className="back">Back to trains</Link>
+    <PageTitle page="Book">{wait ? "Join the waitlist" : "Who is travelling?"}</PageTitle>
     <div>
-      <Link href={back} className="back">Back to trains</Link>
-      <PageTitle page="Book">{wait ? "Join the waitlist" : "Who is travelling?"}</PageTitle>
       {held ? <div className="problem"><p>An earlier request is unfinished. Check it before starting another.</p>
         <button type="button" onClick={() => go("/recover")}>Check earlier request</button></div>
-      : !profile ? <div className="gate"><p>Sign in so your seats and ticket stay with you.</p>
+      : !profile ? <div className="gate panel"><p>Sign in so your seats and ticket stay with you.</p>
         <button type="button" className="primary" onClick={() => go("/sign-in?next=/book")}>Sign in or create an account</button></div>
       : <form onSubmit={send}>
         {wait ? <p>We will offer you {passengers === 1 ? "a seat" : "seats"} in turn as they come free.

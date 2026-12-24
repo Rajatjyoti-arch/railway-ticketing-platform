@@ -1,9 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Station } from "./api";
 
+/** Many people still type the former names. */
+const former: Record<string, string> = {
+  bangalore: "bengaluru", mysore: "mysuru", mangalore: "mangaluru", hubli: "hubballi", trivandrum: "thiruvananthapuram",
+  allahabad: "prayagraj", gurgaon: "gurugram", bombay: "mumbai", madras: "chennai", calcutta: "kolkata", baroda: "vadodara", poona: "pune",
+};
+
 /** The exact code first, then names with a word that starts with the text, busiest first. */
 export function findStations(stations: Station[], text: string): Station[] {
-  const wanted = text.trim().toLowerCase();
+  const typed = text.trim().toLowerCase();
+  const wanted = former[typed] ?? typed;
   if (!wanted) return [];
   const rank = (s: Station) => {
     const name = s.name.toLowerCase();
@@ -22,6 +29,7 @@ export function StationField({ label, stations, value, invalid, onChange }: {
   const [text, setText] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const found = useMemo(() => findStations(stations, text ?? ""), [stations, text]);
+  const shown = text ?? chosen?.name ?? "";
   const open = text !== null && text.trim() !== "";
   const pick = (station: Station | undefined) => { if (station) onChange(station.code); setText(null); };
   return <div className="station">
@@ -29,8 +37,8 @@ export function StationField({ label, stations, value, invalid, onChange }: {
     <input id={id} role="combobox" autoComplete="off" spellCheck={false} aria-expanded={open} aria-autocomplete="list"
       aria-controls={`${id}-list`} aria-activedescendant={open && found[active] ? `${id}-${active}` : undefined}
       // Real boards squeeze long names to fit, and so does the variable width of this typeface.
-      style={{ "--long": Math.max(0, (text ?? chosen?.name ?? "").length - 11) } as CSSProperties}
-      aria-invalid={invalid} value={text ?? chosen?.name ?? ""} onFocus={e => e.target.select()}
+      style={{ "--long": Math.max(0, shown.length - 11), "--fit": Math.max(6, shown.length * .5) } as CSSProperties}
+      aria-invalid={invalid} value={shown} onFocus={e => e.target.select()}
       onChange={e => { setText(e.target.value); setActive(0); }} onBlur={() => setText(null)}
       onKeyDown={e => {
         if (!open) return;
