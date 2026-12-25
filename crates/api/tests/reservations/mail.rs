@@ -305,3 +305,141 @@ async fn a_mail_outage_delays_messages_and_waitlist_offers_are_announced() {
     assert!(offer.contains("/trip/"));
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn parallel_requests_send_one_link_and_a_stranger_cannot_use_them_all_up() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let ask = || railway_api::mail::request_link(pool, "asha@example.com", "reset");
+    let resets = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM emails WHERE kind='reset'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let (a, b, c, d) = tokio::join!(ask(), ask(), ask(), ask());
+    for answer in [a, b, c, d] {
+        answer.unwrap();
+    }
+    assert_eq!(resets().await, 1);
+    let later = "UPDATE emails SET created_at=created_at-interval '3 minutes'";
+    for _ in 0..5 {
+        sqlx::query(later).execute(pool).await.unwrap();
+        ask().await.unwrap();
+    }
+    assert_eq!(resets().await, 3);
+    // By the time the first link expires, its owner can ask again.
+    let old = "UPDATE emails SET created_at=created_at-interval '20 minutes'";
+    sqlx::query(old).execute(pool).await.unwrap();
+    ask().await.unwrap();
+    assert_eq!(resets().await, 4);
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_reset_wins_over_sign_ins_and_password_changes_already_under_way() {
+    let f = Fixture::new(1, 120).await;
+    let pool = f.service.pool();
+    let (owner, _) = accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    let network = std::net::Ipv4Addr::LOCALHOST.into();
+    let mut reset = pool.begin().await.unwrap();
+    // The reset holds the account while both requests check the old password.
+    sqlx::query("UPDATE accounts SET password_hash=password_hash||'new' WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&mut *reset)
+        .await
+        .unwrap();
+    let (one, two) = (pool.clone(), pool.clone());
+    let change = tokio::spawn(async move {
+        accounts::change_password(&one, owner, "long enough 1", "long enough 2", network).await
+    });
+    let login = tokio::spawn(async move {
+        accounts::login(&two, "asha@example.com", "long enough 1", network).await
+    });
+    let blocked = "SELECT count(*) FROM pg_stat_activity
+                   WHERE datname=current_database() AND wait_event_type='Lock'";
+    for i in 0.. {
+        let waiting: i64 = sqlx::query_scalar(blocked).fetch_one(pool).await.unwrap();
+        if waiting >= 2 {
+            break;
+        }
+        assert!(i < 200, "both requests must wait for the reset");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    sqlx::query("DELETE FROM api_sessions")
+        .execute(&mut *reset)
+        .await
+        .unwrap();
+    reset.commit().await.unwrap();
+    assert!(matches!(change.await.unwrap(), Err(Error::LoginFailed)));
+    assert!(matches!(login.await.unwrap(), Err(Error::LoginFailed)));
+    assert_eq!(f.count("api_sessions").await, 0);
+    let kept: bool =
+        sqlx::query_scalar("SELECT password_hash LIKE '%new' FROM accounts WHERE owner_id=$1")
+            .bind(owner)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(kept, "the reset password stays");
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_failed_sign_up_leaves_the_address_free_and_stale_news_is_not_sent() {
+    let f = Fixture::new(1, 120).await;
+    let post = Post::new(&f).await;
+    let pool = f.service.pool();
+    let join = || accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1");
+    let rename = |sql: &'static str| sqlx::raw_sql(sql).execute(pool);
+    rename("ALTER TABLE emails RENAME TO broken").await.unwrap();
+    assert!(join().await.is_err());
+    rename("ALTER TABLE broken RENAME TO emails").await.unwrap();
+    let (owner, _) = join().await.unwrap();
+    let link = token(&post.deliver().await[0], "confirm-email");
+    accounts::confirm_email(pool, &link).await.unwrap();
+
+    // Booked and cancelled before the mail worker got to it.
+    let booking = post
+        .service
+        .hold(owner, "a", f.request(0, 3, 1))
+        .await
+        .unwrap();
+    post.service.confirm(owner, booking.id).await.unwrap();
+    post.service.cancel(owner, booking.id).await.unwrap();
+    let [only] = &post.deliver().await[..] else {
+        panic!("one message")
+    };
+    assert!(only.contains("Trip cancelled"));
+
+    // Offered and already paid.
+    let blocker = f
+        .service
+        .hold(Uuid::new_v4(), "b", f.request(0, 3, 1))
+        .await;
+    let entry = post
+        .service
+        .join_waitlist(owner, "w", f.request(0, 3, 1), None, false)
+        .await
+        .unwrap();
+    f.force_due(blocker.unwrap().id).await;
+    post.service.expire_due().await.unwrap();
+    post.service.promote_waiters().await.unwrap();
+    let entry = post.service.waitlist_status(owner, entry.id).await.unwrap();
+    post.service
+        .confirm(owner, entry.booking_id.unwrap())
+        .await
+        .unwrap();
+    let [only] = &post.deliver().await[..] else {
+        panic!("one message")
+    };
+    assert!(only.contains("Your ticket"));
+    f.clean().await;
+}

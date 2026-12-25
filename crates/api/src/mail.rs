@@ -42,21 +42,39 @@ pub(crate) async fn about_booking(
 
 /// Queue a link to confirm an address or choose a new password. The answer is the
 /// same whether or not the account exists. An account gets one message of each kind
-/// every two minutes and five an hour. That stops a flood without letting a stranger
-/// block someone's own request for long.
+/// every two minutes, and three in half an hour. Reset links last that long, so a
+/// stranger who uses up the limit leaves the owner with a link that still works.
 pub async fn request_link(pool: &PgPool, email: &str, purpose: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO emails(owner_id,kind)
-         SELECT owner_id,$2 FROM accounts a WHERE email=$1
-           AND ($2='reset' OR email_verified_at IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM emails e WHERE e.owner_id=a.owner_id AND e.kind=$2
-                 AND e.created_at>clock_timestamp()-interval '2 minutes')
-           AND 5>(SELECT count(*) FROM emails e WHERE e.owner_id=a.owner_id AND e.kind=$2
-                 AND e.created_at>clock_timestamp()-interval '1 hour')",
+    let mut tx = pool.begin().await?;
+    queue_link(&mut tx, email, purpose).await?;
+    tx.commit().await
+}
+
+/// The same, as part of a transaction that is already open.
+pub(crate) async fn queue_link(
+    tx: &mut Transaction<'_, Postgres>,
+    email: &str,
+    purpose: &str,
+) -> Result<(), sqlx::Error> {
+    // Lock first and count in the next statement, so parallel requests see each other.
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT owner_id FROM accounts WHERE email=$1
+           AND ($2='reset' OR email_verified_at IS NULL) FOR NO KEY UPDATE",
     )
     .bind(email)
     .bind(purpose)
-    .execute(pool)
+    .fetch_optional(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO emails(owner_id,kind)
+         SELECT $1,$2 FROM (SELECT count(*) AS sent,max(created_at) AS latest FROM emails
+             WHERE owner_id=$1 AND kind=$2 AND created_at>clock_timestamp()-interval '30 minutes') recent
+         WHERE $1 IS NOT NULL AND sent<3
+           AND (latest IS NULL OR latest<=clock_timestamp()-interval '2 minutes')",
+    )
+    .bind(owner)
+    .bind(purpose)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -92,6 +110,7 @@ struct Due {
 
 #[derive(FromRow)]
 struct Trip {
+    state: Option<String>,
     service_code: String,
     service_name: Option<String>,
     origin: String,
@@ -248,7 +267,7 @@ impl Mailer {
             }));
         }
         let trip: Option<Trip> = sqlx::query_as(
-            "SELECT r.service_code,r.service_name,coalesce(sa.name,a.station_code,'your boarding stop') AS origin,
+            "SELECT b.state,r.service_code,r.service_name,coalesce(sa.name,a.station_code,'your boarding stop') AS origin,
                 coalesce(sz.name,z.station_code,'your destination') AS destination,a.departure_at AS departs,
                 coalesce(z.arrival_at,z.departure_at) AS arrives,t.travel_class,b.pnr,b.fare_minor,
                 CASE WHEN p.state IN ('REFUND_PENDING','REFUNDED') THEN coalesce(p.refund_minor,p.amount_minor) ELSE 0 END AS refund_minor,
@@ -269,6 +288,15 @@ impl Mailer {
         .fetch_optional(&self.pool)
         .await?;
         let Some(trip) = trip else { return Ok(None) };
+        // The booking may have moved on while the message waited to be sent.
+        let still = match due.kind.as_str() {
+            "ticket" | "upgraded" => Some("CONFIRMED"),
+            "offer" => Some("HELD"),
+            _ => None,
+        };
+        if still.is_some() && still != trip.state.as_deref() {
+            return Ok(None);
+        }
         let route = format!("{} to {}", trip.origin, trip.destination);
         let page = match due.booking_id {
             Some(id) => format!("{}/trip/{id}", self.site),

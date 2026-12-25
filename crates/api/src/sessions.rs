@@ -8,7 +8,10 @@ pub async fn issue(pool: &PgPool, owner: Uuid) -> Result<String, sqlx::Error> {
     issue_on(&mut connection, owner).await
 }
 
-async fn issue_on(connection: &mut PgConnection, owner: Uuid) -> Result<String, sqlx::Error> {
+pub(crate) async fn issue_on(
+    connection: &mut PgConnection,
+    owner: Uuid,
+) -> Result<String, sqlx::Error> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     sqlx::query("INSERT INTO api_sessions VALUES ($1,$2,clock_timestamp() + interval '1 hour')")
         .bind(Sha256::digest(token.as_bytes()).to_vec())

@@ -138,6 +138,8 @@ pub async fn register(
     let secret = password.to_owned();
     let hashed = off_thread(move || hash(&secret)).await?;
     let owner = Uuid::new_v4();
+    // One transaction, so a failure never leaves the address taken without a link.
+    let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO accounts(owner_id,email,display_name,password_hash) VALUES($1,$2,$3,$4)
          ON CONFLICT (email) DO NOTHING",
@@ -146,17 +148,42 @@ pub async fn register(
     .bind(&email)
     .bind(name)
     .bind(hashed)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
         return Err(Error::EmailTaken);
     }
-    crate::mail::request_link(pool, &email, "confirm").await?;
-    Ok((owner, sessions::issue(pool, owner).await?))
+    crate::mail::queue_link(&mut tx, &email, "confirm").await?;
+    let token = sessions::issue_on(&mut tx, owner).await?;
+    tx.commit().await?;
+    Ok((owner, token))
 }
 
 /// Unknown, wrong and paused sign-ins give one answer, so it reveals no accounts.
 pub async fn login(
+    pool: &PgPool,
+    email: &str,
+    password: &str,
+    network: IpAddr,
+) -> Result<(Uuid, String), Error> {
+    let (owner, verified) = verify(pool, email, password, network).await?;
+    let mut tx = pool.begin().await?;
+    // Checking takes a while. A password changed meanwhile must not open a session,
+    // and the lock makes a later change wait, so that it ends this session too.
+    let current: Option<Uuid> = sqlx::query_scalar(
+        "SELECT owner_id FROM accounts WHERE owner_id=$1 AND password_hash=$2 FOR SHARE",
+    )
+    .bind(owner)
+    .bind(verified)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let token = sessions::issue_on(&mut tx, current.ok_or(Error::LoginFailed)?).await?;
+    tx.commit().await?;
+    Ok((owner, token))
+}
+
+/// Check a password. Returns the account and the stored hash that matched.
+async fn verify(
     pool: &PgPool,
     email: &str,
     password: &str,
@@ -193,7 +220,8 @@ pub async fn login(
         None => (None, UNKNOWN_ACCOUNT.clone()),
     };
     let secret = password.to_owned();
-    let correct = off_thread(move || matches(&secret, &stored)).await?;
+    let hash = stored.clone();
+    let correct = off_thread(move || matches(&secret, &hash)).await?;
     let Some(owner) = owner.filter(|_| correct) else {
         return Err(Error::LoginFailed);
     };
@@ -202,7 +230,7 @@ pub async fn login(
         .bind(network.to_string())
         .execute(pool)
         .await?;
-    Ok((owner, sessions::issue(pool, owner).await?))
+    Ok((owner, stored))
 }
 
 /// Ends every other session, so whoever learned the old password is signed out.
@@ -219,12 +247,21 @@ pub async fn change_password(
         .fetch_optional(pool)
         .await?;
     // Signing in again also limits guesses made from a stolen session.
-    login(pool, &email.ok_or(Error::NotFound)?, current, network).await?;
+    let email = email.ok_or(Error::NotFound)?;
+    let (_, verified) = verify(pool, &email, current, network).await?;
     let hashed = hash_password(new).await?;
     let mut tx = pool.begin().await?;
-    set_password(&mut tx, owner, hashed).await?;
+    // A reset may have finished since the check. It must not be undone.
+    let current: Option<Uuid> = sqlx::query_scalar(
+        "SELECT owner_id FROM accounts WHERE owner_id=$1 AND password_hash=$2 FOR UPDATE",
+    )
+    .bind(owner)
+    .bind(verified)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let token = set_password(&mut tx, current.ok_or(Error::LoginFailed)?, hashed).await?;
     tx.commit().await?;
-    Ok(sessions::issue(pool, owner).await?)
+    Ok(token)
 }
 
 async fn hash_password(password: &str) -> Result<String, Error> {
@@ -232,33 +269,26 @@ async fn hash_password(password: &str) -> Result<String, Error> {
     off_thread(move || hash(&secret)).await
 }
 
-/// Ends every session and unused link along with the old password.
+/// Ends every session and unused reset link along with the old password, then opens
+/// a new session.
 async fn set_password(
     tx: &mut Transaction<'_, Postgres>,
     owner: Uuid,
     hashed: String,
-) -> Result<(), sqlx::Error> {
-    for (sql, value) in [
-        (
-            "UPDATE accounts SET password_hash=$2 WHERE owner_id=$1",
-            hashed.as_str(),
-        ),
-        (
-            "DELETE FROM api_sessions WHERE owner_id=$1 AND $2<>''",
-            "all",
-        ),
-        (
-            "DELETE FROM email_links WHERE owner_id=$1 AND purpose=$2",
-            "reset",
-        ),
+) -> Result<String, sqlx::Error> {
+    // First, because its lock keeps sign-ins out until the sessions are gone.
+    sqlx::query("UPDATE accounts SET password_hash=$2 WHERE owner_id=$1")
+        .bind(owner)
+        .bind(hashed)
+        .execute(&mut **tx)
+        .await?;
+    for sql in [
+        "DELETE FROM api_sessions WHERE owner_id=$1",
+        "DELETE FROM email_links WHERE owner_id=$1 AND purpose='reset'",
     ] {
-        sqlx::query(sql)
-            .bind(owner)
-            .bind(value)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(sql).bind(owner).execute(&mut **tx).await?;
     }
-    Ok(())
+    sessions::issue_on(tx, owner).await
 }
 
 /// Choose a new password with a link from an email. Opening the link proves the
@@ -282,13 +312,13 @@ pub async fn reset_password(
     let hashed = hash_password(new).await?;
     let mut tx = pool.begin().await?;
     let owner = crate::mail::redeem(&mut tx, token, "reset").await?;
-    set_password(&mut tx, owner, hashed).await?;
+    let session = set_password(&mut tx, owner, hashed).await?;
     sqlx::query("UPDATE accounts SET email_verified_at=coalesce(email_verified_at,clock_timestamp()) WHERE owner_id=$1")
         .bind(owner)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((owner, sessions::issue(pool, owner).await?))
+    Ok((owner, session))
 }
 
 pub async fn confirm_email(pool: &PgPool, token: &str) -> Result<(), Error> {
@@ -319,7 +349,7 @@ async fn profile(pool: &PgPool, owner: Uuid) -> Result<Profile, Error> {
     }))
 }
 
-/// Emails are not verified, so an address alone does not prove who registered it.
+/// Emails may not be verified, so an address alone does not prove who registered it.
 /// The person must also give the account ID shown only while they are signed in.
 pub async fn grant_admin(pool: &PgPool, email: &str, account: Uuid) -> Result<(), Error> {
     let changed = sqlx::query("UPDATE accounts SET is_admin=true WHERE email=$1 AND owner_id=$2")
