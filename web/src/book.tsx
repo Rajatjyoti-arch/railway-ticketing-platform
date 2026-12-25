@@ -65,7 +65,7 @@ export function Book() {
       : config?.email && profile.email && !profile.email_confirmed ? <UnconfirmedEmail />
       : <form onSubmit={send}>
         {wait ? <p>We will offer you {passengers === 1 ? "a seat" : "seats"} in turn as they come free.
-            {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. We cannot message you yet, so keep checking.</p>
+            {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. {config?.email && profile.email ? "We will email you each time." : "We cannot message you, so keep checking."}</p>
           : <><p>Enter each name as it appears on the ID they will carry.</p>
             <TravellerFields count={passengers} busy={busy} /></>}
         <p role="status" className="progress">{busy && note}</p>
