@@ -187,7 +187,7 @@
     "/v1/bookings/{id}/cancel": {
       "post": {
         "operationId":"cancelBooking", "summary":"Cancel before the boarding cutoff and schedule any applicable refund",
-        "parameters":[{"$ref":"#/components/parameters/Id"}],
+        "parameters":[{"$ref":"#/components/parameters/Id"},{"name":"refund_minor","in":"query","required":false,"description":"The refund shown to the passenger. If less would now come back, nothing is cancelled.","schema":{"type":"integer","minimum":0}}],
         "responses":{
           "200":{"$ref":"#/components/responses/Booking"}, "400":{"$ref":"#/components/responses/BadInput"}, "401":{"$ref":"#/components/responses/Unauthorized"},
           "404":{"$ref":"#/components/responses/Missing"}, "409":{"$ref":"#/components/responses/Conflict"},
@@ -524,7 +524,7 @@
         "type": "object",
         "required": ["code","message"],
         "properties": {
-          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","travellers_required","train_exists","email_unconfirmed","waitlist_closed","link_expired","fare_unavailable","email_taken","login_failed","sign_in_busy","admin_only","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
+          "code": {"type":"string","enum":["invalid_request","queue_proof_required","booking_closed","cancellation_closed","quota_closed","account_limit","travellers_required","train_exists","email_unconfirmed","waitlist_closed","refund_changed","link_expired","fare_unavailable","email_taken","login_failed","sign_in_busy","admin_only","quota_ineligible","quota_waitlist_full","queue_full","admission_required","not_found","inventory_unavailable","inventory_busy","idempotency_conflict","state_conflict","payment_unavailable","database_unavailable"]},
           "message": {"type":"string"}
         },
         "examples": [{"code":"inventory_busy","message":"retry the original hold using the same idempotency key and admission grant"}]

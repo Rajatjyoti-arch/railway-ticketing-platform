@@ -1,4 +1,4 @@
-use super::{Fixture, Uuid};
+use super::{Error, Fixture, Uuid};
 use railway_api::reservation::Reservations;
 
 /// A paid Sleeper booking for two at 1,000 rupees, leaving after this long.
@@ -136,5 +136,26 @@ async fn a_small_fare_is_never_exceeded_and_late_payments_come_back_in_full() {
     let (state, refund) = payment(&service, late.id).await;
     assert_eq!(state, "REFUNDED");
     assert_ne!(refund, Some(0));
+    f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn nothing_is_cancelled_for_less_than_the_refund_shown() {
+    let f = Fixture::new(2, 120).await;
+    let service = f.service.clone().cancellation_charges(true);
+    let id = paid(&f, &service, "slow to decide", "23 hours").await;
+    // The page still shows the refund from an hour and a bit ago.
+    let stale = service.cancel_for(f.owner, id, Some(75000)).await;
+    assert!(matches!(stale, Err(Error::RefundChanged)));
+    let booking = service.get(f.owner, id).await.unwrap();
+    assert_eq!(booking.state, "CONFIRMED");
+    assert_eq!(payment(&service, id).await, ("PAID".into(), None));
+    service.cancel_for(f.owner, id, Some(50000)).await.unwrap();
+    // A repeat after a lost answer succeeds without checking again.
+    let again = service.cancel_for(f.owner, id, Some(75000)).await.unwrap();
+    assert_eq!(again.state, "CANCELLED");
+    let settled = payment(&service, id).await;
+    assert_eq!(settled, ("REFUND_PENDING".into(), Some(50000)));
     f.clean().await;
 }

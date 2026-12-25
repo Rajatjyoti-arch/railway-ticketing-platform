@@ -1,7 +1,7 @@
 use crate::reservation::{Booking, Error, HoldRequest, Reservations};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -299,12 +299,21 @@ async fn booking(
     Ok(Json(service.get(user, id).await?))
 }
 
+#[derive(serde::Deserialize)]
+struct Quote {
+    /// The refund shown to the passenger.
+    refund_minor: Option<i64>,
+}
+
 async fn cancel(
     State(service): State<Reservations>,
     Extension(user): Extension<Uuid>,
     Path(id): Path<Uuid>,
+    Query(quote): Query<Quote>,
 ) -> Result<Json<Booking>, ApiError> {
-    Ok(Json(service.cancel(user, id).await?))
+    Ok(Json(
+        service.cancel_for(user, id, quote.refund_minor).await?,
+    ))
 }
 
 pub(crate) struct ApiError(Error);
@@ -352,6 +361,11 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "fare_unavailable",
                 "This journey has no fare yet, so it cannot be booked",
+            ),
+            Error::RefundChanged => (
+                StatusCode::CONFLICT,
+                "refund_changed",
+                "The refund is now lower than the amount shown. Check the new amount before you cancel",
             ),
             Error::WaitlistClosed => (
                 StatusCode::CONFLICT,

@@ -217,9 +217,11 @@ export async function revoke(token: string): Promise<boolean> {
 }
 
 /** Never repeat a payment or cancellation automatically. Read the booking instead. */
-export async function change(id: string, action: "checkout" | "cancel") {
+/** A cancellation names the refund it was shown, so less never comes back unannounced. */
+export async function change(id: string, action: "checkout" | "cancel", refund?: number | null) {
+  const quote = action === "cancel" && refund != null ? `?refund_minor=${refund}` : "";
   try {
-    await api(`/v1/bookings/${id}/${action}`, { method: "POST" });
+    await api(`/v1/bookings/${id}/${action}${quote}`, { method: "POST" });
   } catch (error) {
     if (!(error instanceof ApiError) || !error.uncertain) throw error;
   }

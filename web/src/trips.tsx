@@ -128,7 +128,7 @@ export function Trip({ id }: { id: string }) {
   const named = booking.travellers.length === booking.passengers;
   const total = trip?.amount_minor ?? booking.fare_minor ?? booking.passengers * 10000;
   const act = (kind: "checkout" | "cancel") => void action.run(async () => {
-    try { await change(id, kind); } finally { setConfirming(false); await load(); }
+    try { await change(id, kind, trip?.refund_minor); } finally { setConfirming(false); await load(); }
   });
   const openCard = async () => {
     const { client_secret } = await openPayment(id);
@@ -192,7 +192,7 @@ export function Trip({ id }: { id: string }) {
       ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : refund(trip)}</p>
         <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
-      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => { setConfirming(true); void load(); }}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
+      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
   </div>;
 }

@@ -77,6 +77,7 @@ pub enum Error {
     TrainExists,
     EmailUnconfirmed,
     WaitlistClosed,
+    RefundChanged,
     LinkExpired,
     FareUnavailable,
     EmailTaken,
@@ -392,6 +393,17 @@ impl Reservations {
     }
 
     pub async fn cancel(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
+        self.cancel_for(owner, id, None).await
+    }
+
+    /// Cancel only if at least `quoted` comes back, which is what the passenger agreed
+    /// to. The refund can shrink while they are deciding.
+    pub async fn cancel_for(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        quoted: Option<i64>,
+    ) -> Result<Booking, Error> {
         let mut tx = self.pool.begin().await?;
         let state: Option<String> = sqlx::query_scalar(
             "SELECT state FROM bookings WHERE id = $1 AND owner_id = $2 FOR UPDATE",
@@ -421,16 +433,26 @@ impl Reservations {
             } else {
                 ("CANCELLED", "BookingCancelled")
             };
-            transition(&mut tx, id, next, event, true).await?;
-            sqlx::query(
-                "WITH due AS (SELECT CASE WHEN $2 THEN cancellation_refund($1) ELSE amount_minor END AS refund
-                     FROM payments WHERE booking_id=$1)
-                 UPDATE payments SET refund_minor=due.refund,retry_count=0,retry_after=clock_timestamp(),
-                     state=CASE WHEN due.refund>0 THEN 'REFUND_PENDING' ELSE state END
-                 FROM due WHERE booking_id=$1 AND state='PAID'",
+            // Worked out once, so the amount checked is the amount returned.
+            let refund: Option<i64> = sqlx::query_scalar(
+                "SELECT CASE WHEN $2 THEN cancellation_refund($1) ELSE amount_minor END
+                 FROM payments WHERE booking_id=$1 AND state='PAID'",
             )
             .bind(id)
             .bind(self.cancellation_charges)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if refund.zip(quoted).is_some_and(|(now, shown)| now < shown) {
+                return Err(Error::RefundChanged);
+            }
+            transition(&mut tx, id, next, event, true).await?;
+            sqlx::query(
+                "UPDATE payments SET refund_minor=$2,retry_count=0,retry_after=clock_timestamp(),
+                     state=CASE WHEN $2>0 THEN 'REFUND_PENDING' ELSE state END
+                 WHERE booking_id=$1 AND state='PAID'",
+            )
+            .bind(id)
+            .bind(refund)
             .execute(&mut *tx)
             .await?;
         }
