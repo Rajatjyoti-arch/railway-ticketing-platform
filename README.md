@@ -15,7 +15,8 @@ Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair
 - **Finds real trains.** [9,883 stations and 15,159 running trains](docs/TIMETABLE.md) with their times and running days, loaded with one command.
 - **Books like a railway.** Coach and berth numbers, General and Tatkal quotas, PNRs, and a waiting list that nobody can jump. The demo also has shared RAC berths.
 - **Survives a rush.** A waiting room lets people in at a steady pace, and a repeated click or lost connection never books or charges twice.
-- **Handles the rest.** Accounts, trips, cancellations, refunds, and an administration page for trains and fares.
+- **Follows a trip to the end.** Tickets by email, a final passenger list before departure, and cancellation charges that grow as departure approaches.
+- **Handles the rest.** Accounts, password reset, trips, refunds, and an administration page for trains and fares.
 - **Built to be accessible.** Works on phone and desktop and by keyboard. Every page is checked automatically for accessibility problems.
 
 <img src="docs/images/ticket.png" alt="A confirmed test ticket on the Kolkata Rajdhani with its PNR, two passengers and their berths" width="560">
@@ -99,7 +100,7 @@ The earlier overload run missed 558 scheduled starts and recorded 75 client fail
 
 | Check | Observed behavior |
 | --- | --- |
-| **77 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
+| **91 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
 | **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |
@@ -114,7 +115,7 @@ Railpass runs locally and has never been deployed.
 
 | Part | State |
 | --- | --- |
-| Accounts | Email and password, without address verification or password reset yet |
+| Accounts and email | Confirmed addresses, password reset and emailed tickets. Tested with a local mailbox, not a real provider |
 | [Card payments](docs/INTEGRATIONS.md#stripe-cards) | Stripe code tested only against a local imitation |
 | [AWS test site](docs/AWS_DEPLOYMENT.md) | Two app copies and a standby database. Passes offline checks |
 | Security | Audited with [Cloudflare's audit skill](https://github.com/cloudflare/security-audit-skill). No person has tested it yet |

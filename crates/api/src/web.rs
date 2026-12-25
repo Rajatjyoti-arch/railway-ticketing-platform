@@ -10,10 +10,10 @@ use axum::{
 use std::path::Path;
 use tower_http::services::{ServeDir, ServeFile};
 
-pub fn config(demo: bool, hold_seconds: i32, stripe_key: Option<&str>) -> Router {
+pub fn config(demo: bool, hold_seconds: i32, stripe_key: Option<&str>, email: bool) -> Router {
     let body = serde_json::json!({
         "demo": demo, "payments": if stripe_key.is_some() { "stripe" } else { "simulated" },
-        "stripe_key": stripe_key, "hold_seconds": hold_seconds
+        "stripe_key": stripe_key, "hold_seconds": hold_seconds, "email": email
     });
     Router::new().route("/v1/config", get(|| async { Json(body) }))
 }

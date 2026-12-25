@@ -15,7 +15,7 @@ impl PaymentProvider for Outage {
         panic!("capture during outage")
     }
 
-    async fn refund(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+    async fn refund(&self, _: PaymentOrder, _: i64) -> Result<(), ProviderError> {
         panic!("refund during outage")
     }
 }

@@ -17,6 +17,14 @@ services:
       timeout: 3s
       retries: 12
 
+  # Keeps every email on this machine. Read them at http://127.0.0.1:8025
+  mail:
+    profiles: ["mail"]
+    image: docker.io/axllent/mailpit:v1.27.0
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
   redis:
     profiles: ["cache"]
     image: docker.io/library/redis:7

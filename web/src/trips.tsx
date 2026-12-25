@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, change, openPayment, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
-import { ChangePassword } from "./account";
+import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
 import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
@@ -21,7 +21,7 @@ export function TripList() {
     setError(cause);
   }), [expire]);
   useEffect(() => { if (profile) void load(); }, [profile, load]);
-  const active = data && (data.waiting.length > 0 || data.bookings.some(b => b.state === "HELD" || settling(b)));
+  const active = data && (data.waiting.some(w => !w.ended) || data.bookings.some(b => b.state === "HELD" || settling(b)));
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 5000);
@@ -41,12 +41,12 @@ export function TripList() {
     {!data && !error && <div className="loading" aria-hidden="true"><i /><i /></div>}
     {data && !data.waiting.length && !data.bookings.length && <div className="empty"><p>You have no trips yet.</p>
       <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>}
-    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className="wait">
+    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
       <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
         <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
         <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
-      <p className="tag wait">Waiting with ticket {entry.ticket}</p>
-      {leaving === entry.id
+      {entry.ended ? <p className="tag">No seat came free</p> : <p className="tag wait">Waiting with ticket {entry.ticket}</p>}
+      {entry.ended ? <p>The passenger list is final and this request has ended. You were not charged.</p> : leaving === entry.id
         ? <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
             await api(`/v1/waitlist/${entry.id}/cancel`, { method: "POST" });
             setLeaving(null);
@@ -68,6 +68,7 @@ export function TripList() {
       const page = await api<Trips>(`/v1/me/trips?before=${next}`);
       setOlder({ bookings: [...(older ?? data).bookings, ...page.bookings], next_before: page.next_before });
     })}>Show older trips</button>}</>}
+    <UnconfirmedEmail />
     {profile.email && <ChangePassword />}
   </div>;
 }
@@ -127,7 +128,7 @@ export function Trip({ id }: { id: string }) {
   const named = booking.travellers.length === booking.passengers;
   const total = trip?.amount_minor ?? booking.fare_minor ?? booking.passengers * 10000;
   const act = (kind: "checkout" | "cancel") => void action.run(async () => {
-    try { await change(id, kind); } finally { setConfirming(false); await load(); }
+    try { await change(id, kind, trip?.refund_minor); } finally { setConfirming(false); await load(); }
   });
   const openCard = async () => {
     const { client_secret } = await openPayment(id);
@@ -162,7 +163,9 @@ export function Trip({ id }: { id: string }) {
         <div><dt>Class</dt><dd>{classes[booking.class]}, {quotas[booking.quota]}</dd></div>
         {!named && <div><dt>Seats</dt><dd>{booking.seat_numbers.map(berth).join(", ")}</dd></div>}
         <div className="total"><dt>Total fare</dt><dd>{rupees(total)}</dd></div>
+        {booking.state === "CANCELLED" && trip?.refund_minor != null && <div><dt>Refund</dt><dd>{rupees(trip.refund_minor)}</dd></div>}
       </dl>
+      {booking.state === "CONFIRMED" && trip?.charted && <p><b>Chart prepared.</b> The passenger list is final.</p>}
       {/* Real train names make this look genuine, so it must say so on paper too. */}
       <p className="test-ticket">Test ticket. Not valid for travel, and not issued by Indian Railways.</p>
     </article>
@@ -186,12 +189,22 @@ export function Trip({ id }: { id: string }) {
       </div></>}
     {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}
     {(payable || booking.state === "CONFIRMED") && (confirming
-      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : "Your seats will be released and your payment refunded. You cannot undo this."}</p>
+      ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : refund(trip)}</p>
         <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
-      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => setConfirming(true)}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
+      : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
   </div>;
+}
+
+/** Says what comes back before the passenger decides. */
+function refund(trip: TripBooking | undefined): string {
+  const back = trip?.refund_minor, paid = trip?.amount_minor;
+  const undo = "Your seats will be released, and you cannot undo this.";
+  if (back == null || paid == null) return undo;
+  return back === 0 ? `No refund is due this close to departure, or for this kind of ticket. ${undo}`
+    : back === paid ? `You will get ${rupees(back)} back. ${undo}`
+    : `You will get ${rupees(back)} of ${rupees(paid)} back. ${undo}`;
 }
 
 function Countdown({ until, onEnd }: { until: number; onEnd: () => Promise<void> }) {

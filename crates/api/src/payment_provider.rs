@@ -19,6 +19,8 @@ pub enum Outcome {
     Authorized,
     Captured,
     Declined,
+    /// This much was returned, and the rest was kept.
+    PartlyRefunded(i64),
     Refunded,
 }
 
@@ -67,8 +69,12 @@ pub trait PaymentProvider: Send + Sync {
         async { Ok(None) }
     }
 
-    fn refund(&self, order: PaymentOrder)
-    -> impl Future<Output = Result<(), ProviderError>> + Send;
+    /// Return `refund_minor` of a captured payment. Repeating it must not return more.
+    fn refund(
+        &self,
+        order: PaymentOrder,
+        refund_minor: i64,
+    ) -> impl Future<Output = Result<(), ProviderError>> + Send;
 }
 
 pub struct MockProvider {
@@ -98,18 +104,19 @@ impl PaymentProvider for MockProvider {
     }
 
     async fn observe(&self, attempt: Uuid) -> Result<Option<Observation>, ProviderError> {
-        let row: Option<(i64, String)> =
-            sqlx::query_as("SELECT amount_minor,outcome FROM mock_charges WHERE attempt_id=$1")
+        let row: Option<(i64, String, i64)> =
+            sqlx::query_as("SELECT amount_minor,outcome,coalesce(refunded_minor,amount_minor) FROM mock_charges WHERE attempt_id=$1")
                 .bind(attempt)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(ProviderError::Ledger)?;
-        let Some((amount_minor, outcome)) = row else {
+        let Some((amount_minor, outcome, refunded)) = row else {
             return Ok(None);
         };
         let outcome = match outcome.as_str() {
             "CAPTURED" => Outcome::Captured,
             "DECLINED" => Outcome::Declined,
+            "REFUNDED" if refunded < amount_minor => Outcome::PartlyRefunded(refunded),
             "REFUNDED" => Outcome::Refunded,
             _ => return Err(ProviderError::UnrecognizedOutcome),
         };
@@ -136,13 +143,14 @@ impl PaymentProvider for MockProvider {
         self.observe(order.attempt_id).await
     }
 
-    async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+    async fn refund(&self, order: PaymentOrder, refund_minor: i64) -> Result<(), ProviderError> {
         sqlx::query(
-            "UPDATE mock_charges SET outcome='REFUNDED'
+            "UPDATE mock_charges SET outcome='REFUNDED',refunded_minor=$3
              WHERE attempt_id=$1 AND amount_minor=$2 AND outcome='CAPTURED'",
         )
         .bind(order.attempt_id)
         .bind(order.amount_minor)
+        .bind(refund_minor)
         .execute(&self.pool)
         .await
         .map_err(ProviderError::Ledger)?;
@@ -192,10 +200,10 @@ impl PaymentProvider for Provider {
         }
     }
 
-    async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
+    async fn refund(&self, order: PaymentOrder, refund_minor: i64) -> Result<(), ProviderError> {
         match self {
-            Self::Simulated(provider) => provider.refund(order).await,
-            Self::Stripe(provider) => provider.refund(order).await,
+            Self::Simulated(provider) => provider.refund(order, refund_minor).await,
+            Self::Stripe(provider) => provider.refund(order, refund_minor).await,
         }
     }
 }

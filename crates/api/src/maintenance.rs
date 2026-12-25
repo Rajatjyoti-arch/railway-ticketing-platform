@@ -17,6 +17,11 @@ pub async fn purge(pool: &PgPool, events_published: bool) -> Result<u64, sqlx::E
          WHERE expires_at<now()-interval '1 day' LIMIT $1)",
         "DELETE FROM sign_in_failures WHERE (email_digest,network) IN (SELECT email_digest,network
          FROM sign_in_failures WHERE last_at<now()-interval '1 day' LIMIT $1)",
+        "DELETE FROM email_links WHERE token_digest IN (SELECT token_digest FROM email_links
+         WHERE expires_at<now() LIMIT $1)",
+        // Older unsent messages would only confuse people. The limit on links reads recent ones.
+        "DELETE FROM emails WHERE id IN (SELECT id FROM emails
+         WHERE created_at<now()-CASE WHEN sent_at IS NULL THEN interval '2 days' ELSE interval '30 days' END LIMIT $1)",
         "DELETE FROM outbox_events WHERE event_id IN (SELECT event_id FROM outbox_events
          WHERE published_at<now()-interval '30 days' LIMIT $1)",
         "DELETE FROM payment_inbox WHERE event_id IN (SELECT event_id FROM payment_inbox

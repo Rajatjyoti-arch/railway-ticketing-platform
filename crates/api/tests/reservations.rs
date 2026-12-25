@@ -19,6 +19,12 @@ mod account_limits;
 mod accounts;
 #[path = "reservations/availability.rs"]
 mod availability;
+#[path = "reservations/cancellation.rs"]
+mod cancellation;
+#[path = "reservations/chart.rs"]
+mod chart;
+#[path = "reservations/mail.rs"]
+mod mail;
 #[path = "reservations/ownership.rs"]
 mod ownership;
 #[path = "reservations/payment_resilience.rs"]
@@ -1347,8 +1353,8 @@ async fn unknown_charge_survives_expiry_and_lost_refund_response() {
             }
         }
 
-        async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
-            self.ledger.refund(order).await?;
+        async fn refund(&self, order: PaymentOrder, refund: i64) -> Result<(), ProviderError> {
+            self.ledger.refund(order, refund).await?;
             Err(ProviderError::Unavailable)
         }
     }
@@ -1827,7 +1833,7 @@ async fn overdue_payment_enters_review_and_definitive_mock_closure_fences_captur
         async fn capture(&self, _: PaymentOrder) -> Result<(), ProviderError> {
             panic!("expired hold")
         }
-        async fn refund(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+        async fn refund(&self, _: PaymentOrder, _: i64) -> Result<(), ProviderError> {
             panic!("no capture")
         }
     }
@@ -2080,7 +2086,7 @@ async fn worker_closes_expired_undispatched_checkout_without_looking_up_provider
         async fn capture(&self, _: PaymentOrder) -> Result<(), ProviderError> {
             panic!("the hold has expired")
         }
-        async fn refund(&self, _: PaymentOrder) -> Result<(), ProviderError> {
+        async fn refund(&self, _: PaymentOrder, _: i64) -> Result<(), ProviderError> {
             panic!("no capture to refund")
         }
     }
@@ -2127,8 +2133,8 @@ async fn payment_replicas_lease_distinct_attempts_and_healthy_work_bypasses_slow
         async fn capture(&self, order: PaymentOrder) -> Result<(), ProviderError> {
             self.ledger.capture(order).await
         }
-        async fn refund(&self, order: PaymentOrder) -> Result<(), ProviderError> {
-            self.ledger.refund(order).await
+        async fn refund(&self, order: PaymentOrder, refund: i64) -> Result<(), ProviderError> {
+            self.ledger.refund(order, refund).await
         }
     }
 

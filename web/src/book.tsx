@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { pending, session, submit, type Command, type Traveller } from "./api";
 import { isoDay, classes, day, people, quotas, rupees, time } from "./format";
+import { UnconfirmedEmail } from "./account";
 import { choice } from "./search";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 
@@ -61,9 +62,10 @@ export function Book() {
         <button type="button" onClick={() => go("/recover")}>Check earlier request</button></div>
       : !profile ? <div className="gate panel"><p>Sign in so your seats and ticket stay with you.</p>
         <button type="button" className="primary" onClick={() => go("/sign-in?next=/book")}>Sign in or create an account</button></div>
+      : config?.email && profile.email && !profile.email_confirmed ? <UnconfirmedEmail />
       : <form onSubmit={send}>
         {wait ? <p>We will offer you {passengers === 1 ? "a seat" : "seats"} in turn as they come free.
-            {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. We cannot message you yet, so keep checking.</p>
+            {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. {config?.email && profile.email ? "We will email you each time." : "We cannot message you, so keep checking."}</p>
           : <><p>Enter each name as it appears on the ID they will carry.</p>
             <TravellerFields count={passengers} busy={busy} /></>}
         <p role="status" className="progress">{busy && note}</p>

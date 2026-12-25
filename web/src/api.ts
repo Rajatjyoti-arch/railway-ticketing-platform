@@ -1,8 +1,8 @@
 export type ClassCode = "SL" | "2S" | "FC" | "3E" | "3A" | "2A" | "CC" | "EC" | "1A";
 export type Quota = "GENERAL" | "TATKAL";
-export interface Profile { account_id: string; name: string; email: string | null; is_admin: boolean }
+export interface Profile { account_id: string; name: string; email: string | null; email_confirmed: boolean; is_admin: boolean }
 export interface Station { code: string; name: string; state: string | null; latitude: number | null; longitude: number | null; trains: number }
-export interface Config { demo: boolean; payments: "simulated" | "stripe"; stripe_key: string | null; hold_seconds: number }
+export interface Config { demo: boolean; payments: "simulated" | "stripe"; stripe_key: string | null; hold_seconds: number; email: boolean }
 export interface Journey {
   run_id: string; from_stop: number; to_stop: number; service_code: string; service_name: string | null;
   origin_date: string; departure_at: string | null; destination_at: string | null; gated: boolean;
@@ -24,10 +24,10 @@ export interface TripBooking {
   service_code: string; service_name: string | null; origin_date: string; origin: string | null;
   destination: string | null; departure_at: string | null; destination_at: string | null; expires_at: string;
   payment: "PENDING" | "PAID" | "FAILED" | "REVIEW_REQUIRED" | "REFUND_PENDING" | "REFUNDED" | null;
-  amount_minor: number | null; fare_minor: number | null; pnr: string | null; seat_numbers: number[]; shared_berth: boolean;
+  amount_minor: number | null; refund_minor: number | null; charted: boolean; fare_minor: number | null; pnr: string | null; seat_numbers: number[]; shared_berth: boolean;
 }
 export interface TripWaiter {
-  id: string; ticket: number; passengers: number; class: ClassCode; quota: Quota; service_code: string;
+  id: string; ticket: number; ended: boolean; passengers: number; class: ClassCode; quota: Quota; service_code: string;
   service_name: string | null; origin_date: string; origin: string | null; destination: string | null;
 }
 export interface Trips { bookings: TripBooking[]; waiting: TripWaiter[]; next_before: string | null; as_of: string }
@@ -75,7 +75,8 @@ async function send(path: string, { method = "GET", body, headers, timeout = 900
 export async function api<T>(path: string, options?: Options): Promise<T> {
   const response = await send(path, options);
   try {
-    return (response.status === 204 ? undefined : await response.json()) as T;
+    // Only these answers have no content. An empty one elsewhere was cut short.
+    return ([202, 204].includes(response.status) ? undefined : await response.json()) as T;
   } catch {
     throw new ApiError("The connection dropped. Check your network, then try again.", 0);
   }
@@ -216,9 +217,11 @@ export async function revoke(token: string): Promise<boolean> {
 }
 
 /** Never repeat a payment or cancellation automatically. Read the booking instead. */
-export async function change(id: string, action: "checkout" | "cancel") {
+/** A cancellation names the refund it was shown, so less never comes back unannounced. */
+export async function change(id: string, action: "checkout" | "cancel", refund?: number | null) {
+  const quote = action === "cancel" && refund != null ? `?refund_minor=${refund}` : "";
   try {
-    await api(`/v1/bookings/${id}/${action}`, { method: "POST" });
+    await api(`/v1/bookings/${id}/${action}${quote}`, { method: "POST" });
   } catch (error) {
     if (!(error instanceof ApiError) || !error.uncertain) throw error;
   }

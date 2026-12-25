@@ -2,7 +2,7 @@ import "@fontsource-variable/anybody/standard.css";
 import "@fontsource-variable/hanken-grotesk";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SignIn } from "./account";
+import { ConfirmEmail, ForgotPassword, NewPassword, SignIn } from "./account";
 import { Admin } from "./admin";
 import { Book, Recover } from "./book";
 import { NotFound, Search } from "./search";
@@ -25,6 +25,9 @@ function Page({ path }: { path: string }) {
   if (path === "/recover") return <Recover />;
   if (path === "/trips") return <TripList />;
   if (path === "/sign-in") return <SignIn />;
+  if (path === "/forgot-password") return <ForgotPassword />;
+  if (path === "/new-password") return <NewPassword />;
+  if (path === "/confirm-email") return <ConfirmEmail />;
   if (path === "/admin") return <Admin />;
   const trip = /^\/trip\/([0-9a-f-]{36})$/.exec(path);
   return trip ? <Trip key={trip[1]} id={trip[1]!} /> : <NotFound />;

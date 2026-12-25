@@ -32,24 +32,47 @@ Prices are AWS's public list prices for Mumbai, read on 23 and 24 December 2026,
 | Five alarms | 5 × $0.10 | 0.50 |
 | **Total** | | **about 81–87** |
 
-For a short test, `app_copies = 1` and `database_standby = false` bring this to about $50–56, and the site then stops when a copy or the database fails.
+The small setup, with `app_copies = 1` and `database_standby = false`, costs about $50–56. The site then stops when a copy or the database fails. The free plan below needs it.
 
 Logs ($0.67 per GB), CloudFront traffic, extra backup storage and image storage are small for a test site but not zero. Sources: AWS price lists for [Fargate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/ap-south-1/index.csv), [RDS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/ap-south-1/index.csv), [load balancing](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSELB/current/ap-south-1/index.csv), [addresses](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/ap-south-1/index.csv), [secrets](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSSecretsManager/current/ap-south-1/index.csv) and [alarms](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/ap-south-1/index.csv).
 
 **The budget only sends emails. It does not stop spending.** To stop charges, follow [Remove everything](#remove-everything).
 
+## Free plan for a new AWS account
+
+If you have never had an AWS account, you can run the small setup without paying. AWS's pages said this on 24 December 2026:
+
+- New customers get [$100 in credits, and up to $100 more](https://aws.amazon.com/free/free-tier-faqs/) for trying certain services. [Each activity earns $20](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans-activities.html), and creating a budget and a database are two of them.
+- The plan ends after 6 months, or when the credits run out. **AWS then suspends the account and the site goes offline.** The data is erased 90 days later unless you upgrade.
+- You are not charged unless you upgrade to the paid plan. Upgrading cannot be undone.
+- The credits last about 2 to 4 months at $50–56 a month. Remove everything between demonstrations to stretch them.
+- [Mumbai is the region](https://docs.aws.amazon.com/accounts/latest/reference/project-regions.html) for accounts with an address in India. These files work only there.
+- The free plan [does not allow a standby database](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Welcome.html), so keep `database_standby = false`.
+
+Every service used here is on AWS's [list for the free plan](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html), and none of the actions it needs are in the [published restrictions](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html). Nobody has tried it yet, so a first deployment can still meet a limit.
+
+**Open the account only when you are ready to deploy**, because the 6 months start that day.
+
 ## Before you start
 
-- A separate AWS account, not one that holds other work. Turn on MFA and do not use the root user or its keys.
-- Terraform 1.11 or later, the AWS CLI, and Docker.
-- Short-lived AWS credentials, for example from `aws sso login`.
+- A separate AWS account, not one that holds other work. Turn on MFA and do not create access keys for the root user.
+- Terraform 1.11 or later, AWS CLI 2.32 or later, and Docker.
+- Short-lived AWS credentials from [`aws login`](https://docs.aws.amazon.com/sdkref/latest/guide/feature-login-credentials.html). It opens your browser and saves no long-term keys. If Terraform does not find them, add this to `~/.aws/config` and run `export AWS_PROFILE=railpass`. The keys last 15 minutes, and this renews them during a long deployment.
+
+  ```ini
+  [profile railpass]
+  region = ap-south-1
+  credential_process = aws configure export-credentials --profile default
+  ```
 
 Create `ops/terraform/staging/terraform.tfvars`. Git ignores this file.
 
 ```hcl
 account_id         = "123456789012"
 alert_email        = "you@example.com"
-monthly_budget_usd = 90
+monthly_budget_usd = 60
+app_copies         = 1     # The small setup. Use 2 and true for the full one, with a budget of 90.
+database_standby   = false
 allowed_ips        = ["203.0.113.7"] # Your address. Add an IPv6 address if you have one.
 ```
 

@@ -75,6 +75,10 @@ pub enum Error {
     AccountLimit,
     TravellersRequired,
     TrainExists,
+    EmailUnconfirmed,
+    WaitlistClosed,
+    RefundChanged,
+    LinkExpired,
     FareUnavailable,
     EmailTaken,
     LoginFailed,
@@ -107,6 +111,8 @@ pub struct Reservations {
     hold_seconds: i32,
     pub(crate) account_limit: i64,
     pub(crate) railway_waitlist: bool,
+    pub(crate) confirmed_email: bool,
+    pub(crate) cancellation_charges: bool,
     pub(crate) require_travellers: bool,
     pub(crate) stripe: Option<std::sync::Arc<crate::stripe::StripeProvider>>,
     pub(crate) provider_breaker: crate::payments::ProviderBreaker,
@@ -124,6 +130,8 @@ impl Reservations {
             hold_seconds,
             account_limit: ACCOUNT_LIMIT,
             railway_waitlist: false,
+            confirmed_email: false,
+            cancellation_charges: false,
             require_travellers: false,
             stripe: None,
             provider_breaker: Default::default(),
@@ -139,6 +147,20 @@ impl Reservations {
     /// Otherwise a waiting group gets all its seats together, however long that takes.
     pub fn railway_waitlist(mut self, enabled: bool) -> Self {
         self.railway_waitlist = enabled;
+        self
+    }
+
+    /// Accounts must confirm their email address before they hold or wait for seats, so
+    /// throwaway accounts cannot take a train.
+    pub fn require_confirmed_email(mut self, required: bool) -> Self {
+        self.confirmed_email = required;
+        self
+    }
+
+    /// Keep part of the fare when a paid trip is cancelled, more so near departure.
+    /// Otherwise every cancellation is refunded in full.
+    pub fn cancellation_charges(mut self, enabled: bool) -> Self {
+        self.cancellation_charges = enabled;
         self
     }
 
@@ -303,6 +325,9 @@ impl Reservations {
                 .await?;
             }
             emit(&mut tx, id, "BookingHeld").await?;
+            if waiter.is_some() {
+                crate::mail::about_booking(&mut tx, id, "offer").await?;
+            }
             tx.commit().await?;
             return self.get(owner, id).await;
         }
@@ -324,17 +349,21 @@ impl Reservations {
             .bind(key)
             .execute(&mut **tx)
             .await?;
-        let active: i64 = sqlx::query_scalar(
+        let (active, unconfirmed): (i64, bool) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM bookings WHERE owner_id=$1 AND run_id=$2 AND id<>$3
                      AND state='HELD' AND expires_at>clock_timestamp())
                   + (SELECT count(*) FROM waitlist_entries WHERE owner_id=$1 AND run_id=$2 AND id<>$3
-                     AND state='WAITING' AND boarding_deadline>clock_timestamp())",
+                     AND state='WAITING' AND boarding_deadline>clock_timestamp()),
+                EXISTS(SELECT 1 FROM accounts WHERE owner_id=$1 AND email_verified_at IS NULL)",
         )
         .bind(owner)
         .bind(run)
         .bind(new)
         .fetch_one(&mut **tx)
         .await?;
+        if self.confirmed_email && unconfirmed {
+            return Err(Error::EmailUnconfirmed);
+        }
         if active >= self.account_limit {
             return Err(Error::AccountLimit);
         }
@@ -364,6 +393,17 @@ impl Reservations {
     }
 
     pub async fn cancel(&self, owner: Uuid, id: Uuid) -> Result<Booking, Error> {
+        self.cancel_for(owner, id, None).await
+    }
+
+    /// Cancel only if at least `quoted` comes back, which is what the passenger agreed
+    /// to. The refund can shrink while they are deciding.
+    pub async fn cancel_for(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        quoted: Option<i64>,
+    ) -> Result<Booking, Error> {
         let mut tx = self.pool.begin().await?;
         let state: Option<String> = sqlx::query_scalar(
             "SELECT state FROM bookings WHERE id = $1 AND owner_id = $2 FOR UPDATE",
@@ -393,11 +433,26 @@ impl Reservations {
             } else {
                 ("CANCELLED", "BookingCancelled")
             };
-            transition(&mut tx, id, next, event, true).await?;
-            sqlx::query(
-                "UPDATE payments SET state='REFUND_PENDING',retry_count=0,retry_after=clock_timestamp() WHERE booking_id=$1 AND state='PAID'",
+            // Worked out once, so the amount checked is the amount returned.
+            let refund: Option<i64> = sqlx::query_scalar(
+                "SELECT CASE WHEN $2 THEN cancellation_refund($1) ELSE amount_minor END
+                 FROM payments WHERE booking_id=$1 AND state='PAID'",
             )
             .bind(id)
+            .bind(self.cancellation_charges)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if refund.zip(quoted).is_some_and(|(now, shown)| now < shown) {
+                return Err(Error::RefundChanged);
+            }
+            transition(&mut tx, id, next, event, true).await?;
+            sqlx::query(
+                "UPDATE payments SET refund_minor=$2,retry_count=0,retry_after=clock_timestamp(),
+                     state=CASE WHEN $2>0 THEN 'REFUND_PENDING' ELSE state END
+                 WHERE booking_id=$1 AND state='PAID'",
+            )
+            .bind(id)
+            .bind(refund)
             .execute(&mut *tx)
             .await?;
         }
@@ -569,11 +624,21 @@ pub(crate) async fn transition(
             .execute(&mut **tx)
             .await?;
     }
-    sqlx::query("UPDATE bookings SET state = $2, version = version + 1 WHERE id = $1")
-        .bind(id)
-        .bind(state)
-        .execute(&mut **tx)
-        .await?;
+    let was_confirmed: bool = sqlx::query_scalar(
+        "UPDATE bookings SET state=$2,version=version+1 WHERE id=$1 RETURNING pnr IS NOT NULL",
+    )
+    .bind(id)
+    .bind(state)
+    .fetch_one(&mut **tx)
+    .await?;
+    match event {
+        "BookingConfirmed" => crate::mail::about_booking(tx, id, "ticket").await?,
+        // Seats that were never paid for need no message.
+        "BookingCancelled" if was_confirmed => {
+            crate::mail::about_booking(tx, id, "cancelled").await?
+        }
+        _ => {}
+    }
     emit(tx, id, event).await
 }
 

@@ -40,7 +40,13 @@ pub(crate) async fn recent(
                    b.expires_at, b.created_at, b.shared_berth, b.fare_minor, b.pnr, r.service_code, r.service_name, r.origin_date,
                    a.station_code AS origin, z.station_code AS destination, a.departure_at,
                    coalesce(z.arrival_at,z.departure_at) AS destination_at,
+                   EXISTS(SELECT 1 FROM charts c WHERE c.run_id=b.run_id) AS charted,
                    p.state AS payment, p.amount_minor,
+                   -- What came back, or what cancelling now would return.
+                   CASE WHEN b.state='CONFIRMED' AND p.state='PAID' AND $4 THEN cancellation_refund(b.id)
+                        WHEN b.state='CONFIRMED' THEN p.amount_minor
+                        WHEN p.state IN ('REFUND_PENDING','REFUNDED') THEN coalesce(p.refund_minor,p.amount_minor)
+                        WHEN p.state='PAID' THEN p.refund_minor END AS refund_minor,
                    ARRAY(SELECT s.seat_no FROM booking_seats bs JOIN seats s USING(run_id,seat_no)
                        WHERE bs.booking_id=b.id AND (s.rac_berth IS NOT NULL)=b.shared_berth
                        ORDER BY s.seat_no) AS seat_numbers
@@ -49,12 +55,13 @@ pub(crate) async fn recent(
             LEFT JOIN run_stops z ON z.run_id=b.run_id AND z.stop_index=b.to_stop
             LEFT JOIN payments p ON p.booking_id=b.id
         ), waiting AS (
-            SELECT w.id, w.ticket, w.passengers, w.travel_class AS class, w.quota,
+            SELECT w.id, w.ticket, w.unconfirmed_at IS NOT NULL AS ended, w.passengers, w.travel_class AS class, w.quota,
                    r.service_code, r.service_name, r.origin_date, a.station_code AS origin, z.station_code AS destination
             FROM waitlist_entries w JOIN train_runs r ON r.id=w.run_id
             LEFT JOIN run_stops a ON a.run_id=w.run_id AND a.stop_index=w.from_stop
             LEFT JOIN run_stops z ON z.run_id=w.run_id AND z.stop_index=w.to_stop
-            WHERE w.owner_id=$1 AND w.state='WAITING' AND w.boarding_deadline>statement_timestamp()
+            WHERE w.owner_id=$1 AND (w.state='WAITING' AND w.boarding_deadline>statement_timestamp()
+                OR w.unconfirmed_at>statement_timestamp()-interval '2 days')
             ORDER BY w.ticket DESC LIMIT 20
         )
         SELECT jsonb_build_object(
@@ -66,6 +73,7 @@ pub(crate) async fn recent(
     .bind(owner)
     .bind(page.booking)
     .bind(page.before)
+    .bind(service.cancellation_charges)
     .fetch_one(service.pool())
     .await
     .map_err(Error::from)?;

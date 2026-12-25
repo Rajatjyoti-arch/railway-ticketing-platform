@@ -21,7 +21,8 @@ OWNER = str(uuid.uuid4())
 
 
 def start(binary):
-    process = subprocess.Popen([binary], env=dict(os.environ, BIND_ADDR=ADDRESS, REQUIRE_TRAVELLERS="false"), stdout=subprocess.DEVNULL)
+    process = subprocess.Popen([binary], env=dict(os.environ, BIND_ADDR=ADDRESS, REQUIRE_TRAVELLERS="false",
+                                              CANCELLATION_RULES="full-refund", CHART_HOURS="0"), stdout=subprocess.DEVNULL)
     try:
         for _ in range(100):
             if process.poll() is not None:
