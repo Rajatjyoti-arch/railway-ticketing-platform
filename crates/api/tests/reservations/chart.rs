@@ -161,3 +161,35 @@ async fn unconfirmed_passengers_are_told_and_withdrawn_ones_are_not() {
     ));
     f.clean().await;
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn no_offer_is_made_after_the_waiting_list_should_have_closed() {
+    let f = Fixture::new(2, 120).await;
+    let (service, pool) = (f.service.clone().railway_waitlist(true), f.service.pool());
+    leaves(&f, "7 hours").await;
+    let blocker = service
+        .hold(Uuid::new_v4(), "both", f.request(0, 3, 2))
+        .await
+        .unwrap();
+    for (owner, seats) in [(f.owner, 2), (Uuid::new_v4(), 1)] {
+        service
+            .join_waitlist(owner, "wait", f.request(0, 3, seats), None, false)
+            .await
+            .unwrap();
+    }
+    service.prepare_charts(8).await.unwrap();
+    // The last offers are over, but the closing pass has not run yet.
+    sqlx::raw_sql("UPDATE charts SET prepared_at=now()-interval '11 minutes',closes_at=now()")
+        .execute(pool)
+        .await
+        .unwrap();
+    f.force_due(blocker.id).await;
+    service.expire_due().await.unwrap();
+    service.promote_waiters().await.unwrap();
+    let waiting = "SELECT count(*) FROM waitlist_entries WHERE state='WAITING'";
+    let waiting: i64 = sqlx::query_scalar(waiting).fetch_one(pool).await.unwrap();
+    assert_eq!(waiting, 2);
+    assert_eq!(service.close_waiting_lists().await.unwrap(), 2);
+    f.clean().await;
+}

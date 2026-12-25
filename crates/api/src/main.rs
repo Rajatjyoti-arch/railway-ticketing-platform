@@ -290,15 +290,15 @@ async fn main() -> Result<(), WorkerError> {
     }
     let clerk = service.clone();
     let charts = tokio::spawn(async move {
-        if chart_hours == 0 {
-            return;
-        }
         loop {
-            match clerk.prepare_charts(chart_hours).await {
-                Ok(count) if count > 0 => tracing::info!(count, "charts prepared"),
-                Err(error) => tracing::error!(?error, "charting failed"),
-                _ => {}
+            if chart_hours > 0 {
+                match clerk.prepare_charts(chart_hours).await {
+                    Ok(count) if count > 0 => tracing::info!(count, "charts prepared"),
+                    Err(error) => tracing::error!(?error, "charting failed"),
+                    _ => {}
+                }
             }
+            // Lists from charts already prepared still have to close.
             if let Err(error) = clerk.close_waiting_lists().await {
                 tracing::error!(?error, "closing waiting lists failed");
             }

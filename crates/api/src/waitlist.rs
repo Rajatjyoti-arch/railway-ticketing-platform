@@ -214,6 +214,7 @@ impl Reservations {
                     AND NOT EXISTS (SELECT 1 FROM seat_segment_claims c WHERE c.run_id=s.run_id
                         AND c.seat_no=s.seat_no AND c.segment>=w.from_stop AND c.segment<w.to_stop)) AS free
                 FROM active_waiters w WHERE w.state='WAITING' AND w.passengers>1
+                  AND NOT EXISTS (SELECT 1 FROM charts c WHERE c.run_id=w.run_id AND c.closes_at<=clock_timestamp())
                   AND NOT EXISTS (SELECT 1 FROM active_waiters older
                     WHERE older.run_id=w.run_id AND older.travel_class=w.travel_class AND older.quota=w.quota
                       AND older.ticket<w.ticket AND older.from_stop<w.to_stop AND older.to_stop>w.from_stop)
@@ -240,6 +241,7 @@ impl Reservations {
         let candidates:Vec<(Uuid,Uuid,bool)>=sqlx::query_as("SELECT w.id,w.owner_id,kind.shared FROM active_waiters w
           CROSS JOIN (VALUES(false),(true)) kind(shared)
           WHERE (NOT kind.shared OR (w.accept_rac AND w.state='WAITING'))
+          AND (w.state<>'WAITING' OR NOT EXISTS (SELECT 1 FROM charts c WHERE c.run_id=w.run_id AND c.closes_at<=clock_timestamp()))
           AND NOT EXISTS (SELECT 1 FROM active_waiters older
             WHERE older.run_id=w.run_id AND older.travel_class=w.travel_class AND older.quota=w.quota AND older.ticket<w.ticket AND older.from_stop<w.to_stop AND older.to_stop>w.from_stop
             AND (NOT kind.shared OR (older.accept_rac AND older.state='WAITING')))
