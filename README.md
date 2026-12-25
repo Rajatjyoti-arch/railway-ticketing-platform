@@ -100,7 +100,7 @@ The earlier overload run missed 558 scheduled starts and recorded 75 client fail
 
 | Check | Observed behavior |
 | --- | --- |
-| **85 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
+| **91 PostgreSQL reservation tests** | Group atomicity, overlapping-route races, ownership, account limits, retries, expiry, quota release and waitlist order. |
 | **Connection loss and restart** | An incomplete request left no booking. A lost checkout response and API restart recovered one mock charge and the expected seat claims. |
 | **Database, storage and messaging failures** | Recovered acknowledged bookings after primary promotion and point-in-time restore, tested a full WAL volume, and verified Redis cache recovery and duplicate Kafka delivery. |
 | **Browser recovery** | Dropped committed hold, checkout and cancellation responses in Chromium. Recovered a single trip, verified the refund and promoted a waiting passenger on mobile. |
