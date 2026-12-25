@@ -490,6 +490,10 @@ impl Reservations {
     ) -> Result<bool, Error> {
         let mut observation = provider.observe(order.attempt_id).await?;
         let outcome = observation.as_ref().map(|found| found.outcome);
+        let returned = match outcome {
+            Some(Outcome::PartlyRefunded(part)) => part,
+            _ => 0,
+        };
         let mut sent = false;
         match (state, outcome) {
             // Checkout opens the payment, so there is nothing to approve yet.
@@ -515,14 +519,16 @@ impl Reservations {
             ("REVIEW_REQUIRED", None | Some(Outcome::Authorized | Outcome::AwaitingCustomer)) => {
                 observation = provider.close_unsubmitted(order).await?;
             }
-            ("REFUND_PENDING", Some(Outcome::Captured | Outcome::PartlyRefunded(_))) if !matches!(outcome, Some(Outcome::PartlyRefunded(part)) if part >= refund) =>
+            ("REFUND_PENDING", Some(Outcome::Captured | Outcome::PartlyRefunded(_)))
+                if refund > returned =>
             {
                 if observation.as_ref().is_some_and(|found| {
                     found.amount_minor != order.amount_minor || found.currency != order.currency
                 }) {
                     return Err(Error::TransitionConflict);
                 }
-                provider.refund(order, refund).await?;
+                // Part may already have been returned directly with the provider.
+                provider.refund(order, refund - returned).await?;
                 sent = true;
             }
             _ => {}

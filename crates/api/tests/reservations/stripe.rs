@@ -140,7 +140,9 @@ async fn refund(State(s): State<Imitation>, body: String) -> Reply {
     let mut ledger = s.0.lock().unwrap();
     let intent = ledger.intents.get_mut(&form["payment_intent"]).unwrap();
     assert_eq!(intent["status"], "succeeded");
-    intent["latest_charge"]["amount_refunded"] = json!(form["amount"].parse::<i64>().unwrap());
+    let before = intent["latest_charge"]["amount_refunded"].as_i64().unwrap();
+    let total = before + form["amount"].parse::<i64>().unwrap();
+    intent["latest_charge"]["amount_refunded"] = json!(total);
     Imitation::answer(
         &mut ledger,
         "refund",
@@ -485,6 +487,35 @@ async fn a_cancellation_charge_is_kept_from_the_card_refund_exactly_once() {
     shop.work().await;
     assert_eq!(shop.stripe.count("refund"), 1);
     // Sleeper keeps a flat 120 rupees this long before departure.
+    let charge = &shop.stripe.only()["latest_charge"];
+    assert_eq!(charge["amount_refunded"], 38000);
+    shop.f.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn money_already_returned_counts_towards_the_cancellation_refund() {
+    let mut shop = Shop::new().await;
+    shop.service = shop.service.cancellation_charges(true);
+    sqlx::query("UPDATE bookings SET fare_minor=50000")
+        .execute(shop.service.pool())
+        .await
+        .unwrap();
+    shop.secret().await.unwrap();
+    shop.stripe.customer("requires_capture");
+    shop.work().await;
+    shop.expect("CONFIRMED", "PAID").await;
+    // Staff return part of the fare on Stripe's own pages.
+    for intent in shop.stripe.0.lock().unwrap().intents.values_mut() {
+        intent["latest_charge"]["amount_refunded"] = json!(5000);
+    }
+    shop.service
+        .cancel(shop.f.owner, shop.booking)
+        .await
+        .unwrap();
+    shop.work().await;
+    shop.expect("CANCELLED", "REFUNDED").await;
+    // The passenger is due 380 rupees in all, not 380 more.
     let charge = &shop.stripe.only()["latest_charge"];
     assert_eq!(charge["amount_refunded"], 38000);
     shop.f.clean().await;
