@@ -135,3 +135,30 @@ jobs:
             terraform -chdir=$root test
           done
           node ops/terraform/staging/gate.test.cjs
+          shellcheck ops/terraform/staging/railpass.sh
+  # Builds the images as AWS does, then starts them the way ECS would.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both images
+        run: |
+          registry=public.ecr.aws/docker/library
+          docker build --build-arg REGISTRY=$registry -t railpass:app .
+          docker build --build-arg REGISTRY=$registry --target timetable -t railpass:timetable .
+      - name: Update the database, load the timetable and open the site
+        run: |
+          docker network create railpass
+          docker run -d --name database --network railpass -e POSTGRES_USER=railway -e POSTGRES_DB=railway -e POSTGRES_PASSWORD=ci-only \
+            public.ecr.aws/docker/library/postgres:17
+          for _ in $(seq 60); do docker exec database pg_isready -qh 127.0.0.1 && break; sleep 1; done
+          run() { docker run --rm --network railpass --read-only --cap-drop ALL -e PGHOST=database -e PGUSER=railway -e PGDATABASE=railway -e PGPASSWORD=ci-only "$@"; }
+          run --memory 512m railpass:app migrate
+          run --memory 1g railpass:timetable | tee timetable.log
+          grep -q "15159 trains" timetable.log
+          run -d --name app --memory 512m -p 8080:8080 -e AUTO_MIGRATE=false -e EVENT_PIPELINE=off railpass:app
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/health/ready
+          curl -fsS http://127.0.0.1:8080/v1/stations | grep -q '"NDLS"'
+      - if: failure()
+        run: docker logs app; docker logs database | tail -50
