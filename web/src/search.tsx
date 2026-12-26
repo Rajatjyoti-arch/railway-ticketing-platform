@@ -14,6 +14,7 @@ import { useSaved } from "./saved";
 import { Handoff } from "./ui/handoff";
 import { Heart } from "./ui/heart";
 import { still } from "./ui/motion";
+import { Roll } from "./ui/roll";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
@@ -238,7 +239,7 @@ function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRet
               {code} <b>{rupees(fare[quota] * passengers)}</b></button>)}</div>}
         </div>
         <div className="offer">
-          <p><b>{rupees(journey.fares[travelClass]![quota] * passengers)}</b><span>for {people(passengers)}</span></p>
+          <p><b><Roll>{rupees(journey.fares[travelClass]![quota] * passengers)}</Roll></b><span>for {people(passengers)}</span></p>
           {gone ? <p className="note">Departed</p> : noQuota ? <p className="note">No Tatkal quota on this train</p>
             : early ? <p className="note">Tatkal opens {day(opens)} at {time(opens)}</p>
             : !seats ? <><p className="note">Seats not checked</p><button type="button" onClick={onRetry} aria-label={`Check seats on ${name} again`}>Check again</button></>

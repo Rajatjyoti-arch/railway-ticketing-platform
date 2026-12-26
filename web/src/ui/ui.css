@@ -163,3 +163,9 @@ form > .to-progress { width: auto; }
 .booked > * { stroke-dasharray: 1 1; animation: draw .55s ease-out backwards; }
 .booked path { animation: draw .35s .45s ease-out backwards; }
 @keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } }
+
+/* Rolling figures: a fare turns over when the number of passengers changes */
+.roll i { position: relative; display: inline-block; font-style: normal; font-variant-numeric: tabular-nums; }
+.rolls { animation: roll-in .5s var(--spring); clip-path: inset(-5% 0); }
+.rolls::before { content: attr(data-old); position: absolute; inset: 0; translate: 0 -100%; }
+@keyframes roll-in { from { translate: 0 100%; } }
