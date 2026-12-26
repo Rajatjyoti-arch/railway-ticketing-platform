@@ -10,6 +10,7 @@ import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 import { HoldButton } from "./ui/hold";
 import { ProgressButton } from "./ui/progress";
+import { UnrollSearch } from "./ui/unroll";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
   trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
@@ -18,6 +19,7 @@ export function TripList() {
   const { profile, stations, expire } = useSite();
   const [data, setData] = useState<Trips | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+  const [wish, setWish] = useState("");
   const action = useAction();
   const [leaving, setLeaving] = useState<string | null>(null);
   const [older, setOlder] = useState<Pick<Trips, "bookings" | "next_before"> | null>(null);
@@ -37,16 +39,24 @@ export function TripList() {
   // New bookings push trips from the first page onto the next, so show each once.
   const bookings = [...new Map([...(older?.bookings ?? []), ...(data?.bookings ?? [])].map(b => [b.id, b])).values()];
   bookings.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const wanted = wish.toLowerCase().replace(/\s+/g, " ").trim(), digits = wanted.replace(/\s/g, "");
+  const matches = (origin: string | null, destination: string | null, ...more: (string | null | undefined)[]) => !wanted
+    || [origin, destination, station(origin), station(destination), ...more].some(text => text?.toLowerCase().includes(wanted) || (/^\d+$/.test(digits) && text?.includes(digits)));
+  const shownWaiting = (data?.waiting ?? []).filter(w => matches(w.origin, w.destination, w.service_name, w.service_code));
+  const shownBookings = bookings.filter(b => matches(b.origin, b.destination, b.service_name, b.service_code, b.pnr));
   const next = older ? older.next_before : data?.next_before;
   return <div className="page">
-    <PageTitle page="My trips">My trips</PageTitle>
+    <div className="title-row"><PageTitle page="My trips">My trips</PageTitle>
+      {bookings.length + (data?.waiting.length ?? 0) > 1 && <UnrollSearch label="Search these trips" value={wish} onChange={setWish} />}</div>
+    <p role="status" className="visually-hidden">{wanted && data && `${shownWaiting.length + shownBookings.length} ${shownWaiting.length + shownBookings.length === 1 ? "trip" : "trips"} found`}</p>
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     <Problem error={action.error} />
     {(data || !error) && <Handoff kind="trips" ready={data !== null}>
     {data && !data.waiting.length && !data.bookings.length && <div className="empty"><Art kind="seat" /><p>You have no trips yet.</p>
       <button type="button" className="primary" onClick={() => go("/search")}>Find a train</button></div>}
-    {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
+    {data && wanted && !shownWaiting.length && !shownBookings.length && <p className="empty">No trip here matches “{wish.trim()}”.{next && " It may be among your older trips."}</p>}
+    {shownWaiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{shownWaiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
       <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
         <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
         <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
@@ -60,7 +70,7 @@ export function TripList() {
         : <button type="button" onClick={() => setLeaving(entry.id)} aria-label={`Leave waitlist for ${station(entry.origin)} to ${station(entry.destination)}`}>Leave waitlist</button>}
     </li>)}</ul></>}
     {profile.email && <p className="hint order-last">Your account ID is {profile.account_id}. Staff may ask for it when they check your identity.</p>}
-    {data && data.bookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{bookings.map(trip => {
+    {shownBookings.length > 0 && <><h2>Bookings</h2><ul className="trips">{shownBookings.map(trip => {
       const now = status(trip);
       return <li key={trip.id} className={now.tone}>
         <div><h3><Link href={`/trip/${trip.id}`}>{station(trip.origin)} to {station(trip.destination)}</Link></h3>
@@ -68,11 +78,11 @@ export function TripList() {
           <p>{people(trip.passengers)}, {classes[trip.class]}{trip.pnr && `, PNR ${trip.pnr}`}</p></div>
         <p className={`tag ${now.tone}`}>{now.text}</p>
       </li>;
-    })}</ul>
-    {next && <button type="button" disabled={action.busy} onClick={() => void action.run(async () => {
+    })}</ul></>}
+    {data && next && <button type="button" disabled={action.busy} onClick={() => void action.run(async () => {
       const page = await api<Trips>(`/v1/me/trips?before=${next}`);
       setOlder({ bookings: [...(older ?? data).bookings, ...page.bookings], next_before: page.next_before });
-    })}>Show older trips</button>}</>}
+    })}>Show older trips</button>}
     </Handoff>}
     <UnconfirmedEmail />
     {profile.email && <ChangePassword />}

@@ -79,3 +79,22 @@ form > .to-progress { width: auto; }
 .fills::before { content: ""; position: absolute; inset: auto 0 0; height: .3rem; background: #fff; transform-origin: 0 50%; scale: var(--done) 1; opacity: 0; transition: opacity .3s, scale .25s ease-out; }
 /* A quick answer needs no progress line. */
 .fills[data-busy]::before { opacity: .85; transition: opacity .2s .25s, scale .25s ease-out; }
+
+/* Search unroll: the station list rolls out of its field, and the trip search out of its button */
+.station ul:not([hidden]) { animation: unroll .34s cubic-bezier(.2, .9, .3, 1); }
+.station ul:not([hidden]) li { animation: unroll-row .3s ease-out backwards; }
+.station li:nth-child(2) { animation-delay: .03s !important; } .station li:nth-child(3) { animation-delay: .06s !important; } .station li:nth-child(n+4) { animation-delay: .09s !important; }
+/* Room below for the shadow, which the cut would otherwise hide at the end. */
+@keyframes unroll { from { clip-path: inset(0 0 100% 0 round 1rem); } to { clip-path: inset(0 0 0 0 round 1rem); } }
+@keyframes unroll-row { from { translate: 0 -.7rem; } }
+.title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: .75rem; min-height: 3.6rem; }
+.unroll { position: relative; display: block; width: 2.9rem; height: 2.9rem; transition: width .5s var(--spring); }
+.unroll[data-open] { width: min(20rem, 100%); }
+.unroll input { position: absolute; inset: 0; height: 100%; min-height: 0; padding: 0 1.1rem 0 3rem; border-color: transparent; border-radius: 99px; opacity: 0; transition: opacity .2s, border-color .2s; }
+.unroll[data-open] input { opacity: 1; border-color: #86868b; }
+.unroll button { position: absolute; z-index: 1; left: 0; top: 0; width: 2.9rem; height: 2.9rem; min-height: 0; padding: .8rem; background: var(--paper); }
+.unroll[data-open] button { background: none; }
+.unroll svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.unroll svg > * { transition: opacity .2s, rotate .35s var(--spring), scale .3s; transform-origin: 50% 50%; }
+.unroll .cross, .unroll[data-open] svg > :not(.cross) { opacity: 0; scale: .5; }
+.unroll[data-open] .cross { opacity: 1; scale: 1; rotate: 90deg; }
