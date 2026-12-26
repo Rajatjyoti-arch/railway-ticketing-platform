@@ -36,7 +36,7 @@ export function network(host: HTMLElement, first: Route): View & { change(next: 
   const sun = new DirectionalLight("#dfeaff", 2.4);
   sun.position.set(-8, 14, 12);
   scene.add(sun, new HemisphereLight("#a9c8f5", "#0b2347", 1.6));
-  const known = first.stations.filter(s => s.latitude != null);
+  const known = first.stations.filter(s => s.latitude != null && s.longitude != null);
 
   // The land is the glow of its own stations, so the picture claims no borders.
   const glow = new CanvasTexture(sheet(1024, 1024, pen => {

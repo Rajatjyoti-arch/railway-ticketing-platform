@@ -75,7 +75,8 @@ export function show<T>(host: HTMLElement, make: (host: HTMLElement) => View & {
     }
     const moving = view.step(seconds);
     paint();
-    if (moving && seen && !document.hidden) frame = requestAnimationFrame(tick); else last = 0;
+    // `fit` may have asked for the next frame already, and two at once would never both stop.
+    if (moving && seen && !document.hidden) wake(); else last = 0;
   };
   const wake = () => { if (!frame && seen && !document.hidden) frame = requestAnimationFrame(tick); };
   const fit = () => {
