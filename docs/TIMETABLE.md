@@ -6,6 +6,8 @@
 DATABASE_URL=postgres://... scripts/import-timetable.py
 ```
 
+The [AWS site](AWS_DEPLOYMENT.md) runs the same script as a task inside its private network.
+
 ## Source and licence
 
 The data is [RailGrid India](https://github.com/134shubhamyadav/railgrid-india), snapshot 2026.12.15, downloaded at a fixed version and checked by SHA-256. It is independent of Indian Railways, CRIS and IRCTC. Its software is MIT licensed, but the authors ask for a [review of the data terms](https://github.com/134shubhamyadav/railgrid-india/blob/main/docs/LICENSE_AND_DATA_USAGE.md) before commercial redistribution because parts were collected from a public website. This repository therefore contains the importer and not the data. Get a licensed timetable before a public launch.

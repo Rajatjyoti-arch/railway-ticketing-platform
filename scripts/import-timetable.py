@@ -7,6 +7,7 @@ fixed version and never stored here, because parts were collected from a public 
 and the authors ask for a licence review before redistribution. See docs/TIMETABLE.md.
 
 Usage: DATABASE_URL=... scripts/import-timetable.py [--from DIRECTORY]
+Without DATABASE_URL, psql uses PGHOST and the other standard variables.
 """
 import argparse, csv, gzip, hashlib, io, json, math, os, pathlib, re, subprocess, urllib.request
 
@@ -125,6 +126,8 @@ def copy(table, columns, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--from", dest="directory", help="use files already downloaded here")
+    if not os.environ.get("DATABASE_URL") and not os.environ.get("PGHOST"):
+        parser.error("set DATABASE_URL, or PGHOST and its related variables")
     stations, trains, routes = load(parser.parse_args().directory)
     code_ok = re.compile(r"[A-Z0-9]{1,8}\Z")
     places, station_rows = {}, []
@@ -161,7 +164,7 @@ def main():
               + copy("service_stops", "number,stop_index,station_code,arrives,departs,distance_km", stop_rows)
               + "UPDATE stations s SET trains=(SELECT count(DISTINCT number) FROM service_stops p WHERE p.station_code=s.code);\n"
                 "COMMIT;\nANALYZE stations; ANALYZE services; ANALYZE service_stops;\n")
-    subprocess.run(["psql", "-XqAt", os.environ["DATABASE_URL"]], input=script, text=True, check=True)
+    subprocess.run(["psql", "-XqAt", os.environ.get("DATABASE_URL", "")], input=script, text=True, check=True)
     bookable = sum(row[4] != "{}" for row in service_rows)
     print(f"{len(station_rows)} stations and {len(service_rows)} trains with {len(stop_rows)} stops. "
           f"{bookable} trains take reservations, {assumed} of them with usual classes for their type. "
