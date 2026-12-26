@@ -59,3 +59,23 @@
 [data-leaving] li:nth-child(n+4) { animation-delay: .26s; }
 @keyframes hand-over { to { opacity: 0; filter: blur(6px); } }
 @keyframes take-over { from { opacity: 0; filter: blur(5px); } }
+
+/* Button to progress: the button flattens into a line that fills while the server works */
+.to-progress { position: relative; display: inline-grid; align-items: center; justify-self: start; min-height: 2.9rem; }
+form > .to-progress { width: auto; }
+.to-progress button { position: relative; overflow: hidden; transition: min-height .45s var(--spring), padding .3s, background .3s, translate .45s var(--spring); }
+.to-progress button span { transition: opacity .12s; }
+.to-progress button::before { content: ""; position: absolute; inset: 0; border-radius: 99px; background: var(--key); transform-origin: 0 50%; scale: 0 1; opacity: 0; }
+.to-progress-note { position: absolute; left: 0; bottom: 0; font-size: .95rem; font-weight: 500; line-height: 1.4; white-space: nowrap; pointer-events: none; }
+[data-busy].to-progress { min-width: 12rem; }
+[data-busy] > button:disabled { opacity: 1; min-height: .5rem; height: .5rem; padding-block: 0; background: #cfd9e6; translate: 0 -.85rem; }
+[data-busy] > button:disabled span { opacity: 0; }
+/* It slows down as it fills and never claims to have finished. The next page says that. */
+[data-busy] > button:disabled::before { scale: .94 1; opacity: 1; transition: scale 9s cubic-bezier(.08, .72, .18, 1); }
+
+/* The search button knows how many trains it has checked, so its line is exact */
+.fills { position: relative; overflow: hidden; }
+.fills span { position: relative; }
+.fills::before { content: ""; position: absolute; inset: auto 0 0; height: .3rem; background: #fff; transform-origin: 0 50%; scale: var(--done) 1; opacity: 0; transition: opacity .3s, scale .25s ease-out; }
+/* A quick answer needs no progress line. */
+.fills[data-busy]::before { opacity: .85; transition: opacity .2s .25s, scale .25s ease-out; }

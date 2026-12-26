@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota, type Station } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
@@ -62,8 +62,10 @@ export function Search() {
   const rows = found?.asking === asking ? found.rows : null;
   const [error, setError] = useState<ApiError | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(0);
   useEffect(() => {
     setFound(null);
+    setChecking(0);
     if (!from || !to || same) return;
     // A slow answer for an earlier search must never replace a newer one.
     let current = true;
@@ -81,7 +83,7 @@ export function Search() {
       open.sort((a, b) => a.departure_at!.localeCompare(b.departure_at!));
       const checked = await inTurn(open, async journey => ({
         journey, seats: await availability(journey, travelClass, quota).catch(() => null),
-      }));
+      }), done => { if (current) setChecking(done); });
       if (current) setFound({ asking, rows: checked });
     })().catch((cause: ApiError) => { if (current) setError(cause); });
     return () => { current = false; };
@@ -146,7 +148,7 @@ export function Search() {
             </label>)}</div>
           </fieldset>
         </div>
-        <button className="primary">Show trains</button>
+        <button className="primary fills" data-busy={(!rows && !error && !same) || undefined} style={{ "--done": checking } as CSSProperties}><span>Show trains</span></button>
       </form></search>
       </div>
     </div>

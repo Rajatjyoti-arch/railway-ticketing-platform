@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type Profile } from "./api";
 import { Status } from "./pages";
+import { ProgressButton } from "./ui/progress";
 import { go, Link, PageTitle, Problem, useAction, usePath, useSite } from "./state";
 
 /** Follow only addresses inside this site after sign-in. */
@@ -33,7 +34,7 @@ export function SignIn() {
         autoComplete={creating ? "new-password" : "current-password"} aria-describedby={creating ? "password-help" : undefined} /></label>
       {creating && <p id="password-help" className="hint">Use at least 10 characters. A few unrelated words work well.</p>}
       <Problem error={error} />
-      <button className="primary" disabled={busy}>{creating ? "Create account" : "Sign in"}</button>
+      <ProgressButton busy={busy} note={creating ? "Creating your account" : "Signing in"}>{creating ? "Create account" : "Sign in"}</ProgressButton>
     </form>
     <div className="actions"><button type="button" className="quiet" onClick={swap}>{creating ? "I already have an account" : "Create an account"}</button>
       {config?.email && !creating && <Link href="/forgot-password">Forgot your password?</Link>}</div>

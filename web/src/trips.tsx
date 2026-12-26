@@ -9,6 +9,7 @@ import { berth, inCoach, position, classes, day, people, quotas, rupees, status,
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 import { HoldButton } from "./ui/hold";
+import { ProgressButton } from "./ui/progress";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
   trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
@@ -190,8 +191,8 @@ export function Trip({ id }: { id: string }) {
       {stripeKey?.startsWith("pk_test_") && <p className="notice">Stripe test mode. Use a Stripe test card. No money moves.</p>}
       {stripeKey && secret && <CardForm publishableKey={stripeKey} secret={secret} amount={total} onApproved={openCard} />}
       <div className="actions">
-        {!(stripeKey && secret) && <button type="button" className="primary" disabled={action.busy}
-          onClick={() => stripeKey ? void action.run(openCard) : act("checkout")}>{stripeKey ? "Continue to payment" : `Pay ${rupees(total)}`}</button>}
+        {!(stripeKey && secret) && <ProgressButton type="button" busy={action.busy} note={stripeKey ? "Opening the card form" : "Paying"}
+          onClick={() => stripeKey ? void action.run(openCard) : act("checkout")}>{stripeKey ? "Continue to payment" : `Pay ${rupees(total)}`}</ProgressButton>}
         {!trip?.payment && <button type="button" disabled={action.busy} onClick={() => setEditing(true)}>Edit passengers</button>}
       </div></>}
     {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}

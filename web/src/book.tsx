@@ -5,6 +5,7 @@ import { UnconfirmedEmail } from "./account";
 import { Status } from "./pages";
 import { choice } from "./search";
 import { Coach } from "./scene";
+import { ProgressButton } from "./ui/progress";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 
 export function TravellerFields({ count, initial, busy }: { count: number; initial?: Traveller[]; busy: boolean }) {
@@ -70,9 +71,9 @@ export function Book() {
             {passengers > 1 && " A group may get its seats in more than one offer."} Each offer lasts {minutes} minutes and appears in My trips. {config?.email && profile.email ? "We will email you each time." : "We cannot message you, so keep checking."}</p>
           : <><p>Enter each name as it appears on the ID they will carry.</p>
             <TravellerFields count={passengers} busy={busy} /></>}
-        <p role="status" className="progress">{busy && note}</p>
+        <p role="status" className="visually-hidden">{busy && note}</p>
         <Problem error={error} />
-        <button className="primary" disabled={busy}>{wait ? "Join waitlist" : `Hold ${passengers === 1 ? "seat" : `${passengers} seats`} for ${minutes} minutes`}</button>
+        <ProgressButton busy={busy} note={note}>{wait ? "Join waitlist" : `Hold ${passengers === 1 ? "seat" : `${passengers} seats`} for ${minutes} minutes`}</ProgressButton>
       </form>}
     </div>
     <aside className="summary" aria-label="Your journey">
@@ -107,14 +108,14 @@ export function Recover() {
     {!profile ? <><p>Sign in to the same account to check it.</p>
         <button type="button" className="primary" onClick={() => go("/sign-in?next=/recover")}>Sign in</button></>
       : <><p>Checking uses the same request number, so you will not be booked twice.</p>
-        <p role="status" className="progress">{busy && note}</p>
+        <p role="status" className="visually-hidden">{busy && note}</p>
         <Problem error={error} />
         <div className="actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void run(async () => {
+          <ProgressButton type="button" busy={busy} note={note} onClick={() => void run(async () => {
             setNote("Checking your request");
             const result = await submit(command, setNote);
             go(result.kind === "booking" ? `/trip/${result.id}` : "/trips", true);
-          })}>Check request</button>
+          })}>Check request</ProgressButton>
           <button type="button" disabled={busy} onClick={() => go("/trips")}>View my trips</button>
         </div></>}
   </div>;

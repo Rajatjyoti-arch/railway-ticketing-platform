@@ -98,13 +98,14 @@ export async function availability(run: Journey, travelClass: ClassCode, quota: 
 }
 
 /** Run at most three at once. The server allows few seat counts in parallel. */
-export async function inTurn<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+export async function inTurn<T, R>(items: T[], work: (item: T) => Promise<R>, report?: (done: number) => void): Promise<R[]> {
   const results: R[] = [];
-  let next = 0;
+  let next = 0, done = 0;
   const worker = async () => {
     while (next < items.length) {
       const index = next++;
       results[index] = await work(items[index]!);
+      report?.(++done / items.length);
     }
   };
   await Promise.all([worker(), worker(), worker()]);
