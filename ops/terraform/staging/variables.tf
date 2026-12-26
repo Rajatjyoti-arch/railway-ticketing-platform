@@ -79,3 +79,19 @@ variable "database_standby" {
   type        = bool
   default     = true
 }
+
+variable "keep_data" {
+  description = "Protect the database and passwords from removal. Turn off for a demonstration that is removed and created again."
+  type        = bool
+  default     = true
+}
+
+variable "backup_days" {
+  description = "Days of automatic database backups. A free account may allow only 1."
+  type        = number
+  default     = 7
+  validation {
+    condition     = contains(range(1, 36), var.backup_days)
+    error_message = "Keep between 1 and 35 days of backups."
+  }
+}

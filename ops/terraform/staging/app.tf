@@ -1,6 +1,7 @@
 resource "aws_ecr_repository" "app" {
   name                 = local.name
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = !var.keep_data
   image_scanning_configuration { scan_on_push = true }
 }
 
@@ -24,7 +25,7 @@ resource "aws_cloudwatch_log_group" "app" {
 resource "aws_secretsmanager_secret" "stripe" {
   name                    = "${local.name}/stripe"
   description             = "JSON with secret_key, publishable_key and webhook_secret"
-  recovery_window_in_days = 7
+  recovery_window_in_days = var.keep_data ? 7 : 0
 }
 
 data "aws_iam_policy_document" "tasks" {

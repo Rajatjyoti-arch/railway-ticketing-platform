@@ -143,6 +143,28 @@ run "can_run_cheaply" {
   }
 }
 
+run "a_demonstration_can_be_removed_and_created_again" {
+  command = plan
+  variables {
+    keep_data   = false
+    backup_days = 1
+  }
+  assert {
+    condition = (
+      !aws_db_instance.main.deletion_protection && aws_db_instance.main.skip_final_snapshot &&
+      aws_db_instance.main.backup_retention_period == 1 && aws_ecr_repository.app.force_delete &&
+      aws_secretsmanager_secret.database.recovery_window_in_days == 0 && aws_secretsmanager_secret.stripe.recovery_window_in_days == 0
+    )
+    error_message = "Nothing may survive removal, because a leftover name blocks the next deployment."
+  }
+}
+
+run "refuses_to_run_without_backups" {
+  command = plan
+  variables { backup_days = 0 }
+  expect_failures = [var.backup_days]
+}
+
 run "rejects_more_copies_than_the_database_can_serve" {
   command = plan
   variables { app_copies = 3 }
