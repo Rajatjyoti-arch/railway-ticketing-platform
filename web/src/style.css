@@ -172,7 +172,7 @@ form > div:empty { margin-bottom: -1.1rem; }
 .panel, .page > form, .split form, .page section > form, .summary, .ticket, .timetable, .trips li, .scroll { background: var(--paper); border-radius: var(--round); }
 .panel, .page > form, .split form, .page section > form { padding: clamp(1.2rem, 3vw, 1.9rem); }
 .problem { display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.25rem; background: var(--stop-soft); color: #8d140e; border-radius: 1rem; }
-.problem > button, .problem .actions button:not(.danger) { background: var(--paper); }
+.problem > button, .problem .actions button:not(.danger, .quiet) { background: var(--paper); }
 .notice { max-width: none; display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.25rem; background: var(--wait-soft); color: #6b3700; border-radius: 1rem; }
 .notice button { background: var(--paper); }
 .empty { padding: 2.5rem 1rem; display: grid; gap: 1.1rem; justify-items: center; text-align: center; font-size: 1.15rem; color: var(--soft); max-width: none; }
@@ -321,6 +321,8 @@ tbody th { font-weight: 600; } th small { color: var(--soft); font-weight: 400; 
   .trip > div > .ticket ~ * { order: 2; } .trip > .coach { order: 1; position: static; }
 }
 @media (max-width: 38rem) {
+  .site { column-gap: .4rem; }
+  .site nav a, .site nav button { padding: 0 .45rem; font-size: .9rem; }
   .film-title p { max-width: 20rem; }
   .glass { border-radius: 1.5rem; gap: 1rem; }
   .glass-names { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
