@@ -57,7 +57,7 @@ function App() {
       {siteError ? <SiteDown message={siteError} retry={reload} />
         : ready || isSearch(path) ? <Guard key={isSearch(path) ? "search" : path}><Page path={path} /></Guard> : <div className="page"><Bones kind="lines" /></div>}
     </main>
-    <footer className="site-foot"><p>{config?.demo ? "Demo site with made-up trains and fares." : "Test site. Fares are samples."}{config?.payments === "simulated" && " Payments are simulated."} Times are India time. Not connected to Indian Railways or IRCTC.</p></footer>
+    <footer className="site-foot"><p>{config?.demo ? "Demo site with made-up trains and fares." : "Test site. Fares are samples."}{config?.payments === "simulated" && " Payments are simulated."} Times are India time. Not connected to Indian Railways or IRCTC. Train pictures were made with AI.</p></footer>
   </>;
 }
 

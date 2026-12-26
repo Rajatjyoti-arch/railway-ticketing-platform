@@ -37,27 +37,6 @@ export function Scene<K extends keyof Kinds>({ kind, show, label, className, ins
   return <div ref={host} className={`scene ${className ?? ""}`} {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })} />;
 }
 
-/** The journey from the platform into the coach, driven by scrolling through `.film`. `--at` tells the styles how far it is. */
-export function Film({ onFail }: { onFail: () => void }) {
-  const host = useRef<HTMLDivElement>(null), failed = useRef(onFail);
-  failed.current = onFail;
-  useEffect(() => {
-    const stage = host.current!, film = stage.closest<HTMLElement>(".film")!, run = film.querySelector<HTMLElement>(".film-run")!;
-    let shown: { change(next: number): void; close(): void } | null = null, here = true;
-    // With no distance to scroll, the film is already over.
-    const at = () => run.offsetHeight ? Math.min(1, Math.max(0, -film.getBoundingClientRect().top / run.offsetHeight)) : 1;
-    const follow = () => { const now = at(); film.style.setProperty("--at", String(now)); shown?.change(now); };
-    void import("./scene/index").then(scenes => { if (here) shown = scenes.open("film", stage, at(), () => failed.current()); })
-      .catch(() => { if (here) failed.current(); });
-    const sized = new ResizeObserver(follow);
-    sized.observe(film);
-    addEventListener("scroll", follow, { passive: true });
-    follow();
-    return () => { here = false; sized.disconnect(); removeEventListener("scroll", follow); shown?.close(); };
-  }, []);
-  return <div ref={host} className="scene" aria-hidden="true" />;
-}
-
 /** The coach with its near side cut away, and the passenger's places lit. */
 export function Coach({ kind, seats, names }: { kind: ClassCode; seats: number[]; names?: string[] }) {
   const coaches = [...new Set(seats.map(s => Math.floor(s / 1000)))];

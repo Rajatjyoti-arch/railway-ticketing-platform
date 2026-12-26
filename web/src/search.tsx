@@ -4,7 +4,12 @@ import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./
 import { NetworkMap, StationField } from "./stations";
 import { Bones } from "./pages";
 import popular from "./popular.json";
-import { Film, Scene } from "./scene";
+import { Film } from "./film";
+import { Scene } from "./scene";
+import bridge1 from "./pictures/bridge-1344.avif";
+import bridge2 from "./pictures/bridge-1920.avif";
+import window1 from "./pictures/window-1344.avif";
+import window2 from "./pictures/window-1920.avif";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
@@ -96,7 +101,8 @@ export function Search() {
   return <>
     <div className={film ? "film" : "film docked"}>
       <div className="film-pin"><div className="film-stage">
-        {!failed && <Film onFail={() => setFailed(true)} />}
+        {film ? <Film onFail={() => setFailed(true)} />
+          : <img className="film-seat" src={window2} srcSet={`${window1} 1344w, ${window2} 1920w`} sizes="max(100vw, 60rem)" alt="" />}
         {film && <div className="film-title"><h1>Take your seat.</h1>
           <p>Real stations, real trains and live seats, from search to ticket.</p>
           <button type="button" className="primary" onClick={() => panel.current?.scrollIntoView({ behavior: "smooth" })}>Book a train</button></div>}
@@ -164,7 +170,9 @@ export function Search() {
 
 function Popular({ known }: { known: (code: string) => boolean }) {
   const routes = popular.filter(([from, , to]) => known(from!) && known(to!));
-  return routes.length > 0 && <nav className="popular" aria-labelledby="popular"><h2 id="popular">Popular routes</h2>
+  return routes.length > 0 && <nav className="popular" aria-labelledby="popular">
+    <img src={bridge2} srcSet={`${bridge1} 1344w, ${bridge2} 1920w`} sizes="min(100vw, 74rem)" width="1920" height="1080" alt="An orange and grey train crossing a river bridge between hills" loading="lazy" />
+    <h2 id="popular">Popular routes</h2>
     <ul>{routes.map(([from, a, to, b]) => <li key={from! + to}><Link href={`/trains/${slug(a!, from!)}/${slug(b!, to!)}`}>{a} to {b}</Link></li>)}</ul></nav>;
 }
 

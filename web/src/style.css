@@ -72,18 +72,27 @@ form label.check { display: flex; align-items: center; gap: .6rem; }
 /* The film: a pinned stage, the distance to scroll, then the booking panel over the last shot */
 .film { position: relative; margin-top: calc(-1 * var(--bar) - 1px); background: #000; }
 .film-pin { position: absolute; inset: 0; }
-.film-stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: radial-gradient(70rem 30rem at 60% 65%, #16202e, #000 75%); }
-.film-stage .scene { position: absolute; inset: 0; }
+.film-stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: #57503f; }
+.film-view, .film-seat { position: absolute; inset: 0; width: 100%; height: 100%; }
+.film-seat { object-fit: cover; object-position: 50% 62%; }
+.film-view img { position: absolute; top: 0; left: 0; width: max(100%, 100svh * 16 / 9); max-width: none; aspect-ratio: 16 / 9; transform-origin: 0 0; will-change: transform; visibility: hidden; }
+.film-view img:nth-child(2) { visibility: visible; }
+.film-view .opening { --round: radial-gradient(circle at 62% 50%, #000 var(--open), transparent calc(var(--open) + 30%)); --sides: linear-gradient(90deg, transparent, #000 var(--edge) calc(100% - var(--edge)), transparent); --ends: linear-gradient(transparent, #000 var(--edge) calc(100% - var(--edge)), transparent);
+  -webkit-mask: var(--round), var(--sides), var(--ends); -webkit-mask-composite: source-in; mask: var(--round), var(--sides), var(--ends); mask-composite: intersect; }
+/* The close train again, with its windscreen cut out. */
+.film-view .shell { clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 44.85% 22.76%, 64.9% 25.6%, 69.4% 39.2%, 60.25% 38.05%, 52.1% 37.7%, 44.85% 22.76%, 0 0); }
+/* Shade under the headline, so it reads against a bright sky. */
+.film-view::after { content: ""; position: absolute; inset: 0 0 35%; background: linear-gradient(rgb(12 14 20 / .78), rgb(12 14 20 / .5) 45%, transparent); opacity: calc(1 - var(--at, 0) * 6); }
 .film-run { height: 330vh; height: 330svh; }
 .film-end { position: relative; z-index: 1; min-height: 100vh; min-height: 100svh; display: grid; align-items: center; padding: calc(var(--bar) + 1.5rem) var(--side) 2.5rem; }
-.film-title { position: absolute; inset: calc(var(--bar) + clamp(1.5rem, 7vh, 5rem)) var(--side) auto; display: grid; gap: 1.1rem; justify-items: center; text-align: center; color: #f5f5f7;
+.film-title { position: absolute; inset: calc(var(--bar) + 4vh) var(--side) auto; display: grid; gap: .9rem; justify-items: center; text-align: center; color: #f5f5f7;
   opacity: calc(1 - var(--at, 0) * 9); translate: 0 calc(var(--at, 0) * -22rem); }
-.film-title h1 { font-size: clamp(3rem, 1.6rem + 6.4vw, 6.5rem); letter-spacing: -.04em; line-height: 1; }
-.film-title p { font-size: clamp(1.1rem, 1rem + .6vw, 1.45rem); color: #c7c7cc; text-wrap: balance; }
-.film-line { position: absolute; inset: auto var(--side) 12vh; max-width: none; text-align: center; color: #f5f5f7; font-size: clamp(2.2rem, 1.4rem + 3.4vw, 4rem); font-weight: 650; letter-spacing: -.03em;
+.film-title h1 { font-size: clamp(2.8rem, min(1.6rem + 6.4vw, 11.5vh), 6.5rem); letter-spacing: -.04em; line-height: 1; }
+.film-title p { font-size: clamp(1.05rem, .95rem + .5vw, 1.35rem); line-height: 1.4; color: #ececf0; text-wrap: balance; }
+.film-line { position: absolute; inset: auto var(--side) 12vh; text-shadow: 0 1px 24px rgb(0 0 0 / .6); max-width: none; text-align: center; color: #f5f5f7; font-size: clamp(2.2rem, 1.4rem + 3.4vw, 4rem); font-weight: 650; letter-spacing: -.03em;
   opacity: calc(1 - max(.2 - var(--at, 0), var(--at, 0) - .33) * 14 - .35); }
 .docked .film-run { display: none; }
-.docked .film-stage { height: 100%; background: linear-gradient(#cfd8e3, #9fb0c4); }
+.docked .film-stage { height: 100%; }
 .docked .film-end { min-height: 0; padding-block: calc(var(--bar) + clamp(1.5rem, 7vh, 4.5rem)) clamp(2rem, 8vh, 5rem); }
 
 .glass { position: relative; width: 100%; max-width: 60rem; margin: auto; padding: clamp(1.2rem, 3vw, 2.25rem); gap: 1.35rem; border-radius: 1.75rem; background: rgb(255 255 255 / .7); border: 1px solid rgb(255 255 255 / .65);
@@ -133,6 +142,7 @@ form label.check { display: flex; align-items: center; gap: .6rem; }
 .coach .scene { height: clamp(19rem, 32vw, 26rem); border-radius: var(--round); background: linear-gradient(#fff, #dfe3e9); }
 .coach button[aria-pressed="true"] { background: var(--ink); color: #fff; }
 .map .scene, .network { display: block; width: 100%; height: clamp(24rem, 46vw, 36rem); border-radius: 1.75rem; background: radial-gradient(60rem 34rem at 50% 40%, #1c3a63, #050a12 80%); }
+.popular img { display: block; width: 100%; height: auto; aspect-ratio: 21 / 9; object-fit: cover; border-radius: 1.75rem; margin-bottom: 2rem; }
 .popular ul { display: flex; flex-wrap: wrap; gap: .6rem; }
 .popular a { display: block; padding: .65rem 1.1rem; border-radius: 99px; background: var(--paper); color: var(--ink); text-decoration: none; font-size: .97rem; transition: background .2s; }
 .popular a:hover { background: var(--fill); }
@@ -192,7 +202,7 @@ form > div:empty { margin-bottom: -1.1rem; }
 .bone-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 1.4rem 1.6rem; background: var(--paper); border-radius: var(--round); }
 .bone-ticket { padding: 1.6rem; gap: 1rem !important; overflow: hidden; }
 .bone-head { grid-template-columns: 1fr 1fr; margin: -1.6rem -1.6rem .5rem; padding: 1.6rem; background: var(--fill); }
-.scene:not(:has(canvas)):not(.film-stage *) { background: linear-gradient(100deg, #e2e2e7 35%, #f0f0f3 50%, #e2e2e7 65%) 0 0 / 300% 100%; animation: shimmer 1.8s linear infinite; }
+.scene:not(:has(canvas)) { background: linear-gradient(100deg, #e2e2e7 35%, #f0f0f3 50%, #e2e2e7 65%) 0 0 / 300% 100%; animation: shimmer 1.8s linear infinite; }
 
 /* Timetable */
 .results-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1.5rem; }
