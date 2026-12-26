@@ -147,3 +147,19 @@ form > .to-progress { width: auto; }
 .swap svg { transition: rotate .6s var(--spring); }
 .station:has([aria-invalid="true"]) { animation: refuse .42s ease-in-out; }
 @keyframes refuse { 20% { translate: -7px; } 45% { translate: 6px; } 70% { translate: -4px; } 88% { translate: 2px; } }
+
+/* Copy, then a tick */
+.copy { width: 2.2rem; height: 2.2rem; min-height: 0; padding: .5rem; margin-left: .4rem; background: rgb(255 255 255 / .16); vertical-align: .22rem; }
+.copy:hover { background: rgb(255 255 255 / .28); }
+.copy:focus-visible { outline-color: #fff; }
+.copy svg { display: block; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sheets { transition: opacity .15s; }
+.tick { stroke-width: 2.8; stroke-dasharray: 1 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset .35s ease-out, opacity .1s; }
+.copy[data-state="done"] .sheets { opacity: 0; }
+.copy[data-state="done"] .tick { stroke-dashoffset: 0; opacity: 1; }
+.copy[data-state="failed"] { animation: refuse .42s ease-in-out; }
+/* A booking that went through draws its own mark once */
+.booked { width: .82em; margin-left: .3em; vertical-align: -.08em; fill: none; stroke: #12823f; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.booked > * { stroke-dasharray: 1 1; animation: draw .55s ease-out backwards; }
+.booked path { animation: draw .35s .45s ease-out backwards; }
+@keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } }

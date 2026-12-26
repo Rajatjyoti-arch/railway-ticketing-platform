@@ -8,6 +8,7 @@ import { Handoff } from "./ui/handoff";
 import { berth, inCoach, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
+import { Copy } from "./ui/copy";
 import { HoldButton } from "./ui/hold";
 import { ProgressButton } from "./ui/progress";
 import { usePull } from "./ui/pull";
@@ -166,7 +167,7 @@ export function Trip({ id }: { id: string }) {
   const seated = (booking.state === "HELD" || booking.state === "CONFIRMED") && booking.seat_numbers.length > 0;
   return <div className={seated ? "page split trip" : "page narrow"}>
     <Link href="/trips" className="back">Back to my trips</Link>
-    <PageTitle page={heading}>{heading}</PageTitle>
+    <PageTitle page={heading}>{heading}{booking.state === "CONFIRMED" && <svg className="booked" viewBox="0 0 40 40" aria-hidden="true"><circle pathLength="1" cx="20" cy="20" r="17" /><path pathLength="1" d="m12 20.5 5.5 5.5L28.5 15" /></svg>}</PageTitle>
     <div>
     <div role="status">{waiting && <p className="progress">{booking.state === "HELD" ? "Confirming your payment. This usually takes a few seconds." : "Your refund is being processed."}</p>}</div>
     {payable && <Countdown until={Date.parse(booking.expires_at) - view.skew} onEnd={load} />}
@@ -176,7 +177,7 @@ export function Trip({ id }: { id: string }) {
     <article className={`ticket ${now.tone}`} aria-label="Ticket" {...tilt}>
       <header>
         <div><h2>{trip?.service_name ?? trip?.service_code ?? "Train"}</h2>{trip && <p>{trip.service_code}</p>}</div>
-        {booking.pnr ? <p className="pnr"><span>PNR</span><b>{booking.pnr.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")}</b></p> : <p className={`tag ${now.tone}`}>{now.text}</p>}
+        {booking.pnr ? <p className="pnr"><span>PNR</span><b>{booking.pnr.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")}</b><Copy text={booking.pnr} name="Copy PNR" /></p> : <p className={`tag ${now.tone}`}>{now.text}</p>}
       </header>
       {trip && <ol className="stops">
         <li><b>{trip.departure_at ? time(trip.departure_at) : ""}</b><span>{station(trip.origin)}{trip.departure_at && <small>{day(trip.departure_at)}</small>}</span></li>
