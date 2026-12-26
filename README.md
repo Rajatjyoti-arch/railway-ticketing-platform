@@ -4,11 +4,13 @@
 
 Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair queues when many people want the same train. Railpass is a complete booking site: a Rust API, a React front end and PostgreSQL.
 
-![The Railpass home page: a white and blue train with its lights on, under the words Take your seat](docs/images/railpass.png)
+![The Railpass home page: an orange and grey train on a curve between hills, under the words Take your seat](docs/images/railpass.jpg)
 
 Scroll, and the camera moves up to the nose, through the windscreen and down the coach to the booking panel.
 
-![The booking panel of frosted glass, over the inside of a chair car](docs/images/booking.png)
+![The booking panel of frosted glass, over the inside of a chair car](docs/images/booking.jpg)
+
+The train pictures were made with Google AI and are not photographs. The site says so in its footer.
 
 **One seat never has two owners.** PostgreSQL enforces one active owner per train, seat and part of the route, across every copy of the server. Two passengers can still use the same seat on different parts of a journey. [How that works](docs/RESERVATION_CORE.md)
 
@@ -22,7 +24,7 @@ Scroll, and the camera moves up to the nose, through the windscreen and down the
 - **Follows a trip to the end.** Tickets by email, a final passenger list before departure, and cancellation charges that grow as departure approaches.
 - **Handles the rest.** Accounts, password reset, trips, refunds, and an administration page for trains and fares.
 - **Built to be accessible.** Works on phone and desktop and by keyboard. Every page is checked automatically for accessibility problems, and people who prefer less motion start at the booking panel.
-- **Shown in 3D.** The train, the coach with your seat lit up, and a map of India built from its stations are drawn in the browser from code.
+- **Shown in 3D.** The coach with your seat lit up, and a map of India built from its stations, are drawn in the browser from code.
 
 <img src="docs/images/ticket.png" alt="A confirmed test ticket on a Vande Bharat with its PNR and two passengers, whose seats are lit in a 3D coach" width="560">
 
