@@ -158,7 +158,8 @@ jobs:
           run --memory 1g railpass:timetable | tee timetable.log
           grep -q "15159 trains" timetable.log
           run -d --name app --memory 512m -p 8080:8080 -e AUTO_MIGRATE=false -e EVENT_PIPELINE=off railpass:app
-          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/health/ready
+          # Docker answers on the port before the app does, and then drops the connection.
+          curl --retry 30 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health/ready
           curl -fsS http://127.0.0.1:8080/v1/stations | grep -q '"NDLS"'
       - if: failure()
         run: docker logs app; docker logs database | tail -50
