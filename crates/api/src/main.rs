@@ -408,10 +408,18 @@ async fn main() -> Result<(), WorkerError> {
         app
     };
     let site = std::env::var_os("WEB_DIR").or_else(|| sandbox.then(|| "web/dist".into()));
+    // Test tickets must not turn up in search results, so being listed is a separate choice.
+    let public = match std::env::var("SEARCH_ENGINES").as_deref() {
+        Ok("allow") => {
+            Some(std::env::var("PUBLIC_URL").map_err(|_| "SEARCH_ENGINES=allow needs PUBLIC_URL")?)
+        }
+        _ => None,
+    };
     let app = match site {
         Some(directory) => app.merge(railway_api::web::site(
             directory.as_ref(),
             stripe.is_some(),
+            public.as_deref(),
         )?),
         None => app,
     };

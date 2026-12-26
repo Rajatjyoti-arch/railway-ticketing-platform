@@ -53,6 +53,8 @@ Messages are saved with the change they report and sent by a worker, which retri
 | `SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL` | unset | [Send email](#email) and require confirmed addresses |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
 | `WEB_DIR` | unset | Serve a built site from this directory |
+| `SEARCH_ENGINES` | unset | Set `allow` to let search engines list the public pages and offer them a sitemap. Needs `PUBLIC_URL`. Passenger pages always stay hidden |
+| `VITE_SITE_URL` | unset | The public address, set while building `web/`, so shared links show their picture |
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
 | `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
 
