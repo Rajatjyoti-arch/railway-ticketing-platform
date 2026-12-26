@@ -34,7 +34,8 @@ export function Book() {
   const station = (code: string) => stations.find(s => s.code === code)?.name ?? code;
   const wait = selected.seats.waitlist_required || selected.seats.available_seats < passengers;
   const minutes = Math.round((config?.hold_seconds ?? 300) / 60);
-  const held = pending.get();
+  // The request being sent right now is not an earlier one.
+  const held = !busy && pending.get();
   const back = `/search?${new URLSearchParams({ from: selected.from, to: selected.to, date: isoDay(journey.departure_at!), class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
 
   const send = (event: FormEvent<HTMLFormElement>) => {
