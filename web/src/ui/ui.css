@@ -107,3 +107,20 @@ form > .to-progress { width: auto; }
 .ticket::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(28rem 20rem at calc(50% + var(--turn-x, 0) * 45%) calc(20% + var(--turn-y, 0) * 60%), rgb(255 255 255 / .38), transparent 70%); transition: opacity .4s; }
 .ticket[data-turning]::after { opacity: 1; }
 @media print { .ticket { transform: none; } }
+
+/* Elastic pull: the page stretches under the finger, and a coupling between two rails closes as it goes */
+.tools { display: flex; gap: .6rem; flex: 0 1 auto; max-width: 100%; }
+.title-row .tools:has([data-open]) { flex: 1 1 15rem; justify-content: end; }
+.round { width: 2.9rem; height: 2.9rem; min-height: 0; padding: .8rem; background: var(--paper); flex: none; }
+.round svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: rotate .8s var(--spring); }
+.pulls { position: relative; }
+.pulls > :not(.pull-sign) { translate: 0 var(--pull, 0); }
+.pulls[data-pull="home"] > :not(.pull-sign), .pulls[data-pull="busy"] > :not(.pull-sign) { transition: translate .7s var(--elastic); }
+.pull-sign { position: absolute; inset: 1rem 0 auto; display: grid; justify-items: center; gap: .5rem; font-size: .92rem; color: var(--soft); opacity: 0; pointer-events: none; }
+.pulls[data-pull] .pull-sign { opacity: calc(var(--pulled, 0) * 1.4 - .3); }
+.pull-sign span { grid-area: 2 / 1; opacity: 0; transition: opacity .15s; }
+[data-pull="more"] .more, [data-pull="ready"] .ready, [data-pull="busy"] .busy { opacity: 1; }
+.pull-sign i { width: 7rem; height: .4rem; border-radius: 99px; background: linear-gradient(var(--key), var(--key)) 0 / calc(var(--pulled, 0) * 50%) 100% no-repeat, linear-gradient(var(--key), var(--key)) 100% / calc(var(--pulled, 0) * 50%) 100% no-repeat, var(--line); }
+[data-pull="ready"] i, [data-pull="busy"] i { background: var(--key); }
+[data-pull="busy"] i { animation: coupling .7s ease-in-out infinite alternate; }
+@keyframes coupling { to { scale: .45 1; } }

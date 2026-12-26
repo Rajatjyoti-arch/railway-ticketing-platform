@@ -10,6 +10,7 @@ import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 import { HoldButton } from "./ui/hold";
 import { ProgressButton } from "./ui/progress";
+import { usePull } from "./ui/pull";
 import { tilt } from "./ui/tilt";
 import { UnrollSearch } from "./ui/unroll";
 
@@ -35,6 +36,8 @@ export function TripList() {
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 5000);
     return () => clearInterval(timer);
   }, [active, load]);
+  const pull = usePull<HTMLDivElement>(load);
+  const [turning, setTurning] = useState(0);
   if (!profile) return <SignInFirst next="/trips" />;
   const station = (code: string | null) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
   // New bookings push trips from the first page onto the next, so show each once.
@@ -46,9 +49,13 @@ export function TripList() {
   const shownWaiting = (data?.waiting ?? []).filter(w => matches(w.origin, w.destination, w.service_name, w.service_code));
   const shownBookings = bookings.filter(b => matches(b.origin, b.destination, b.service_name, b.service_code, b.pnr));
   const next = older ? older.next_before : data?.next_before;
-  return <div className="page">
+  return <div className="page pulls" ref={pull}>
+    <div className="pull-sign" aria-hidden="true"><i /><span className="more">Pull to refresh</span><span className="ready">Let go to refresh</span><span className="busy">Checking your trips</span></div>
     <div className="title-row"><PageTitle page="My trips">My trips</PageTitle>
-      {bookings.length + (data?.waiting.length ?? 0) > 1 && <UnrollSearch label="Search these trips" value={wish} onChange={setWish} />}</div>
+      <div className="tools">{bookings.length + (data?.waiting.length ?? 0) > 1 && <UnrollSearch label="Search these trips" value={wish} onChange={setWish} />}
+        {/* The same thing for a mouse, a keyboard and a screen reader. */}
+        {data && <button type="button" className="round" aria-label="Refresh trips" onClick={() => { setTurning(n => n + 1); void load(); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true" style={{ rotate: `${turning * 360}deg` }}><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 3.5v4.2h-4.2" /></svg></button>}</div></div>
     <p role="status" className="visually-hidden">{wanted && data && `${shownWaiting.length + shownBookings.length} ${shownWaiting.length + shownBookings.length === 1 ? "trip" : "trips"} found`}</p>
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
