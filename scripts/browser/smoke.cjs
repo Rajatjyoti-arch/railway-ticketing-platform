@@ -234,8 +234,35 @@ async function main() {
     await second.getByText(/Tatkal opens .* at 10:00/).first().waitFor();
     assert.equal(await second.getByRole("combobox", { name: "Passengers", exact: true }).locator("option").count(), 4);
     await second.goto(base + "/sign-in?next=//unrelated.example/");
-    await second.goto(base + "/nowhere");
+    // A search engine must see the same answer a person does.
+    assert.equal((await second.goto(base + "/nowhere")).status(), 404);
     await heading(second, "This page does not exist");
+    await inspect(second, "not-found-mobile");
+    assert.equal((await second.goto(base + "/trains/new-delhi-ndls/howrah-junction-hwh")).status(), 200);
+    await heading(second, "New Delhi to Howrah Junction trains");
+    assert.equal(await second.title(), "New Delhi to Howrah Junction trains | Railpass");
+    assert.match(await second.locator("link[rel=canonical]").getAttribute("href"), /\/trains\/new-delhi-ndls\/howrah-junction-hwh$/);
+
+    // Scrolling the home page ends at a booking panel that works, and searching leaves the film.
+    await second.goto(base);
+    await button(second, "Book a train").click();
+    await heading(second, "Where to?");
+    await second.waitForFunction(() => document.querySelector(".glass").getBoundingClientRect().top < innerHeight / 2);
+    await inspect(second, "film-end-mobile");
+    await button(second, "Show trains").click();
+    await heading(second, "Find a train");
+    assert.match(second.url(), /\/search\?from=NDLS/);
+
+    // With no network at all, the page comes from the device.
+    await second.evaluate(() => navigator.serviceWorker.ready);
+    await second.context().setOffline(true);
+    await second.goto(base + "/trips");
+    await heading(second, "We cannot reach Railpass");
+    await inspect(second, "offline-mobile");
+    await second.context().setOffline(false);
+    await second.getByRole("link", { name: "Try again" }).click();
+    await heading(second, "My trips");
+    console.log("Film, missing page and offline page passed.");
 
     // An unanswered request must never be sent under a different sign-in.
     await first.unroute("**/v1/holds");
@@ -267,7 +294,7 @@ async function main() {
       const admin = await open(browser, 1100);
       await admin.getByRole("link", { name: "Sign in", exact: true }).click();
       await register(admin, "Oper Ator");
-      await admin.waitForURL(base + "/");
+      await admin.waitForURL(base + "/search");
       await admin.getByRole("link", { name: "My trips", exact: true }).click();
       const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
       execFileSync(resolve(root, process.env.RAILWAY_BIN), ["grant-admin", `oper-${unique}@example.com`, account]);
