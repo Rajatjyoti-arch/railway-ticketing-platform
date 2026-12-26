@@ -142,3 +142,8 @@ form > .to-progress { width: auto; }
 @keyframes drops { from { scale: .2; opacity: 1; } 60% { opacity: 1; } to { scale: 1.25; opacity: 0; } }
 .saved li { animation: join .5s var(--spring); }
 @keyframes join { from { scale: .7; opacity: 0; } }
+
+/* The swap arrows turn half a circle each time, and a station that cannot be used shakes its head */
+.swap svg { transition: rotate .6s var(--spring); }
+.station:has([aria-invalid="true"]) { animation: refuse .42s ease-in-out; }
+@keyframes refuse { 20% { translate: -7px; } 45% { translate: 6px; } 70% { translate: -4px; } 88% { translate: 2px; } }

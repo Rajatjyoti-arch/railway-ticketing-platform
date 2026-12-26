@@ -97,6 +97,7 @@ export function Search() {
   })}`, true, !film);
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
+  const [swaps, setSwaps] = useState(0);
   const quotaSwitch = useGlide<HTMLDivElement>("label:has(:checked)", true);
   const panel = useRef<HTMLDivElement>(null), results = useRef<HTMLHeadingElement>(null);
   const reveal = () => {
@@ -126,8 +127,8 @@ export function Search() {
         {film ? <h2>Where to?</h2> : <h1>{title}</h1>}
         <div className="glass-names">
           <StationField label="From" stations={stations} value={from} invalid={same} onChange={value => update({ from: value })} />
-          <button type="button" className="swap" onClick={() => update({ from: to, to: from })} aria-label="Swap stations">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
+          <button type="button" className="swap" onClick={() => { setSwaps(n => n + 1); update({ from: to, to: from }); }} aria-label="Swap stations">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style={{ rotate: `${swaps * 180}deg` }}><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
           </button>
           <StationField label="To" stations={stations} value={to} invalid={same} onChange={value => update({ to: value })} />
         </div>
