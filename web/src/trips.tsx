@@ -7,6 +7,7 @@ import { Art, Bones, Status } from "./pages";
 import { berth, inCoach, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
+import { HoldButton } from "./ui/hold";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
   trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
@@ -49,11 +50,11 @@ export function TripList() {
         <p>{people(entry.passengers)}, {classes[entry.class]}</p></div>
       {entry.ended ? <p className="tag">No seat came free</p> : <p className="tag wait">Waiting with ticket {entry.ticket}</p>}
       {entry.ended ? <p>The passenger list is final and this request has ended. You were not charged.</p> : leaving === entry.id
-        ? <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
+        ? <div className="actions"><HoldButton action="Give up my place" disabled={action.busy} onDone={() => void action.run(async () => {
             await api(`/v1/waitlist/${entry.id}/cancel`, { method: "POST" });
             setLeaving(null);
             await load();
-          })}>Give up my place</button><button type="button" autoFocus onClick={() => setLeaving(null)}>Keep waiting</button></div>
+          })} /><button type="button" autoFocus onClick={() => setLeaving(null)}>Keep waiting</button></div>
         : <button type="button" onClick={() => setLeaving(entry.id)} aria-label={`Leave waitlist for ${station(entry.origin)} to ${station(entry.destination)}`}>Leave waitlist</button>}
     </li>)}</ul></>}
     {profile.email && <p className="hint order-last">Your account ID is {profile.account_id}. Staff may ask for it when they check your identity.</p>}
@@ -194,7 +195,7 @@ export function Trip({ id }: { id: string }) {
     {booking.state === "CONFIRMED" && <button type="button" className="no-print" onClick={() => print()}>Print ticket</button>}
     {(payable || booking.state === "CONFIRMED") && (confirming
       ? <div className="problem"><p>{payable ? "Your seats will be released to other passengers." : refund(trip)}</p>
-        <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
+        <div className="actions"><HoldButton action={payable ? "Release seats" : "Cancel trip"} disabled={action.busy} onDone={() => act("cancel")} />
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
       : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/search")}>Find another train</button>}
