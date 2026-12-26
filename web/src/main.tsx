@@ -9,6 +9,8 @@ import { isNowhere, isSearch, Search } from "./search";
 import { go, Link, SiteProvider, usePath, useSite } from "./state";
 import { Trip, TripList } from "./trips";
 import "./style.css";
+import { useGlide } from "./ui/glide";
+import "./ui/ui.css";
 
 /* Tell screen readers a field is wrong at the moment it is marked on screen, and not before. */
 const mark = (event: Event) => {
@@ -45,12 +47,13 @@ function App() {
     addEventListener("offline", update);
     return () => { removeEventListener("online", update); removeEventListener("offline", update); };
   }, []);
+  const nav = useGlide<HTMLElement>("[aria-current]");
   const tab = (href: string, text: string) => <Link href={href} aria-current={path === href ? "page" : undefined}>{text}</Link>;
   return <>
     <a className="skip" href="#main">Skip to content</a>
     <header className={full === "/" ? "site dark" : "site"}>
       <Link href="/" className="brand">Railpass</Link>
-      <nav aria-label="Main">{tab("/search", "Find a train")}{tab("/trips", "My trips")}{profile?.is_admin && tab("/admin", "Administration")}
+      <nav aria-label="Main" ref={nav}>{tab("/search", "Find a train")}{tab("/trips", "My trips")}{profile?.is_admin && tab("/admin", "Administration")}
         {profile ? <button type="button" onClick={() => { void signOut(); go("/"); }} aria-label={`Sign out ${profile.name}`}>Sign out</button> : tab("/sign-in", "Sign in")}</nav>
     </header>
     {!online && <p className="offline" role="status">You are offline. Seats and trips will update when you reconnect.</p>}

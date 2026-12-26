@@ -10,6 +10,7 @@ import bridge1 from "./pictures/bridge-1344.avif";
 import bridge2 from "./pictures/bridge-1920.avif";
 import window1 from "./pictures/window-1344.avif";
 import window2 from "./pictures/window-1920.avif";
+import { useGlide } from "./ui/glide";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
@@ -91,6 +92,7 @@ export function Search() {
   })}`, true, !film);
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
+  const quotaSwitch = useGlide<HTMLDivElement>("label:has(:checked)");
   const panel = useRef<HTMLDivElement>(null), results = useRef<HTMLHeadingElement>(null);
   const reveal = () => {
     if (film) update({});
@@ -138,7 +140,7 @@ export function Search() {
               {Array.from({ length: most }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </label>
-          <fieldset><legend>Quota</legend><div className="switch">
+          <fieldset><legend>Quota</legend><div className="switch" ref={quotaSwitch}>
             {(["GENERAL", "TATKAL"] as const).map(value => <label key={value}>
               <input type="radio" name="quota" checked={quota === value} onChange={() => update({ quota: value })} /><span>{quotas[value]}</span>
             </label>)}</div>

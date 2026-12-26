@@ -61,10 +61,10 @@ form label.check { display: flex; align-items: center; gap: .6rem; }
 .site.dark :is(a, button) { color: #f5f5f7; }
 .site.dark :focus-visible { outline-color: #fff; }
 .brand { font-size: 1.2rem; font-weight: 650; letter-spacing: -.02em; padding: .6rem 0; }
-.site nav { display: flex; flex-wrap: wrap; column-gap: clamp(.9rem, 2.4vw, 1.8rem); }
-.site nav a, .site nav button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; font: 400 .93rem/1 var(--text); background: none; border-radius: 6px; opacity: .92; }
-.site nav :is(a, button):hover { text-decoration: underline; text-underline-offset: .35em; }
-.site nav [aria-current] { font-weight: 650; opacity: 1; }
+.site nav { display: flex; flex-wrap: wrap; column-gap: clamp(0rem, 1vw, .6rem); margin-right: clamp(-.9rem, -1.2vw, -.45rem); }
+.site nav a, .site nav button { display: inline-flex; align-items: center; min-height: 2.2rem; margin: .275rem 0; padding: 0 clamp(.45rem, 1.2vw, .9rem); font: 400 .93rem/1 var(--text); background: none; border-radius: 6px; opacity: .92; }
+.site nav :is(a, button):hover { opacity: .7; }
+.site nav [aria-current] { font-weight: 600; opacity: 1; }
 .offline { position: relative; z-index: 4; background: var(--wait-soft); color: var(--wait); padding: .7rem var(--side); max-width: none; font-weight: 500; text-align: center; }
 .site-foot { padding: 1.5rem var(--side) 2.5rem; color: var(--soft); font-size: .85rem; border-top: 1px solid var(--line); }
 .site-foot p { max-width: 74rem; margin: auto; }

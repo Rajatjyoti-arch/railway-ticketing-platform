@@ -1,0 +1,16 @@
+/* Movement that answers a touch. Everything here stops for people who ask for less motion: see the end of style.css. */
+:root {
+  /* A spring that settles quickly, and a loose one for playful moments. */
+  --spring: linear(0, .143, .428, .706, .911, 1.03, 1.078, 1.081, 1.061, 1.037, 1.016, 1.002, .995, .993, .994, .996, .998, .999, 1);
+  --elastic: linear(0, .187, .592, .999, 1.265, 1.346, 1.278, 1.137, .997, .907, .88, .905, .954, 1.002, 1.033, 1.041, 1.033, 1.015, .999, .988, .986, .989, .995, 1.001, 1.004, 1.002, 1);
+}
+
+/* Gliding tab */
+[data-glide] { position: relative; }
+[data-glide]::before { content: ""; position: absolute; left: 0; top: 0; width: var(--glide-w); height: var(--glide-h); translate: var(--glide-x) var(--glide-y); border-radius: 99px; }
+[data-moves]::before { transition: translate .55s var(--spring), width .55s var(--spring); }
+.site nav[data-glide]::before { background: rgb(0 0 0 / .07); }
+.site.dark nav[data-glide]::before { background: rgb(255 255 255 / .16); }
+.switch[data-glide]::before { background: var(--ink); border-radius: .75rem; }
+.switch[data-glide] label:has(:checked) { background: none; }
+.switch span { position: relative; transition: color .25s; }
