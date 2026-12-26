@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 import { pending, session, submit, type Command, type Traveller } from "./api";
 import { isoDay, classes, day, people, quotas, rupees, time } from "./format";
 import { UnconfirmedEmail } from "./account";
+import { Status } from "./pages";
 import { choice } from "./search";
+import { Coach } from "./scene";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 
 export function TravellerFields({ count, initial, busy }: { count: number; initial?: Traveller[]; busy: boolean }) {
@@ -24,15 +26,15 @@ export function Book() {
   const [selected] = useState(choice.get);
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  if (!selected) return <div className="page narrow"><PageTitle page="Book">Choose a train first</PageTitle>
-    <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>;
+  if (!selected) return <Status art="seat" page="Book" title="Choose a train first"><p>Pick a train and class, and we will bring you back here.</p>
+    <button type="button" className="primary" onClick={() => go("/search")}>Find a train</button></Status>;
 
   const { journey, passengers } = selected;
   const station = (code: string) => stations.find(s => s.code === code)?.name ?? code;
   const wait = selected.seats.waitlist_required || selected.seats.available_seats < passengers;
   const minutes = Math.round((config?.hold_seconds ?? 300) / 60);
   const held = pending.get();
-  const back = `/?${new URLSearchParams({ from: selected.from, to: selected.to, date: isoDay(journey.departure_at!), class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
+  const back = `/search?${new URLSearchParams({ from: selected.from, to: selected.to, date: isoDay(journey.departure_at!), class: selected.class, quota: selected.quota, passengers: String(passengers) })}`;
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -85,6 +87,7 @@ export function Book() {
         <div className="total"><dt>Total fare</dt><dd>{rupees(journey.fares[selected.class]![selected.quota] * passengers)}</dd></div>
       </dl>
     </aside>
+    <Coach kind={selected.class} seats={[]} />
   </div>;
 }
 
@@ -94,8 +97,8 @@ export function Recover() {
   const [command] = useState(pending.get);
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  if (!command) return <div className="page narrow"><PageTitle page="Check request">Nothing is waiting</PageTitle>
-    <p>Your requests are all finished.</p><button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></div>;
+  if (!command) return <Status art="clear" page="Check request" title="Nothing is waiting">
+    <p>Your requests are all finished.</p><button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></Status>;
   return <div className="page narrow">
     <PageTitle page="Check request">We did not get an answer</PageTitle>
     {/* Signing in as someone else clears the request, so a signed-in viewer owns it. */}

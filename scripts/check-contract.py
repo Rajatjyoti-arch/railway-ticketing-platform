@@ -50,6 +50,8 @@ for file in src.rglob("*.rs"):
         check(handlers, f"Unrecognized route syntax for {path}")
         live.update((path, m) for m in handlers)
 documented = {(p, m) for p, item in spec["paths"].items() for m in item if m in methods.split("|")}
+# Pages, and files for search engines, belong to the site and not to the API.
+live -= {("/robots.txt", "get"), ("/sitemap.xml", "get"), ("/trains/{from}/{to}", "get")}
 check(live == documented, f"Missing {live - documented}, extra {documented - live}")
 for path, method in documented:
     route = spec["paths"][path]

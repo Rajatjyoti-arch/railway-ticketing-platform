@@ -6,7 +6,7 @@ This is the acceptance checklist for the railway ticketing project. Each row rec
 
 ## 1. SEO, performance and launch
 
-The local demo serves a prebuilt page, a custom 404, an SVG icon and a sized train illustration. It explicitly disables indexing through robots.txt and response headers. Public SEO and analytics require an operator and production domain.
+The local demo serves a prebuilt page, a custom 404, an offline page and an SVG icon. A response header keeps every page out of search results until `SEARCH_ENGINES=allow` is set. Unknown addresses return 404, public pages carry their own title, description and canonical address, and the build lists them in `sitemap.xml`. Public SEO and analytics require an operator and production domain.
 
 | Area | Acceptance check |
 |---|---|

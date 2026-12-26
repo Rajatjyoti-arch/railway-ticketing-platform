@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type ClassCode } from "./api";
 import { classes, day, isoDay, rupees } from "./format";
+import { Bones, Status } from "./pages";
 import { PageTitle, Problem, useAction, useSite } from "./state";
 import { SignInFirst } from "./trips";
 
@@ -14,8 +15,8 @@ type Fare = { base_minor: number; per_km_minor: number; tatkal_percent: number }
 export function Admin() {
   const { profile } = useSite();
   if (!profile) return <SignInFirst next="/admin" />;
-  if (!profile.is_admin) return <div className="page narrow"><PageTitle page="Administration">Administrators only</PageTitle>
-    <p>Sign in with an administrator account to manage trains and fares.</p></div>;
+  if (!profile.is_admin) return <Status art="signal" page="Administration" title="Administrators only">
+    <p>Sign in with an administrator account to manage trains and fares.</p></Status>;
   return <Dashboard />;
 }
 
@@ -27,6 +28,7 @@ function Dashboard() {
   return <div className="page">
     <PageTitle page="Administration">Administration</PageTitle>
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
+    {!data && !error && <Bones kind="lines" />}
     {data && <>
       <p>{rupees(data.paid_minor)} in paid bookings. {data.refunds_pending} {data.refunds_pending === 1 ? "refund" : "refunds"} in progress.</p>
       {data.reviews.length > 0 && <div className="problem"><h2>Payments to review</h2><p>The payment result is unknown. The system keeps checking these.</p>

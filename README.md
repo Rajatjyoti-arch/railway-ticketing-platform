@@ -4,7 +4,13 @@
 
 Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair queues when many people want the same train. Railpass is a complete booking site: a Rust API, a React front end and PostgreSQL.
 
-![Railpass search from Howrah Junction to New Delhi beside a map of India drawn from its railway stations](docs/images/railpass.png)
+![The Railpass home page: an orange and grey train on a curve between hills, under the words Take your seat](docs/images/railpass.jpg)
+
+Scroll, and the camera moves up to the nose, through the windscreen and into the coach, then turns to a window seat, where the booking panel waits.
+
+![The booking panel of frosted glass, over a window seat with a view of a river and hills](docs/images/booking.jpg)
+
+The train pictures were made with Google AI and are not photographs. The site says so in its footer.
 
 **One seat never has two owners.** PostgreSQL enforces one active owner per train, seat and part of the route, across every copy of the server. Two passengers can still use the same seat on different parts of a journey. [How that works](docs/RESERVATION_CORE.md)
 
@@ -17,9 +23,10 @@ Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair
 - **Survives a rush.** A waiting room lets people in at a steady pace, and a repeated click or lost connection never books or charges twice.
 - **Follows a trip to the end.** Tickets by email, a final passenger list before departure, and cancellation charges that grow as departure approaches.
 - **Handles the rest.** Accounts, password reset, trips, refunds, and an administration page for trains and fares.
-- **Built to be accessible.** Works on phone and desktop and by keyboard. Every page is checked automatically for accessibility problems.
+- **Built to be accessible.** Works on phone and desktop and by keyboard. Every page is checked automatically for accessibility problems, and people who prefer less motion start at the booking panel.
+- **Shown in 3D.** The coach with your seat lit up, and a map of India built from its stations, are drawn in the browser from code.
 
-<img src="docs/images/ticket.png" alt="A confirmed test ticket on the Kolkata Rajdhani with its PNR, two passengers and their berths" width="560">
+<img src="docs/images/ticket.png" alt="A confirmed test ticket on a Vande Bharat with its PNR and two passengers, whose seats are lit in a 3D coach" width="560">
 
 ## Quick start
 

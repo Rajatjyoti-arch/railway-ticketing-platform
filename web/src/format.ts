@@ -30,9 +30,10 @@ export function status(trip: Pick<TripBooking, "state" | "payment"> & { refund_m
   return { text: ended, tone: "stop" };
 }
 
-/** Timetabled trains number berths by class, coach and berth, so 103041 is S3-41. */
+/** Timetabled trains number berths by class, coach and berth, so 103041 is S3-41. Others only count their seats. */
+export const inCoach = (seat: number) => seat >= 100000;
 export function berth(seat: number): string {
-  if (seat < 100000) return String(seat);
+  if (!inCoach(seat)) return String(seat);
   return `${"SBMAHCEDF"[Math.floor(seat / 100000) - 1]}${Math.floor(seat / 1000) % 100}-${seat % 1000}`;
 }
 /** Where the berth is, from the fixed order in Indian sleeper coaches. */

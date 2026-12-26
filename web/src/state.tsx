@@ -2,10 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { api, ApiError, pending, revoke, session, type Config, type Profile, type Station } from "./api";
 
 /* Navigation */
-export function go(to: string, replace = false) {
+export function go(to: string, replace = false, stay = false) {
   history[replace ? "replaceState" : "pushState"](null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
-  scrollTo(0, 0);
+  if (!stay) scrollTo(0, 0);
 }
 export function usePath() {
   const read = () => location.pathname + location.search;
@@ -26,10 +26,34 @@ export function Link({ href, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchor
   }} />;
 }
 
+const named = (kind: "name" | "property", key: string) => {
+  const found = document.head.querySelector<HTMLMetaElement>(`meta[${kind}="${key}"]`);
+  if (found) return found;
+  const made = document.createElement("meta");
+  made.setAttribute(kind, key);
+  document.head.append(made);
+  return made;
+};
+/** What the browser tab, search engines and shared links say. Only pages with a description are public. */
+export function useHead(title: string, about?: { description: string; address: string }) {
+  const { description, address } = about ?? {};
+  useEffect(() => {
+    document.title = `${title} | Railpass`;
+    named("name", "robots").content = address === undefined ? "noindex" : "index, follow";
+    let link = document.head.querySelector<HTMLLinkElement>("link[rel=canonical]");
+    if (address === undefined) { link?.remove(); return; }
+    if (!link) { link = document.createElement("link"); link.rel = "canonical"; document.head.append(link); }
+    link.href = location.origin + address;
+    named("name", "description").content = named("property", "og:description").content = description!;
+    named("property", "og:title").content = title;
+    named("property", "og:url").content = link.href;
+  }, [title, description, address]);
+}
+
 /** Each page names itself and moves focus there, as a full page load would. */
 export function PageTitle({ children, page }: { children: ReactNode; page: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { document.title = `${page} | Railpass`; }, [page]);
+  useHead(page);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return <h1 ref={heading} tabIndex={-1}>{children}</h1>;
 }

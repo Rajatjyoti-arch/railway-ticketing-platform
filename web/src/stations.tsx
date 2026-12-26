@@ -36,8 +36,8 @@ export function StationField({ label, stations, value, invalid, onChange }: {
     <label htmlFor={id}>{label}</label>
     <input id={id} role="combobox" autoComplete="off" spellCheck={false} aria-expanded={open} aria-autocomplete="list"
       aria-controls={`${id}-list`} aria-activedescendant={open && found[active] ? `${id}-${active}` : undefined}
-      // Real boards squeeze long names to fit, and so does the variable width of this typeface.
-      style={{ "--long": Math.max(0, shown.length - 11), "--fit": Math.max(6, shown.length * .5) } as CSSProperties}
+      // Long names get smaller letters, so the whole name stays in view.
+      style={{ "--fit": Math.max(6, shown.length * .56) } as CSSProperties}
       aria-invalid={invalid} value={shown} onFocus={e => e.target.select()}
       onChange={e => { setText(e.target.value); setActive(0); }} onBlur={() => setText(null)}
       onKeyDown={e => {

@@ -234,8 +234,50 @@ async function main() {
     await second.getByText(/Tatkal opens .* at 10:00/).first().waitFor();
     assert.equal(await second.getByRole("combobox", { name: "Passengers", exact: true }).locator("option").count(), 4);
     await second.goto(base + "/sign-in?next=//unrelated.example/");
-    await second.goto(base + "/nowhere");
+    // A search engine must see the same answer a person does.
+    assert.equal((await second.goto(base + "/nowhere")).status(), 404);
     await heading(second, "This page does not exist");
+    await inspect(second, "not-found-mobile");
+    for (const [from, to] of [["nowhere-zzzz", "howrah-junction-hwh"], ["new-delhi-ndls", "new-delhi-ndls"]]) {
+      assert.equal((await second.goto(`${base}/trains/${from}/${to}`)).status(), 404);
+      await heading(second, "This page does not exist");
+    }
+    const route = await second.goto(base + "/trains/new-delhi-ndls/howrah-junction-hwh");
+    assert.equal(route.status(), 200);
+    assert.match(await route.text(), /<title>New Delhi to Howrah Junction trains \| Railpass<\/title>/);
+    await heading(second, "New Delhi to Howrah Junction trains");
+    assert.equal(await second.title(), "New Delhi to Howrah Junction trains | Railpass");
+    assert.match(await second.locator("link[rel=canonical]").getAttribute("href"), /\/trains\/new-delhi-ndls\/howrah-junction-hwh$/);
+
+    // Scrolling the home page ends at a booking panel that works, and searching leaves the film.
+    await second.goto(base);
+    await button(second, "Book a train").click();
+    await heading(second, "Where to?");
+    await second.waitForFunction(() => document.querySelector(".glass").getBoundingClientRect().top < innerHeight / 2);
+    await inspect(second, "film-end-mobile");
+    // Changing the search keeps the panel, and the field in use, on the screen.
+    const kind = second.getByRole("combobox", { name: "Class", exact: true });
+    await kind.focus();
+    await kind.selectOption("3A");
+    await second.waitForURL(/class=3A/);
+    assert.ok(await kind.evaluate(field => {
+      const { top, bottom } = field.getBoundingClientRect();
+      return field === document.activeElement && field.value === "3A" && top > 0 && bottom < innerHeight;
+    }));
+    await button(second, "Show trains").click();
+    await heading(second, "Find a train");
+    assert.match(second.url(), /\/search\?from=NDLS/);
+
+    // With no network at all, the page comes from the device.
+    await second.evaluate(() => navigator.serviceWorker.ready);
+    await second.context().setOffline(true);
+    await second.goto(base + "/trips");
+    await heading(second, "We cannot reach Railpass");
+    await inspect(second, "offline-mobile");
+    await second.context().setOffline(false);
+    await second.getByRole("link", { name: "Try again" }).click();
+    await heading(second, "My trips");
+    console.log("Film, missing page and offline page passed.");
 
     // An unanswered request must never be sent under a different sign-in.
     await first.unroute("**/v1/holds");
@@ -267,7 +309,7 @@ async function main() {
       const admin = await open(browser, 1100);
       await admin.getByRole("link", { name: "Sign in", exact: true }).click();
       await register(admin, "Oper Ator");
-      await admin.waitForURL(base + "/");
+      await admin.waitForURL(base + "/search");
       await admin.getByRole("link", { name: "My trips", exact: true }).click();
       const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
       execFileSync(resolve(root, process.env.RAILWAY_BIN), ["grant-admin", `oper-${unique}@example.com`, account]);
