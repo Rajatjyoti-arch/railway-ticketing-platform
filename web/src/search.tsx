@@ -10,7 +10,9 @@ import bridge2 from "./pictures/bridge-1920.avif";
 import window1 from "./pictures/window-1344.avif";
 import window2 from "./pictures/window-1920.avif";
 import { useGlide } from "./ui/glide";
+import { useSaved } from "./saved";
 import { Handoff } from "./ui/handoff";
+import { Heart } from "./ui/heart";
 import { still } from "./ui/motion";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
@@ -32,7 +34,8 @@ export const isNowhere = (path: string, stations: Station[]) => {
 export const isSearch = (path: string) => path === "/" || path === "/search" || ends(path) !== undefined;
 
 export function Search() {
-  const { stations, config, ready } = useSite();
+  const { stations, config, ready, profile } = useSite();
+  const { routes: saved, save } = useSaved(profile?.account_id);
   const path = usePath(), [page, asks] = path.split("?") as [string, string?];
   const query = new URLSearchParams(asks), route = ends(page);
   if (route) { query.set("from", route[0]!); query.set("to", route[1]!); }
@@ -156,7 +159,8 @@ export function Search() {
     <section className="page" aria-label="Trains">
       {same ? <p className="empty">Choose two different stations to see trains.</p> : <>
         <div className="results-head">
-          <h2 ref={results} tabIndex={-1}>{ready && from ? `${station(from)} to ${station(to)}` : "Trains"}</h2>
+          <div className="results-name"><h2 ref={results} tabIndex={-1}>{ready && from ? `${station(from)} to ${station(to)}` : "Trains"}</h2>
+            {ready && from && <Heart key={from + to} on={saved.some(r => r[0] === from && r[1] === to)} name={`Save ${station(from)} to ${station(to)}`} onChange={on => save([from, to], on)} />}</div>
           <p role="status">{error ? "Trains could not be loaded" : !rows ? "Checking seats" : `${rows.length} ${rows.length === 1 ? "train" : "trains"} on ${day(`${date}T12:00:00+05:30`)}`}</p>
         </div>
         <Problem error={error}><button type="button" onClick={() => setAttempt(n => n + 1)}>Search again</button></Problem>
@@ -171,6 +175,9 @@ export function Search() {
         <Scene kind="network" show={{ stations, from, to }}
           label="India in 3D, drawn from its railway stations. Busier stations are taller, and a train runs your journey."
           instead={<NetworkMap stations={stations} from={from} to={to} />} /></section>}
+      {ready && saved.some(r => r.every(c => stations.some(s => s.code === c))) && <nav className="popular saved" aria-labelledby="saved"><h2 id="saved">Saved routes</h2>
+        <ul>{saved.filter(r => r.every(c => stations.some(s => s.code === c))).map(([a, b]) => <li key={a + b}><Link href={`/trains/${slug(station(a), a)}/${slug(station(b), b)}`}>{station(a)} to {station(b)}</Link></li>)}</ul>
+        <p className="hint">Kept on this device only.</p></nav>}
       {ready && <Popular known={code => stations.some(s => s.code === code)} />}
     </section>
   </>;
