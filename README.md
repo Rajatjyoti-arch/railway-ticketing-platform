@@ -6,9 +6,9 @@ Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair
 
 ![The Railpass home page: an orange and grey train on a curve between hills, under the words Take your seat](docs/images/railpass.jpg)
 
-Scroll, and the camera moves up to the nose, through the windscreen and down the coach to the booking panel.
+Scroll, and the camera moves up to the nose, through the windscreen and into the coach, then turns to a window seat, where the booking panel waits.
 
-![The booking panel of frosted glass, over the inside of a chair car](docs/images/booking.jpg)
+![The booking panel of frosted glass, over a window seat with a view of a river and hills](docs/images/booking.jpg)
 
 The train pictures were made with Google AI and are not photographs. The site says so in its footer.
 
