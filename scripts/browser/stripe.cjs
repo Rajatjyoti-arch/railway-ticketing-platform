@@ -116,7 +116,7 @@ async function main() {
     await button(page, "Continue to payment").click();
     await page.getByLabel("Card number").waitFor();
     await button(page, "Release these seats").click();
-    await button(page, "Release seats").click();
+    await button(page, "Hold to release seats").click({ delay: 1100 });
     await page.getByRole("heading", { name: /^Cancelled/ }).waitFor();
     for (let i = 0; i < 100 && intents.get("pi_2").status !== "canceled"; i++) await new Promise(r => setTimeout(r, 200));
     assert.equal(intents.get("pi_2").status, "canceled");

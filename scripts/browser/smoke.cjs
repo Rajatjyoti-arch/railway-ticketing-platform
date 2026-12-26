@@ -19,6 +19,9 @@ const unique = Date.now();
 
 async function inspect(page, name) {
   await page.evaluate(() => document.fonts.ready);
+  // Judge the settled page, not a frame halfway through a change. Loops and scroll effects never finish.
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter(a => a.timeline === document.timeline && a.effect.getComputedTiming().endTime !== Infinity).map(a => a.finished.catch(() => {}))));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} scrolls sideways`);
   await page.evaluate(readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"));
   const problems = await page.evaluate(async () =>
@@ -64,6 +67,10 @@ async function register(page, name) {
   await button(page, "Create account").click();
 }
 
+/** Presses for as long as the button asks. */
+const hold = (page, action) => button(page, `Hold to ${action}`).click({ delay: 1100 });
+const accountMenu = page => page.getByRole("button", { name: /, account menu$/ });
+
 async function goTo(page, code) {
   const field = page.getByRole("combobox", { name: "To", exact: true });
   await field.fill(code);
@@ -103,10 +110,13 @@ async function main() {
     // Commit the hold but drop its answer. Reload, then check the client
     // sends the same key again and recovers exactly one booking.
     const keys = [];
+    let sending;
     await first.route("**/v1/holds", async route => {
       keys.push(route.request().headers()["idempotency-key"]);
       if (keys.length !== 1) return route.continue();
       assert.equal((await route.fetch()).status(), 200);
+      // Meanwhile the form stays, and its button shows the progress.
+      sending = await first.evaluate(() => [!!document.querySelector(".to-progress[data-busy] button:disabled"), document.querySelectorAll(".traveller").length, document.querySelector(".to-progress-note")?.textContent]);
       await route.abort("connectionreset");
     });
     await choose(first, 2, "Choose Ganga Express");
@@ -117,6 +127,7 @@ async function main() {
     await nameAll(first, ["Asha Rao", "Dev Rao"]);
     await button(first, "Hold 2 seats for 5 minutes").click();
     await heading(first, "We did not get an answer");
+    assert.deepEqual(sending, [true, 2, "Holding your seats"]);
     await inspect(first, "recover");
     await first.reload();
     await button(first, "Check request").click();
@@ -152,7 +163,11 @@ async function main() {
     const offered = /You will get (₹[\d,.]+)/.exec(offer)?.[1];
     assert(offered || /No refund is due/.test(offer), offer);
     const oneCancel = await interruptOnce(first, "cancel");
-    await button(first, "Cancel trip").click();
+    // A quick press must not cancel anything. It offers another way instead.
+    await button(first, "Hold to cancel trip").click();
+    await button(first, "Cancel trip without holding").waitFor();
+    await heading(first, "You are booked");
+    await hold(first, "cancel trip");
     // What comes back depends on how soon the train leaves, so it must match the offer.
     await heading(first, offered ? "Cancelled, refunded" : "Cancelled, no refund due");
     if (offered) await first.getByText(offered, { exact: true }).waitFor();
@@ -183,7 +198,7 @@ async function main() {
     await third.getByText("People are waiting for seats").waitFor();
     await inspect(third, "search-tablet");
     await button(first, "Release these seats").click();
-    await button(first, "Release seats").click();
+    await hold(first, "release seats");
     await heading(first, "Cancelled");
     await second.getByText("Held, not paid").waitFor();
     await inspect(second, "trips-mobile");
@@ -279,6 +294,71 @@ async function main() {
     await heading(second, "My trips");
     console.log("Film, missing page and offline page passed.");
 
+    // Saved routes, figures that roll and a search inside my trips.
+    await first.getByRole("link", { name: "Find a train", exact: true }).click();
+    const heart = button(first, "Save New Delhi to Howrah Junction"), saved = first.getByRole("navigation", { name: "Saved routes" });
+    assert.equal(await heart.getAttribute("aria-pressed"), "false");
+    await heart.click();
+    await saved.getByRole("link", { name: "New Delhi to Howrah Junction" }).waitFor();
+    await first.reload();
+    assert.equal(await heart.getAttribute("aria-pressed"), "true");
+    const fare = first.locator(".timetable li", { hasText: "Ganga Express" }).locator(".offer b").first();
+    await first.getByRole("combobox", { name: "Passengers", exact: true }).selectOption("1");
+    const one = await fare.innerText();
+    await first.getByRole("combobox", { name: "Passengers", exact: true }).selectOption("2");
+    await fare.locator(".rolls").first().waitFor();
+    assert.notEqual(await fare.locator(".visually-hidden").textContent(), one);
+    await inspect(first, "saved");
+    await heart.click();
+    await saved.waitFor({ state: "detached" });
+    await first.getByRole("link", { name: "My trips", exact: true }).click();
+    await first.getByText("Released").or(first.getByText("Cancelled")).first().waitFor();
+    const all = await first.locator(".trips li").count();
+    assert(all > 1);
+    await button(first, "Search these trips").click();
+    const box = first.getByRole("textbox", { name: "Search these trips" });
+    await first.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "Search these trips");
+    await box.fill("ganga");
+    assert.equal(await first.locator(".trips li").count(), 1);
+    await box.fill("no such place");
+    await first.getByText(/No trip here matches/).waitFor();
+    await inspect(first, "trips-search");
+    await box.press("Escape");
+    assert.equal(await first.locator(".trips li").count(), all);
+    // The ticket leans while it is dragged and comes back when it is let go.
+    await first.getByRole("link", { name: "New Delhi to Howrah Junction" }).first().click();
+    const ticket = first.getByRole("article", { name: "Ticket" });
+    const place = await ticket.locator("h2").boundingBox();
+    await first.mouse.move(place.x + 20, place.y + 10);
+    await first.mouse.down();
+    await first.mouse.move(place.x + 220, place.y + 60, { steps: 4 });
+    assert(await ticket.evaluate(card => Number(card.style.getPropertyValue("--turn-x")) > .1));
+    await first.mouse.up();
+    assert(await ticket.evaluate(card => Number(card.style.getPropertyValue("--turn-x")) === 0));
+    // Pulling my trips down asks the server again.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+    const pulled = await phone.newPage();
+    await pulled.goto(base + "/sign-in?next=/trips");
+    await button(pulled, "Continue as a guest").click();
+    await pulled.getByText("You have no trips yet.").waitFor();
+    const touch = await phone.newCDPSession(pulled);
+    const finger = (type, y) => touch.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 200, y }] });
+    const pullBy = async far => {
+      await finger("touchStart", 150);
+      for (let y = 150; y <= 150 + far; y += 20) await finger("touchMove", y);
+      await finger("touchEnd");
+    };
+    let reads = 0;
+    pulled.on("request", r => { if (r.url().endsWith("/v1/me/trips")) reads++; });
+    await pullBy(60);
+    await pulled.waitForTimeout(300);
+    assert.equal(reads, 0, "a short pull must not refresh");
+    await pullBy(320);
+    await pulled.waitForFunction(() => document.querySelector(".pulls").dataset.pull === "home");
+    assert.equal(reads, 1);
+    await phone.close();
+    console.log("Saved routes, trip search, ticket and pull to refresh passed.");
+
     // An unanswered request must never be sent under a different sign-in.
     await first.unroute("**/v1/holds");
     let sent = 0;
@@ -300,7 +380,15 @@ async function main() {
     await heading(first, "Nothing is waiting");
     assert.equal(await first.evaluate(() => sessionStorage.getItem("pending")), null);
     assert.equal(sent, 1);
-    await first.getByRole("button", { name: /^Sign out/ }).click();
+    // The menu opens from its button, closes with Escape and gives the focus back.
+    await accountMenu(first).click();
+    assert.equal(await accountMenu(first).getAttribute("aria-expanded"), "true");
+    await inspect(first, "menu");
+    await first.keyboard.press("Escape");
+    await button(first, "Sign out").waitFor({ state: "hidden" });
+    assert.match(await first.evaluate(() => document.activeElement.getAttribute("aria-label")), /account menu$/);
+    await accountMenu(first).click();
+    await button(first, "Sign out").click();
     assert.equal(await first.evaluate(() => sessionStorage.length), 0);
     console.log("Search rules, session isolation and sign-out passed.");
 
@@ -314,6 +402,7 @@ async function main() {
       const account = /account ID is ([0-9a-f-]{36})/.exec(await admin.getByText(/account ID is/).innerText())[1];
       execFileSync(resolve(root, process.env.RAILWAY_BIN), ["grant-admin", `oper-${unique}@example.com`, account]);
       await admin.reload();
+      await accountMenu(admin).click();
       await admin.getByRole("link", { name: "Administration" }).click();
       await heading(admin, "Upcoming trains");
       const field = (label, value, index = 0) => admin.getByLabel(label).nth(index).fill(value);
