@@ -10,6 +10,7 @@ import { go, Link, SiteProvider, usePath, useSite } from "./state";
 import { Trip, TripList } from "./trips";
 import "./style.css";
 import { useGlide } from "./ui/glide";
+import { Menu } from "./ui/menu";
 import "./ui/ui.css";
 
 /* Tell screen readers a field is wrong at the moment it is marked on screen, and not before. */
@@ -47,14 +48,18 @@ function App() {
     addEventListener("offline", update);
     return () => { removeEventListener("online", update); removeEventListener("offline", update); };
   }, []);
-  const nav = useGlide<HTMLElement>("[aria-current]");
+  const nav = useGlide<HTMLElement>(":scope > [aria-current]");
   const tab = (href: string, text: string) => <Link href={href} aria-current={path === href ? "page" : undefined}>{text}</Link>;
   return <>
     <a className="skip" href="#main">Skip to content</a>
     <header className={full === "/" ? "site dark" : "site"}>
       <Link href="/" className="brand">Railpass</Link>
-      <nav aria-label="Main" ref={nav}>{tab("/search", "Find a train")}{tab("/trips", "My trips")}{profile?.is_admin && tab("/admin", "Administration")}
-        {profile ? <button type="button" onClick={() => { void signOut(); go("/"); }} aria-label={`Sign out ${profile.name}`}>Sign out</button> : tab("/sign-in", "Sign in")}</nav>
+      <nav aria-label="Main" ref={nav}>{tab("/search", "Find a train")}{tab("/trips", "My trips")}
+        {profile ? <Menu label={<><span className="menu-name">{profile.name.split(" ")[0]}</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg></>} name={`${profile.name.split(" ")[0]}, account menu`}>
+          <p><b>{profile.name}</b>{profile.email && <span>{profile.email}</span>}</p>
+          <Link href="/trips">Trips and password</Link>
+          {profile.is_admin && <Link href="/admin">Administration</Link>}
+          <button type="button" onClick={() => { void signOut(); go("/"); }}>Sign out</button></Menu> : tab("/sign-in", "Sign in")}</nav>
     </header>
     {!online && <p className="offline" role="status">You are offline. Seats and trips will update when you reconnect.</p>}
     {signOutProblem && <p className="offline" role="alert">You are signed out here, but the server did not confirm it. The session ends by itself within an hour.</p>}

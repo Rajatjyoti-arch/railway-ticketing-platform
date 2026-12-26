@@ -23,3 +23,23 @@
 .hold[data-holding]::before { scale: 1 1; transition: scale .9s linear; }
 .hold[data-holding] { scale: .96; }
 .hold span { position: relative; }
+
+/* Menu from the button: the panel starts at exactly the button's size and place */
+.menu { position: relative; }
+.site .menu > button { position: relative; z-index: 2; gap: .35rem; max-width: 11rem; }
+.menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.menu > button svg { flex: none; width: .75rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: rotate .35s var(--spring); }
+.menu[data-open] > button svg { rotate: -180deg; }
+.site .menu[data-open] > button { color: var(--ink); opacity: 1; }
+/* The shadow sits outside, because the panel's own edge is cut to shape. */
+.menu-shade { position: absolute; z-index: 1; right: 0; top: .275rem; filter: drop-shadow(0 12px 28px rgb(0 0 0 / .28)); pointer-events: none; }
+.menu-panel { width: 16rem; max-width: calc(100vw - 2 * var(--side)); padding: 2.6rem .5rem .5rem; display: grid; background: #fff; visibility: hidden; opacity: 0;
+  clip-path: inset(0 0 calc(100% - var(--h)) calc(100% - var(--w)) round 1.1rem); transition: clip-path .26s ease-in, opacity .12s .16s, visibility 0s .28s; }
+[data-open] > .menu-shade { pointer-events: auto; }
+[data-open] > .menu-shade > .menu-panel { visibility: visible; opacity: 1; clip-path: inset(0 0 0 0 round 1.1rem); transition: clip-path .5s var(--spring), opacity .08s; }
+.menu-panel p { display: grid; padding: 0 .9rem .7rem; margin-bottom: .4rem; border-bottom: 1px solid var(--fill); color: var(--ink); }
+.menu-panel p span { color: var(--soft); font-size: .88rem; overflow-wrap: anywhere; }
+.site nav .menu-panel :is(a, button) { margin: 0; padding: 0 .9rem; min-height: 2.75rem; border-radius: .7rem; color: var(--ink); font-size: 1rem; text-align: left; justify-content: start; }
+.site nav .menu-panel :is(a, button):hover { background: var(--ground); opacity: 1; }
+.site.dark .menu-panel :focus-visible { outline-color: var(--key); }
+@media print { .menu-shade { display: none; } }
