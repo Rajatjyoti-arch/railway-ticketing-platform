@@ -1,0 +1,14 @@
+[
+  ["NDLS", "New Delhi", "MMCT", "Mumbai Central"],
+  ["NDLS", "New Delhi", "HWH", "Howrah Junction"],
+  ["MAS", "Chennai Central", "SBC", "Bengaluru"],
+  ["NDLS", "New Delhi", "BSB", "Varanasi Junction"],
+  ["HWH", "Howrah Junction", "PURI", "Puri"],
+  ["CSMT", "Mumbai CSM Terminus", "PUNE", "Pune Junction"],
+  ["SC", "Secunderabad Junction", "VSKP", "Visakhapatnam Junction"],
+  ["NDLS", "New Delhi", "LKO", "Lucknow"],
+  ["ADI", "Ahmedabad Junction", "MMCT", "Mumbai Central"],
+  ["SBC", "Bengaluru", "MYS", "Mysuru Junction"],
+  ["NDLS", "New Delhi", "JP", "Jaipur"],
+  ["HWH", "Howrah Junction", "PNBE", "Patna Junction"]
+]
