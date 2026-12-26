@@ -72,6 +72,7 @@ locals {
     EVENT_PIPELINE        = "off"
     TRUSTED_PROXY_IP      = aws_vpc.main.cidr_block
     CLIENT_ADDRESS_HEADER = "cloudfront-viewer-address"
+    PUBLIC_URL            = "https://${aws_cloudfront_distribution.app.domain_name}"
     PAYMENT_PROVIDER      = var.stripe_enabled ? "stripe" : "simulated"
   })
   database_secret = [{ name = "PGPASSWORD", valueFrom = aws_secretsmanager_secret.database.arn }]

@@ -53,7 +53,7 @@ resource "aws_cloudfront_function" "gate" {
   runtime = "cloudfront-js-2.0"
   comment = "Admits listed visitors and hides operator pages"
   publish = true
-  code    = replace(file("${path.module}/gate.js"), "\"ALLOWED\"", jsonencode(var.allowed_ips))
+  code    = replace(file("${path.module}/gate.js"), "\"ALLOWED\"", jsonencode(var.public_site ? ["*"] : var.allowed_ips))
 }
 
 data "aws_cloudfront_cache_policy" "off" { name = "Managed-CachingDisabled" }

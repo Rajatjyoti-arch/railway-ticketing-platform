@@ -11,4 +11,7 @@ assert.equal(visit(["192.0.2.1"], "/health/ready"), 403);
 assert.equal(visit([], "/v1/stripe/webhooks", "198.51.100.1", "POST"), undefined);
 assert.equal(visit([], "/v1/stripe/webhooks", "198.51.100.1", "GET"), 403);
 assert.equal(visit([], "/v1/stripe/webhooks/x", "198.51.100.1", "POST"), 403);
+assert.equal(visit(["*"], "/", "198.51.100.1"), undefined);
+assert.equal(visit(["*"], "/metrics", "198.51.100.1"), 403);
+assert.equal(visit(["*"], "/health/live", "198.51.100.1"), 403);
 console.log("Visitor gate passed");

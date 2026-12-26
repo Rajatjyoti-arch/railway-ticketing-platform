@@ -45,6 +45,12 @@ variable "allowed_ips" {
   }
 }
 
+variable "public_site" {
+  description = "Let anyone open the site, for a demonstration. Test money only."
+  type        = bool
+  default     = false
+}
+
 variable "stripe_enabled" {
   description = "Use Stripe test mode. Store all three values in the Stripe secret first."
   type        = bool

@@ -11,6 +11,7 @@ mock_provider "aws" {
   mock_resource "aws_db_instance" { defaults = { address = "database.example", identifier = "test" } }
   mock_resource "aws_lb" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/test/1", arn_suffix = "app/test/1", dns_name = "internal.example" } }
   mock_resource "aws_lb_target_group" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/test/1", arn_suffix = "targetgroup/test/1" } }
+  mock_resource "aws_cloudfront_distribution" { defaults = { domain_name = "test.cloudfront.net" } }
   mock_resource "aws_cloudfront_function" { defaults = { arn = "arn:aws:cloudfront::123456789012:function/test" } }
   mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:ap-south-1:123456789012:task-definition/test:1" } }
   mock_resource "aws_ecs_cluster" { defaults = { id = "arn:aws:ecs:ap-south-1:123456789012:cluster/test" } }
@@ -62,6 +63,15 @@ run "visitors_enter_only_through_cloudfront" {
   assert {
     condition     = strcontains(aws_cloudfront_function.gate.code, "var allowed = [];")
     error_message = "With no addresses listed, the site must refuse everyone."
+  }
+}
+
+run "opens_to_everyone_only_when_asked" {
+  command = plan
+  variables { public_site = true }
+  assert {
+    condition     = strcontains(aws_cloudfront_function.gate.code, "var allowed = [\"*\"];")
+    error_message = "A public site must admit every visitor."
   }
 }
 
