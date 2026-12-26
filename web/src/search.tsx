@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
-import { go, PageTitle, Problem, useAction, usePath, useSite } from "./state";
+import { Scene } from "./scene";
+import { go, Arrival, Problem, useAction, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
 export const choice = {
@@ -71,7 +72,7 @@ export function Search() {
 
   return <>
     <search className="board">
-      <div className={mapped ? "board-row mapped" : "board-row"}>
+      <div className="board-row mapped">
       <div className="board-face">
         <h1 className="visually-hidden">Find a train</h1>
         <div className="board-names">
@@ -102,7 +103,10 @@ export function Search() {
           </fieldset>
         </div>
       </div>
-      {mapped && <NetworkMap stations={stations} from={from} to={to} />}
+      {mapped ? <Scene kind="network" className="world" show={{ stations, from, to }}
+          label="India in 3D, drawn from its railway stations. Busier stations are taller, and a train runs your journey."
+          instead={<NetworkMap stations={stations} from={from} to={to} />} />
+        : <Scene kind="platform" className="world" show={from + to} />}
       </div>
     </search>
 
@@ -213,7 +217,7 @@ function Unreserved({ from, to, date }: { from: string; to: string; date: string
 }
 
 export function NotFound() {
-  return <div className="page narrow"><PageTitle page="Page not found">This page does not exist</PageTitle>
+  return <div className="page narrow"><Arrival page="Page not found">This page does not exist</Arrival>
     <p>The address may be mistyped, or the page may have moved.</p>
     <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>;
 }

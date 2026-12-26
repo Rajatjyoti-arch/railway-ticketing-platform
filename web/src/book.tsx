@@ -3,7 +3,8 @@ import { pending, session, submit, type Command, type Traveller } from "./api";
 import { isoDay, classes, day, people, quotas, rupees, time } from "./format";
 import { UnconfirmedEmail } from "./account";
 import { choice } from "./search";
-import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
+import { Coach } from "./scene";
+import { go, Link, Arrival, PageTitle, Problem, useAction, useSite } from "./state";
 
 export function TravellerFields({ count, initial, busy }: { count: number; initial?: Traveller[]; busy: boolean }) {
   return <>{Array.from({ length: count }, (_, i) => <fieldset key={i} className="traveller" disabled={busy}>
@@ -24,7 +25,7 @@ export function Book() {
   const [selected] = useState(choice.get);
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  if (!selected) return <div className="page narrow"><PageTitle page="Book">Choose a train first</PageTitle>
+  if (!selected) return <div className="page narrow"><Arrival page="Book">Choose a train first</Arrival>
     <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>;
 
   const { journey, passengers } = selected;
@@ -85,6 +86,7 @@ export function Book() {
         <div className="total"><dt>Total fare</dt><dd>{rupees(journey.fares[selected.class]![selected.quota] * passengers)}</dd></div>
       </dl>
     </aside>
+    <Coach kind={selected.class} seats={[]} />
   </div>;
 }
 
@@ -94,10 +96,10 @@ export function Recover() {
   const [command] = useState(pending.get);
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
-  if (!command) return <div className="page narrow"><PageTitle page="Check request">Nothing is waiting</PageTitle>
+  if (!command) return <div className="page narrow"><Arrival page="Check request">Nothing is waiting</Arrival>
     <p>Your requests are all finished.</p><button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></div>;
   return <div className="page narrow">
-    <PageTitle page="Check request">We did not get an answer</PageTitle>
+    <Arrival page="Check request">We did not get an answer</Arrival>
     {/* Signing in as someone else clears the request, so a signed-in viewer owns it. */}
     {profile ? <p>Your request for {command.label} may already have gone through.</p>
       : <p>A request sent from this tab may already have gone through.</p>}

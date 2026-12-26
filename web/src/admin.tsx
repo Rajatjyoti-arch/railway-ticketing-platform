@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type ClassCode } from "./api";
 import { classes, day, isoDay, rupees } from "./format";
-import { PageTitle, Problem, useAction, useSite } from "./state";
+import { Arrival, Problem, useAction, useSite } from "./state";
 import { SignInFirst } from "./trips";
 
 interface Overview {
@@ -14,7 +14,7 @@ type Fare = { base_minor: number; per_km_minor: number; tatkal_percent: number }
 export function Admin() {
   const { profile } = useSite();
   if (!profile) return <SignInFirst next="/admin" />;
-  if (!profile.is_admin) return <div className="page narrow"><PageTitle page="Administration">Administrators only</PageTitle>
+  if (!profile.is_admin) return <div className="page narrow"><Arrival page="Administration">Administrators only</Arrival>
     <p>Sign in with an administrator account to manage trains and fares.</p></div>;
   return <Dashboard />;
 }
@@ -25,7 +25,7 @@ function Dashboard() {
   const load = useCallback(() => api<Overview>("/v1/admin/overview").then(next => { setData(next); setError(null); }, setError), []);
   useEffect(() => { void load(); }, [load]);
   return <div className="page">
-    <PageTitle page="Administration">Administration</PageTitle>
+    <Arrival page="Administration">Administration</Arrival>
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     {data && <>
       <p>{rupees(data.paid_minor)} in paid bookings. {data.refunds_pending} {data.refunds_pending === 1 ? "refund" : "refunds"} in progress.</p>

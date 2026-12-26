@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { Scene } from "./scene";
 import { api, ApiError, pending, revoke, session, type Config, type Profile, type Station } from "./api";
 
 /* Navigation */
@@ -32,6 +33,11 @@ export function PageTitle({ children, page }: { children: ReactNode; page: strin
   useEffect(() => { document.title = `${page} | Railpass`; }, [page]);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return <h1 ref={heading} tabIndex={-1}>{children}</h1>;
+}
+
+/** The title on a platform, with a train that pulls in behind it. */
+export function Arrival({ children, page }: { children: ReactNode; page: string }) {
+  return <div className="arrival"><Scene kind="platform" show="" /><PageTitle page={page}>{children}</PageTitle></div>;
 }
 
 /* Signed-in passenger and site data */

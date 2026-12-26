@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, change, openPayment, pending, saveTravellers, type Booking, type TripBooking, type Trips } from "./api";
 import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
+import { Coach } from "./scene";
 import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
-import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
+import { go, Link, Arrival, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
@@ -34,7 +35,7 @@ export function TripList() {
   bookings.sort((a, b) => b.created_at.localeCompare(a.created_at));
   const next = older ? older.next_before : data?.next_before;
   return <div className="page">
-    <PageTitle page="My trips">My trips</PageTitle>
+    <Arrival page="My trips">My trips</Arrival>
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     <Problem error={action.error} />
@@ -74,7 +75,7 @@ export function TripList() {
 }
 
 export function SignInFirst({ next }: { next: string }) {
-  return <div className="page narrow"><PageTitle page="Sign in">Sign in to continue</PageTitle>
+  return <div className="page narrow"><Arrival page="Sign in">Sign in to continue</Arrival>
     <p>Your trips are linked to your account.</p>
     <button type="button" className="primary" onClick={() => go(`/sign-in?next=${encodeURIComponent(next)}`)}>Sign in or create an account</button></div>;
 }
@@ -116,7 +117,7 @@ export function Trip({ id }: { id: string }) {
   }, [waiting, load]);
 
   if (!profile) return <SignInFirst next={`/trip/${id}`} />;
-  if (!view) return <div className="page narrow"><PageTitle page="Trip">{error?.status === 404 ? "Trip not found" : "Your trip"}</PageTitle>
+  if (!view) return <div className="page narrow"><Arrival page="Trip">{error?.status === 404 ? "Trip not found" : "Your trip"}</Arrival>
     {error?.status === 404 ? <><p>This booking does not exist, or it belongs to another account.</p>
       <button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></>
       : <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>}</div>;
@@ -139,9 +140,11 @@ export function Trip({ id }: { id: string }) {
   };
   const heading = booking.state === "CONFIRMED" ? "You are booked" : payable ? (named ? "Pay to confirm your seats" : "Add passenger details") : now.text;
 
-  return <div className="page narrow">
+  const seated = (booking.state === "HELD" || booking.state === "CONFIRMED") && booking.seat_numbers.length > 0;
+  return <div className={seated ? "page split trip" : "page narrow"}>
     <Link href="/trips" className="back">Back to my trips</Link>
     <PageTitle page={heading}>{heading}</PageTitle>
+    <div>
     <div role="status">{waiting && <p className="progress">{booking.state === "HELD" ? "Confirming your payment. This usually takes a few seconds." : "Your refund is being processed."}</p>}</div>
     {payable && <Countdown until={Date.parse(booking.expires_at) - view.skew} onEnd={load} />}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
@@ -194,6 +197,8 @@ export function Trip({ id }: { id: string }) {
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
       : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
+    </div>
+    {seated && <Coach kind={booking.class} seats={booking.seat_numbers} names={named ? booking.travellers.map(t => t.name) : undefined} />}
   </div>;
 }
 
