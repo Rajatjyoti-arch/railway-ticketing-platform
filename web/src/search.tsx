@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota } from "./api";
+import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota, type Station } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
 import { Bones } from "./pages";
@@ -23,6 +23,11 @@ const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** A readable address for one route, which people can share and search engines can list. */
 const slug = (name: string, code: string) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${code.toLowerCase()}`;
 const ends = (path: string) => /^\/trains\/(?:[a-z0-9-]+-)?([a-z0-9]+)\/(?:[a-z0-9-]+-)?([a-z0-9]+)$/.exec(path)?.slice(1).map(code => code.toUpperCase());
+/** A route needs two different stations that exist. The server answers 404 for the same addresses. */
+export const isNowhere = (path: string, stations: Station[]) => {
+  const route = ends(path);
+  return !!route && stations.length > 0 && (route[0] === route[1] || !route.every(code => stations.some(s => s.code === code)));
+};
 export const isSearch = (path: string) => path === "/" || path === "/search" || ends(path) !== undefined;
 
 export function Search() {

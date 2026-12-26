@@ -50,11 +50,11 @@ Messages are saved with the change they report and sent by a worker, which retri
 | `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
 | `CHART_HOURS` | `8` | Prepare the [final passenger list](TATKAL_QUOTA.md) this long before departure. `0` turns it off |
 | `CANCELLATION_RULES` | `railway` | Keep a [cancellation charge](RESERVATION_CORE.md#cancellation-charges). `full-refund` returns everything |
-| `SMTP_URL`, `MAIL_FROM`, `PUBLIC_URL` | unset | [Send email](#email) and require confirmed addresses |
+| `PUBLIC_URL` | unset | The site's own address, such as `https://rail.example`. Emails, shared links and the sitemap use it |
+| `SMTP_URL`, `MAIL_FROM` | unset | [Send email](#email) and require confirmed addresses. Needs `PUBLIC_URL` |
 | `AUTO_MIGRATE` | `true` | Apply migrations at startup, or only check them when `false` |
 | `WEB_DIR` | unset | Serve a built site from this directory |
 | `SEARCH_ENGINES` | unset | Set `allow` to let search engines list the public pages and offer them a sitemap. Needs `PUBLIC_URL`. Passenger pages always stay hidden |
-| `VITE_SITE_URL` | unset | The public address, set while building `web/`, so shared links show their picture |
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
 | `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
 

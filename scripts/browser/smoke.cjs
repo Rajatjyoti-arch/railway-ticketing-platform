@@ -238,7 +238,13 @@ async function main() {
     assert.equal((await second.goto(base + "/nowhere")).status(), 404);
     await heading(second, "This page does not exist");
     await inspect(second, "not-found-mobile");
-    assert.equal((await second.goto(base + "/trains/new-delhi-ndls/howrah-junction-hwh")).status(), 200);
+    for (const [from, to] of [["nowhere-zzzz", "howrah-junction-hwh"], ["new-delhi-ndls", "new-delhi-ndls"]]) {
+      assert.equal((await second.goto(`${base}/trains/${from}/${to}`)).status(), 404);
+      await heading(second, "This page does not exist");
+    }
+    const route = await second.goto(base + "/trains/new-delhi-ndls/howrah-junction-hwh");
+    assert.equal(route.status(), 200);
+    assert.match(await route.text(), /<title>New Delhi to Howrah Junction trains \| Railpass<\/title>/);
     await heading(second, "New Delhi to Howrah Junction trains");
     assert.equal(await second.title(), "New Delhi to Howrah Junction trains | Railpass");
     assert.match(await second.locator("link[rel=canonical]").getAttribute("href"), /\/trains\/new-delhi-ndls\/howrah-junction-hwh$/);
@@ -249,6 +255,15 @@ async function main() {
     await heading(second, "Where to?");
     await second.waitForFunction(() => document.querySelector(".glass").getBoundingClientRect().top < innerHeight / 2);
     await inspect(second, "film-end-mobile");
+    // Changing the search keeps the panel, and the field in use, on the screen.
+    const kind = second.getByRole("combobox", { name: "Class", exact: true });
+    await kind.focus();
+    await kind.selectOption("3A");
+    await second.waitForURL(/class=3A/);
+    assert.ok(await kind.evaluate(field => {
+      const { top, bottom } = field.getBoundingClientRect();
+      return field === document.activeElement && field.value === "3A" && top > 0 && bottom < innerHeight;
+    }));
     await button(second, "Show trains").click();
     await heading(second, "Find a train");
     assert.match(second.url(), /\/search\?from=NDLS/);

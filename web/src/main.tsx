@@ -5,7 +5,7 @@ import { ConfirmEmail, ForgotPassword, NewPassword, SignIn } from "./account";
 import { Admin } from "./admin";
 import { Book, Recover } from "./book";
 import { Bones, Guard, NotFound, SiteDown } from "./pages";
-import { isSearch, Search } from "./search";
+import { isNowhere, isSearch, Search } from "./search";
 import { go, Link, SiteProvider, usePath, useSite } from "./state";
 import { Trip, TripList } from "./trips";
 import "./style.css";
@@ -20,6 +20,8 @@ const mark = (event: Event) => {
 for (const type of ["focusin", "input", "change", "focusout", "invalid"]) document.addEventListener(type, mark, true);
 
 function Page({ path }: { path: string }) {
+  const { stations } = useSite();
+  if (isNowhere(path, stations)) return <NotFound />;
   if (isSearch(path)) return <Search />;
   if (path === "/book") return <Book />;
   if (path === "/recover") return <Recover />;
