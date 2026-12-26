@@ -14,3 +14,5 @@
 .switch[data-glide]::before { background: var(--ink); border-radius: .75rem; }
 .switch[data-glide] label:has(:checked) { background: none; }
 .switch span { position: relative; transition: color .25s; }
+.switch label:active span { scale: .94; }
+.switch span { transition: color .25s, scale .2s; }

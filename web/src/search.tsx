@@ -11,6 +11,7 @@ import bridge2 from "./pictures/bridge-1920.avif";
 import window1 from "./pictures/window-1344.avif";
 import window2 from "./pictures/window-1920.avif";
 import { useGlide } from "./ui/glide";
+import { still } from "./ui/motion";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
@@ -20,7 +21,6 @@ export const choice = {
 };
 type Row = { journey: Journey; seats: Availability | null };
 const DAY = 86400000;
-const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** A readable address for one route, which people can share and search engines can list. */
 const slug = (name: string, code: string) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${code.toLowerCase()}`;
 const ends = (path: string) => /^\/trains\/(?:[a-z0-9-]+-)?([a-z0-9]+)\/(?:[a-z0-9-]+-)?([a-z0-9]+)$/.exec(path)?.slice(1).map(code => code.toUpperCase());
@@ -92,7 +92,7 @@ export function Search() {
   })}`, true, !film);
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
-  const quotaSwitch = useGlide<HTMLDivElement>("label:has(:checked)");
+  const quotaSwitch = useGlide<HTMLDivElement>("label:has(:checked)", true);
   const panel = useRef<HTMLDivElement>(null), results = useRef<HTMLHeadingElement>(null);
   const reveal = () => {
     if (film) update({});
