@@ -268,7 +268,7 @@ dt { color: var(--soft); } dd { text-align: right; }
 .total dd { font-size: 1.45rem; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
 .countdown { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .countdown b { font-size: 1.4rem; font-weight: 650; }
-.ticket { overflow: hidden; }
+.ticket { position: relative; overflow: hidden; }
 .ticket header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 1rem; margin: -1.6rem -1.6rem 0; padding: 1.5rem 1.6rem; background: linear-gradient(120deg, #0a2a5e, #0a56b8); color: #fff; }
 .ticket table { position: relative; }
 .ticket dl { position: relative; border-top: 2px dashed var(--line); padding-top: 1.35rem; }

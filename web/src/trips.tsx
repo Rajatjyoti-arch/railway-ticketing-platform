@@ -10,6 +10,7 @@ import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 import { HoldButton } from "./ui/hold";
 import { ProgressButton } from "./ui/progress";
+import { tilt } from "./ui/tilt";
 import { UnrollSearch } from "./ui/unroll";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
@@ -165,7 +166,7 @@ export function Trip({ id }: { id: string }) {
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     <Problem error={action.error} />
 
-    <article className={`ticket ${now.tone}`} aria-label="Ticket">
+    <article className={`ticket ${now.tone}`} aria-label="Ticket" {...tilt}>
       <header>
         <div><h2>{trip?.service_name ?? trip?.service_code ?? "Train"}</h2>{trip && <p>{trip.service_code}</p>}</div>
         {booking.pnr ? <p className="pnr"><span>PNR</span><b>{booking.pnr.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")}</b></p> : <p className={`tag ${now.tone}`}>{now.text}</p>}

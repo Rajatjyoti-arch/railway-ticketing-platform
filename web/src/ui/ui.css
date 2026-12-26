@@ -98,3 +98,12 @@ form > .to-progress { width: auto; }
 .unroll svg > * { transition: opacity .2s, rotate .35s var(--spring), scale .3s; transform-origin: 50% 50%; }
 .unroll .cross, .unroll[data-open] svg > :not(.cross) { opacity: 0; scale: .5; }
 .unroll[data-open] .cross { opacity: 1; scale: 1; rotate: 90deg; }
+
+/* Drag tilt: lean the ticket with a finger or mouse; light moves across it, and it springs back */
+.ticket { touch-action: pan-y; transform: perspective(60rem) rotateX(calc(var(--turn-y, 0) * -11deg)) rotateY(calc(var(--turn-x, 0) * 14deg)); transition: transform .9s var(--elastic); }
+.ticket header { cursor: grab; }
+.ticket[data-turning] { transition: none; cursor: grabbing; -webkit-user-select: none; user-select: none; box-shadow: 0 30px 60px -25px rgb(0 0 0 / .4); }
+.ticket[data-turning] header { cursor: grabbing; }
+.ticket::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(28rem 20rem at calc(50% + var(--turn-x, 0) * 45%) calc(20% + var(--turn-y, 0) * 60%), rgb(255 255 255 / .38), transparent 70%); transition: opacity .4s; }
+.ticket[data-turning]::after { opacity: 1; }
+@media print { .ticket { transform: none; } }
