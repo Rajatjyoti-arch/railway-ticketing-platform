@@ -47,14 +47,16 @@ function livery() {
     const a = ring[j]!, b = ring[Math.min(ring.length - 1, j + 1)]!, high = (a.y + (b.y - a.y) * (s - j) - LOW) / (HIGH - LOW);
     // 0 on the roof line, 1 at the skirt.
     const down = Math.abs(2 * (column + .5) / SIZE - 1);
-    const paint = [243, 245, 248];
+    const paint = [238, 98, 30];
     const over = (tint: number[], amount: number) => { for (let k = 0; k < 3; k++) paint[k] = paint[k]! + (tint[k]! - paint[k]!) * amount; };
-    // The blue window band sweeps down and thins out towards the tip.
+    // The dark window band sweeps down and thins out towards the tip.
     const sweep = t ** 1.6 * .16;
-    over([22, 74, 156], Math.min(edge(high - (.335 + sweep), .008), edge(.72 - t ** 1.2 * .12 - high, .008), edge(.8 - t, .01)));
-    over([22, 74, 156], edge(.124 - high, .008));
+    over([50, 50, 53], Math.min(edge(high - (.335 + sweep), .008), edge(.72 - t ** 1.2 * .12 - high, .008), edge(.8 - t, .01)));
+    over([140, 144, 148], edge(.124 - high, .008));
     // One black mask holds the windscreen and runs down to the lamps.
     const mask = .56 * Math.sqrt(Math.max(0, 1 - ((t - .56) / .36) ** 2)) ** .8;
+    // A pale band frames the mask.
+    over([186, 190, 194], edge(mask + .07 - down, .02) * edge(t - .2, .02));
     const black = edge(mask - down - .012, .02);
     over([7, 9, 13], black);
     const pane = .42 * Math.sqrt(Math.max(0, 1 - ((t - .49) / .235) ** 2)) ** .55, glass = edge(pane - down, .012);
@@ -102,14 +104,15 @@ function openings(pen: CanvasRenderingContext2D, nose: boolean, glass: string, d
 function paint(nose: boolean) {
   const color = sheet(WIDE * 2, TALL * 2, pen => {
     pen.scale(2, 2);
-    pen.fillStyle = "#f3f5f8";
+    pen.fillStyle = "#8e9295";
     pen.fillRect(0, 0, WIDE, TALL);
-    pen.fillStyle = "#dfe4ea";
+    pen.fillStyle = "#ea6a30";
     pen.fillRect(0, 0, WIDE, up(3.75));
-    pen.fillStyle = "#164a9c";
-    pen.fillRect(0, up(3.12), WIDE, up(1.78) - up(3.12));
-    pen.fillRect(0, up(1.05), WIDE, TALL);
-    openings(pen, nose, "#0b1626", "#e6ecf4");
+    pen.fillStyle = "#343436";
+    pen.fillRect(0, up(3.4), WIDE, up(1.72) - up(3.4));
+    pen.fillStyle = "#ee621e";
+    pen.fillRect(0, up(1.72), WIDE, up(1.32) - up(1.72));
+    openings(pen, nose, "#0c0e12", "#ee621e");
   });
   const light = sheet(WIDE * 2, TALL * 2, pen => {
     pen.scale(2, 2);

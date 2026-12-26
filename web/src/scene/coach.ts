@@ -62,15 +62,15 @@ export function coach(host: HTMLElement, first: Places): View & { change(next: P
       made.castShadow = made.receiveShadow = true;
       room!.add(made);
     };
-    const wall = skin("#efe9dc"), blue = skin("#1d55a5", .4), cream = skin("#e3dccb"), dark = skin("#223248"), glass = new MeshStandardMaterial({ color: "#9cc4f2", roughness: .1, metalness: .4, emissive: "#5e97d8", emissiveIntensity: .5 });
+    const wall = skin("#efe9dc"), trim = skin("#e8652a", .45), cream = skin("#e3dccb"), dark = skin("#223248"), glass = new MeshStandardMaterial({ color: "#9cc4f2", roughness: .1, metalness: .4, emissive: "#5e97d8", emissiveIntensity: .5 });
     const back = -WIDE / 2 - .06, mid = long / 2;
     block(long + .3, .12, WIDE + .24, skin("#7d8792"), mid, -.06, 0);
     block(long + .3, .3, WIDE + .3, dark, mid, -.27, 0);
     // The far wall, with a window for each bay, and the low rest of the near wall.
     block(long + .3, .95, .1, wall, mid, .475, back);
     block(long + .3, .62, .1, wall, mid, 2.02, back);
-    block(long + .3, .12, .11, blue, mid, 2.36, back);
-    block(long + .3, .2, .1, blue, mid, .1, -back);
+    block(long + .3, .12, .11, trim, mid, 2.36, back);
+    block(long + .3, .2, .1, trim, mid, .1, -back);
     for (const x of [-.1, long + .1]) block(.1, 2.4, WIDE + .2, wall, x, 1.2, 0);
     const gap = plan.pitch < 2 ? 2 : 1, bays = Math.ceil(count / gap), bay = plan.pitch * gap;
     for (let i = 0; i < bays; i++) block(bay - .5, .78, .04, glass, (i + .5) * bay, 1.33, back);
@@ -80,7 +80,7 @@ export function coach(host: HTMLElement, first: Places): View & { change(next: P
     const chosen = new Map(mine.map(m => [m.number, m]));
     const size = (bed: Bed) => new Vector3(bed.w, bed.seat ? .16 : .13, bed.d);
     const pad = new RoundedBoxGeometry(1, 1, 1, 3, .12), rest = new RoundedBoxGeometry(1, 1, 1, 3, .12);
-    const usual = skin("#24559b", .7), own = new MeshStandardMaterial({ color: "#ffcb05", emissive: "#ff9d00", emissiveIntensity: .45, roughness: .5 });
+    const usual = skin("#5c5552", .8), own = new MeshStandardMaterial({ color: "#1583ff", emissive: "#0a5cff", emissiveIntensity: .5, roughness: .5 });
     const turned = new Quaternion(), matrix = new Matrix4();
     const lay = (numbers: number[], look: MeshStandardMaterial) => {
       if (!numbers.length) return;
