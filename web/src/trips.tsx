@@ -4,7 +4,7 @@ import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
 import { Coach } from "./scene";
 import { Art, Bones, Status } from "./pages";
-import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
+import { berth, inCoach, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 
@@ -199,7 +199,7 @@ export function Trip({ id }: { id: string }) {
       : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
     {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/search")}>Find another train</button>}
     </div>
-    {seated && <Coach kind={booking.class} seats={booking.seat_numbers} names={named ? booking.travellers.map(t => t.name) : undefined} />}
+    {seated && booking.seat_numbers.every(inCoach) && <Coach kind={booking.class} seats={booking.seat_numbers} names={named ? booking.travellers.map(t => t.name) : undefined} />}
   </div>;
 }
 
