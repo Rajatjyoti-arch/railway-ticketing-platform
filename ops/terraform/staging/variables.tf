@@ -25,13 +25,23 @@ variable "monthly_budget_usd" {
   }
 }
 
-variable "image" {
-  description = "Image from the repository created here, pinned by digest. Leave empty on the first apply."
+variable "release" {
+  description = "Git commit to run, already built by the project in build.tf. Leave empty on the first apply."
   type        = string
   default     = ""
   validation {
-    condition     = var.image == "" || can(regex("@sha256:[a-f0-9]{64}$", var.image))
-    error_message = "Pin the image as repository@sha256:digest."
+    condition     = var.release == "" || can(regex("^[a-f0-9]{40}$", var.release))
+    error_message = "Give the full 40-character commit, not a branch or a short form."
+  }
+}
+
+variable "source_repository" {
+  description = "Public Git address that AWS builds the app from."
+  type        = string
+  default     = "https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git"
+  validation {
+    condition     = can(regex("^https://[A-Za-z0-9./_-]+$", var.source_repository))
+    error_message = "Use a public https address without a password."
   }
 }
 

@@ -4,7 +4,8 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
   mock_data "aws_availability_zones" { defaults = { names = ["ap-south-1a", "ap-south-1b"] } }
   mock_resource "aws_secretsmanager_secret" { defaults = { arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test-abcdef" } }
-  mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-south-1:123456789012:repository/test" } }
+  mock_data "aws_ecr_image" { defaults = { image_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+  mock_resource "aws_ecr_repository" { defaults = { repository_url = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/test", arn = "arn:aws:ecr:ap-south-1:123456789012:repository/test" } }
   mock_resource "aws_cloudwatch_log_group" { defaults = { arn = "arn:aws:logs:ap-south-1:123456789012:log-group:test" } }
   mock_resource "aws_iam_role" { defaults = { arn = "arn:aws:iam::123456789012:role/test" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-south-1:123456789012:test" } }
@@ -23,7 +24,7 @@ variables {
   account_id         = "123456789012"
   alert_email        = "owner@example.com"
   monthly_budget_usd = 75
-  image              = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/railpass-staging@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  release            = "0123456789abcdef0123456789abcdef01234567"
 }
 
 run "database_is_private_encrypted_and_recoverable" {
@@ -80,27 +81,27 @@ run "app_has_no_aws_access_and_no_secret_in_plain_text" {
   variables { stripe_enabled = true }
   assert {
     condition = alltrue([for task in aws_ecs_task_definition.app : task.task_role_arn == null &&
-      jsondecode(task.container_definitions)[0].readonlyRootFilesystem &&
-      !anytrue([for e in jsondecode(task.container_definitions)[0].environment : can(regex("PASSWORD|SECRET|KEY", e.name))])
+      alltrue([for c in jsondecode(task.container_definitions) : c.readonlyRootFilesystem &&
+      !anytrue([for e in c.environment : can(regex("PASSWORD|SECRET|KEY", e.name))])])
     ])
     error_message = "Pass secrets by reference, keep the filesystem read-only and grant the app no AWS role."
   }
   assert {
     condition = (
-      length(jsondecode(aws_ecs_task_definition.app["app"].container_definitions)[0].secrets) == 4 &&
-      length(jsondecode(aws_ecs_task_definition.app["migrate"].container_definitions)[0].secrets) == 1
+      [for c in jsondecode(aws_ecs_task_definition.app["app"].container_definitions) : "${c.name}:${length(c.secrets)}"] == ["migrate:1", "app:4"] &&
+      alltrue([for name in ["admin", "timetable"] : length(jsondecode(aws_ecs_task_definition.app[name].container_definitions)[0].secrets) == 1])
     )
-    error_message = "The migration task must not receive the Stripe keys."
+    error_message = "Only the app may receive the Stripe keys."
   }
   assert {
-    condition     = alltrue([for s in jsondecode(aws_iam_role_policy.start.policy).Statement : s.Resource != "*" || s.Action == "ecr:GetAuthorizationToken"])
-    error_message = "Limit the start role to this deployment's resources."
+    condition     = alltrue([for s in concat(jsondecode(aws_iam_role_policy.start.policy).Statement, jsondecode(aws_iam_role_policy.build.policy).Statement) : s.Resource != "*" || s.Action == "ecr:GetAuthorizationToken"])
+    error_message = "Limit the start and build roles to this deployment's resources."
   }
 }
 
 run "first_apply_creates_no_running_app" {
   command = plan
-  variables { image = "" }
+  variables { release = "" }
   assert {
     condition     = length(aws_ecs_service.app) == 0 && length(aws_ecs_task_definition.app) == 0
     error_message = "Without an image there is nothing to run."
@@ -109,8 +110,30 @@ run "first_apply_creates_no_running_app" {
 
 run "rejects_unpinned_images" {
   command = plan
-  variables { image = "railpass:latest" }
-  expect_failures = [var.image]
+  variables { release = "latest" }
+  expect_failures = [var.release]
+}
+
+run "runs_the_exact_image_after_updating_the_database" {
+  command = plan
+  assert {
+    condition = alltrue([for task in aws_ecs_task_definition.app : alltrue([for c in jsondecode(task.container_definitions) :
+    can(regex("/test@sha256:[a-f0-9]{64}$", c.image))])])
+    error_message = "Pin every container by digest."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.app["app"].container_definitions)[0].command == ["migrate"] &&
+      jsondecode(aws_ecs_task_definition.app["app"].container_definitions)[1].dependsOn == [{ containerName = "migrate", condition = "SUCCESS" }]
+    )
+    error_message = "The app must wait for the database update to succeed."
+  }
+}
+
+run "rejects_a_source_address_with_a_password" {
+  command = plan
+  variables { source_repository = "https://user:secret@example.com/app.git" }
+  expect_failures = [var.source_repository]
 }
 
 run "rejects_whole_networks" {
