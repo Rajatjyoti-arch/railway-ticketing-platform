@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota, type Station } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
-import { Bones } from "./pages";
 import popular from "./popular.json";
 import { Film } from "./film";
 import { Scene } from "./scene";
@@ -11,6 +10,7 @@ import bridge2 from "./pictures/bridge-1920.avif";
 import window1 from "./pictures/window-1344.avif";
 import window2 from "./pictures/window-1920.avif";
 import { useGlide } from "./ui/glide";
+import { Handoff } from "./ui/handoff";
 import { still } from "./ui/motion";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
@@ -160,10 +160,9 @@ export function Search() {
         <Problem error={error}><button type="button" onClick={() => setAttempt(n => n + 1)}>Search again</button></Problem>
         {rows?.length === 0 && <p className="empty">No {classes[travelClass]} trains run on this date. Try another date or class.
           {config?.demo && " The demo timetable covers the next seven days."}</p>}
-        {!rows && !error && <Bones kind="trains" />}
-        {rows && rows.length > 0 && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
+        {!error && rows?.length !== 0 && <Handoff kind="trains" ready={rows !== null}>{rows && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
           passengers={passengers} from={from} to={to} onRetry={() => setAttempt(n => n + 1)}
-          onClass={value => update({ class: value })} />}
+          onClass={value => update({ class: value })} />}</Handoff>}
         {rows && !config?.demo && <Unreserved key={`${from}${to}${date}`} from={from} to={to} date={date} />}
       </>}
       {mapped && !same && <section className="map"><h2>Your route across India</h2>

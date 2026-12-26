@@ -4,6 +4,7 @@ import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
 import { Coach } from "./scene";
 import { Art, Bones, Status } from "./pages";
+import { Handoff } from "./ui/handoff";
 import { berth, inCoach, position, classes, day, people, quotas, rupees, status, time } from "./format";
 import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
@@ -41,7 +42,7 @@ export function TripList() {
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     <Problem error={action.error} />
-    {!data && !error && <Bones kind="trips" />}
+    {(data || !error) && <Handoff kind="trips" ready={data !== null}>
     {data && !data.waiting.length && !data.bookings.length && <div className="empty"><Art kind="seat" /><p>You have no trips yet.</p>
       <button type="button" className="primary" onClick={() => go("/search")}>Find a train</button></div>}
     {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
@@ -71,6 +72,7 @@ export function TripList() {
       const page = await api<Trips>(`/v1/me/trips?before=${next}`);
       setOlder({ bookings: [...(older ?? data).bookings, ...page.bookings], next_before: page.next_before });
     })}>Show older trips</button>}</>}
+    </Handoff>}
     <UnconfirmedEmail />
     {profile.email && <ChangePassword />}
   </div>;
