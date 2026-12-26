@@ -24,6 +24,7 @@ The train pictures were made with Google AI and are not photographs. The site sa
 - **Follows a trip to the end.** Tickets by email, a final passenger list before departure, and cancellation charges that grow as departure approaches.
 - **Handles the rest.** Accounts, password reset, trips, refunds, and an administration page for trains and fares.
 - **Built to be accessible.** Works on phone and desktop and by keyboard. Every page is checked automatically for accessibility problems, and people who prefer less motion start at the booking panel.
+- **Answers every touch.** You hold a button to cancel a trip, drag the ticket to lean it, pull My trips down to refresh it, and save a route with a heart. Each has a keyboard way too, except leaning the ticket, which is only for fun.
 - **Shown in 3D.** The coach with your seat lit up, and a map of India built from its stations, are drawn in the browser from code.
 
 <img src="docs/images/ticket.png" alt="A confirmed test ticket on a Vande Bharat with its PNR and two passengers, whose seats are lit in a 3D coach" width="560">
