@@ -7,8 +7,6 @@ export interface View {
   camera: PerspectiveCamera;
   /** Text stays HTML, so it is always sharp. */
   labels?: { element: HTMLElement; at: Vector3 }[];
-  /** Where the uncovered part of the picture starts, in pixels. */
-  left?: number;
   /** Move on by some seconds. Returns false once nothing is moving. */
   step(seconds: number): boolean;
   /** Jump to the last moment, for people who prefer no motion and for slow computers. */
@@ -17,10 +15,12 @@ export interface View {
   turn?(x: number, y: number): void;
 }
 
-let shared: { renderer: WebGLRenderer; sky: Texture } | null = null;
-/** Browsers allow few 3D canvases, so every page uses the same one. */
-function open() {
-  if (shared) return shared;
+interface Engine { renderer: WebGLRenderer; sky: Texture }
+/** Browsers allow few 3D canvases, so a page that closes its picture leaves the canvas for the next one. */
+const idle: Engine[] = [];
+function open(): Engine {
+  const ready = idle.pop();
+  if (ready) return ready;
   const renderer = new WebGLRenderer({ antialias: true, alpha: true });
   renderer.toneMapping = NeutralToneMapping;
   renderer.toneMappingExposure = 1;
@@ -34,15 +34,15 @@ function open() {
   shell(10, "#e8f1ff", 1.2, .28);
   shell(10, "#1c3557", 1.48, 1.7);
   const maker = new PMREMGenerator(renderer);
-  shared = { renderer, sky: maker.fromScene(room, .03).texture };
+  const sky = maker.fromScene(room, .07).texture;
   maker.dispose();
-  return shared;
+  return { renderer, sky };
 }
 
 export interface Shown<T> { change(next: T): void; close(): void }
 
 export function show<T>(host: HTMLElement, make: (host: HTMLElement) => View & { change(next: T): void }, failed: () => void): Shown<T> {
-  const { renderer, sky } = open();
+  const engine = open(), { renderer, sky } = engine;
   const canvas = renderer.domElement;
   const view = make(host);
   view.scene.environment = sky;
@@ -54,8 +54,8 @@ export function show<T>(host: HTMLElement, make: (host: HTMLElement) => View & {
     const point = new Vector3(), placed: { x: number; y: number; half: number }[] = [];
     for (const { element, at } of view.labels ?? []) {
       point.copy(at).project(view.camera);
-      const half = element.offsetWidth / 2 + 4, high = element.offsetHeight + 4, left = view.left ?? 0;
-      const x = between(left + half, (point.x + 1) / 2 * size[0], size[0] - half);
+      const half = element.offsetWidth / 2 + 4, high = element.offsetHeight + 4;
+      const x = between(half, (point.x + 1) / 2 * size[0], size[0] - half);
       let y = between(high, (1 - point.y) / 2 * size[1], size[1]);
       // People who sit together would have their names on top of each other.
       for (const other of placed) if (Math.abs(other.x - x) < other.half + half && Math.abs(other.y - y) < high) y = other.y + (other.y > high * 2 ? -high : high);
@@ -99,7 +99,8 @@ export function show<T>(host: HTMLElement, make: (host: HTMLElement) => View & {
     wake();
   };
   const up = () => { held = null; };
-  const lost = () => { close(); shared = null; failed(); };
+  let broken = false;
+  const lost = () => { broken = true; close(); failed(); };
   const close = () => {
     cancelAnimationFrame(frame);
     sized.disconnect();
@@ -111,6 +112,7 @@ export function show<T>(host: HTMLElement, make: (host: HTMLElement) => View & {
     canvas.removeEventListener("webglcontextlost", lost);
     canvas.remove();
     view.scene.traverse(release);
+    if (!broken) idle.push(engine);
   };
   if (view.turn) {
     canvas.addEventListener("pointerdown", down);

@@ -44,7 +44,7 @@ export function CardForm({ publishableKey, secret, amount, onApproved }: {
     load().then(() => {
       if (!current || !place.current || !window.Stripe) return;
       const stripe = window.Stripe(publishableKey);
-      const elements = stripe.elements({ clientSecret: secret, appearance: { variables: { colorPrimary: "#173f73", colorText: "#10243f", borderRadius: "6px" } } });
+      const elements = stripe.elements({ clientSecret: secret, appearance: { variables: { colorPrimary: "#0071e3", colorText: "#1d1d1f", borderRadius: "12px" } } });
       const field = elements.create("payment");
       field.on("ready", () => { if (current) setState("ready"); });
       field.on("loaderror", fail);

@@ -105,15 +105,9 @@ export function network(host: HTMLElement, first: Route): View & { change(next: 
   };
   const frameRoute = () => {
     const ends = labels.map(l => l.at);
-    // The search board covers part of the picture, so centre the journey in what is left.
-    const cover = host.parentElement?.querySelector(".board-face")?.getBoundingClientRect(), box = host.getBoundingClientRect();
-    const beside = cover && cover.right < box.right - 200 && cover.bottom > box.top + 60 && cover.top < box.bottom - 60;
-    const left = beside ? cover.right - box.left : 0, free = Math.max(1, wide - left);
-    view.left = left;
-    camera.setViewOffset(wide, tall, -left / 2, 0, wide, tall);
     if (!curve) { Object.assign(goal, { x: 0, z: 1, away: 62 }); return; }
     const reach = Math.max(1.5, length * .58), slope = Math.tan(camera.fov * Math.PI / 360);
-    goal.away = between(6, reach / slope / Math.min(.8, free / tall * .84), 46);
+    goal.away = between(6, reach / slope / Math.min(.8, wide / tall * .84), 46);
     goal.x = (ends[0]!.x + ends[1]!.x) / 2;
     goal.z = (ends[0]!.z + ends[1]!.z) / 2 - length * .05;
   };

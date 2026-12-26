@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { api, type Profile } from "./api";
-import { go, Link, Arrival, Problem, useAction, usePath, useSite } from "./state";
+import { Status } from "./pages";
+import { go, Link, PageTitle, Problem, useAction, usePath, useSite } from "./state";
 
 /** Follow only addresses inside this site after sign-in. */
 export const safeNext = (value: string | null) => {
-  if (!value) return "/";
+  if (!value) return "/search";
   const target = new URL(value, location.origin);
   return target.origin === location.origin && value.startsWith("/") ? target.pathname + target.search : "/";
 };
@@ -16,7 +17,7 @@ export function SignIn() {
   const next = safeNext(new URLSearchParams(usePath().split("?")[1]).get("next"));
   const swap = () => { setCreating(!creating); setError(null); };
   return <div className="page narrow">
-    <Arrival page={creating ? "Create account" : "Sign in"}>{creating ? "Create your account" : "Sign in"}</Arrival>
+    <PageTitle page={creating ? "Create account" : "Sign in"}>{creating ? "Create your account" : "Sign in"}</PageTitle>
     <form onSubmit={event => {
       event.preventDefault();
       const body = Object.fromEntries(new FormData(event.currentTarget));
@@ -75,7 +76,7 @@ export function ForgotPassword() {
   const [sent, setSent] = useState(false);
   const { busy, error, run } = useAction();
   return <div className="page narrow">
-    <Arrival page="Forgot password">{sent ? "Check your email" : "Reset your password"}</Arrival>
+    <PageTitle page="Forgot password">{sent ? "Check your email" : "Reset your password"}</PageTitle>
     {sent ? <div className="panel stack" role="status"><p>If that address has an account, a link is on its way. It works once, for 30 minutes.</p>
         <p>Nothing after a few minutes? Look in your spam folder, then ask again.</p>
         <button type="button" onClick={() => setSent(false)}>Use another address</button></div>
@@ -101,7 +102,7 @@ export function NewPassword() {
   const { busy, error, run } = useAction();
   if (!token || error?.code === "link_expired") return <BadLink again="/forgot-password" />;
   return <div className="page narrow">
-    <Arrival page="New password">Choose a new password</Arrival>
+    <PageTitle page="New password">Choose a new password</PageTitle>
     <form onSubmit={event => {
       event.preventDefault();
       const body = { token, new: new FormData(event.currentTarget).get("new") };
@@ -127,10 +128,10 @@ export function ConfirmEmail() {
   const { busy, error, run } = useAction();
   if (!token || error?.code === "link_expired") return <BadLink again={null} />;
   return <div className="page narrow">
-    <Arrival page="Confirm email">{done ? "Your email is confirmed" : "Confirm your email address"}</Arrival>
+    <PageTitle page="Confirm email">{done ? "Your email is confirmed" : "Confirm your email address"}</PageTitle>
     <div className="panel stack">
       {done ? <><p>You can book seats now, and your tickets will arrive by email.</p>
-          <button type="button" className="primary" onClick={() => go(profile ? "/" : "/sign-in", true)}>{profile ? "Find a train" : "Sign in"}</button></>
+          <button type="button" className="primary" onClick={() => go(profile ? "/search" : "/sign-in", true)}>{profile ? "Find a train" : "Sign in"}</button></>
         : <><p>Press the button to finish.</p><Problem error={error} />
           <button type="button" className="primary" disabled={busy} onClick={() => void run(async () => {
             await api("/v1/auth/confirm-email", { method: "POST", body: { token } });
@@ -142,11 +143,11 @@ export function ConfirmEmail() {
 }
 
 function BadLink({ again }: { again: string | null }) {
-  return <div className="page narrow"><Arrival page="Link expired">This link no longer works</Arrival>
-    <div className="panel stack"><p>It may have expired, or it was already used.</p>
+  return <Status art="ticket" page="Link expired" title="This link no longer works">
+    <p>It may have expired, or it was already used.</p>
       {again ? <button type="button" className="primary" onClick={() => go(again, true)}>Send a new link</button>
         : <><p>If your address is not confirmed yet, sign in and we can send a new link.</p>
-          <button type="button" className="primary" onClick={() => go("/trips", true)}>Go to my account</button></>}</div></div>;
+          <button type="button" className="primary" onClick={() => go("/trips", true)}>Go to my account</button></>}</Status>;
 }
 
 /** Shown until the address is confirmed, on sites that send email. */

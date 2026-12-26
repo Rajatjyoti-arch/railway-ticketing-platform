@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
-import { Scene } from "./scene";
-import { go, Arrival, Problem, useAction, usePath, useSite } from "./state";
+import { Bones } from "./pages";
+import popular from "./popular.json";
+import { Film, Scene } from "./scene";
+import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
 export const choice = {
@@ -12,11 +14,20 @@ export const choice = {
 };
 type Row = { journey: Journey; seats: Availability | null };
 const DAY = 86400000;
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** A readable address for one route, which people can share and search engines can list. */
+const slug = (name: string, code: string) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${code.toLowerCase()}`;
+const ends = (path: string) => /^\/trains\/(?:[a-z0-9-]+-)?([a-z0-9]+)\/(?:[a-z0-9-]+-)?([a-z0-9]+)$/.exec(path)?.slice(1).map(code => code.toUpperCase());
+export const isSearch = (path: string) => path === "/" || path === "/search" || ends(path) !== undefined;
 
 export function Search() {
-  const { stations, config } = useSite();
-  const path = usePath();
-  const query = new URLSearchParams(path.split("?")[1]);
+  const { stations, config, ready } = useSite();
+  const path = usePath(), [page, asks] = path.split("?") as [string, string?];
+  const query = new URLSearchParams(asks), route = ends(page);
+  if (route) { query.set("from", route[0]!); query.set("to", route[1]!); }
+  // The opening film belongs to the bare home page. Everyone who came to search starts at the panel.
+  const [failed, setFailed] = useState(false), [calm] = useState(still);
+  const film = path === "/" && !failed && !calm;
   const code = (key: string, fallback: string) => {
     const wanted = query.get(key);
     return stations.some(s => s.code === wanted) ? wanted! : stations.some(s => s.code === fallback) ? fallback : stations[0]?.code ?? "";
@@ -29,7 +40,7 @@ export function Search() {
   const quota: Quota = query.get("quota") === "TATKAL" ? "TATKAL" : "GENERAL";
   const most = quota === "TATKAL" ? 4 : 6;
   const passengers = Math.min(most, Math.max(1, Number.parseInt(query.get("passengers") ?? "1") || 1));
-  const same = from === to;
+  const same = from !== "" && from === to;
   // A handful of demo stations would not draw a country.
   const mapped = stations.length > 1000;
 
@@ -65,24 +76,44 @@ export function Search() {
     return () => { current = false; };
   }, [from, to, date, travelClass, quota, same, attempt, asking]);
 
-  const update = (changes: Record<string, string>) => go(`/?${new URLSearchParams({
+  const update = (changes: Record<string, string>) => go(`/search?${new URLSearchParams({
     from, to, date, class: travelClass, quota, passengers: String(passengers), ...changes,
-  })}`, true);
+  })}`, true, !film);
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
+  const panel = useRef<HTMLDivElement>(null), results = useRef<HTMLHeadingElement>(null);
+  const reveal = () => {
+    if (film) update({});
+    requestAnimationFrame(() => { results.current?.focus({ preventScroll: true }); results.current?.scrollIntoView({ behavior: calm ? "auto" : "smooth" }); });
+  };
+  const known = route && !same && from === route[0] && to === route[1];
+  const line = "See live seats, hold them for your group and manage your trip. A test project: its tickets are not valid for travel.";
+  useHead(known ? `${station(from)} to ${station(to)} trains` : page === "/" ? "Book train seats across India" : "Find a train", known
+    ? { address: page, description: `Trains from ${station(from)} to ${station(to)}: times, classes, fares and running days. ${line}` }
+    : { address: page === "/" ? "/" : "/search", description: `Search trains between Indian stations. ${line}` });
+  const title = known ? `${station(from)} to ${station(to)} trains` : "Find a train";
+
   return <>
-    <search className="board">
-      <div className="board-row mapped">
-      <div className="board-face">
-        <h1 className="visually-hidden">Find a train</h1>
-        <div className="board-names">
+    <div className={film ? "film" : "film docked"}>
+      <div className="film-pin"><div className="film-stage">
+        {!failed && <Film onFail={() => setFailed(true)} />}
+        {film && <div className="film-title"><h1>Take your seat.</h1>
+          <p>Real stations, real trains and live seats, from search to ticket.</p>
+          <button type="button" className="primary" onClick={() => panel.current?.scrollIntoView({ behavior: "smooth" })}>Book a train</button></div>}
+        {film && <p className="film-line" aria-hidden="true">Step aboard.</p>}
+      </div></div>
+      <div className="film-run" />
+      <div className="film-end" ref={panel}>
+      <search><form className="glass" onSubmit={event => { event.preventDefault(); reveal(); }}>
+        {film ? <h2>Where to?</h2> : <h1>{title}</h1>}
+        <div className="glass-names">
           <StationField label="From" stations={stations} value={from} invalid={same} onChange={value => update({ from: value })} />
           <button type="button" className="swap" onClick={() => update({ from: to, to: from })} aria-label="Swap stations">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
           </button>
           <StationField label="To" stations={stations} value={to} invalid={same} onChange={value => update({ to: value })} />
         </div>
-        <div className="board-details">
+        <div className="glass-details">
           <label><span>Travel date</span>
             <input type="date" value={date} min={today} max={last} required onChange={e => { if (e.target.validity.valid && e.target.value) update({ date: e.target.value }); }} />
           </label>
@@ -96,37 +127,45 @@ export function Search() {
               {Array.from({ length: most }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </label>
-          <fieldset><legend>Quota</legend>
+          <fieldset><legend>Quota</legend><div className="switch">
             {(["GENERAL", "TATKAL"] as const).map(value => <label key={value}>
-              <input type="radio" name="quota" checked={quota === value} onChange={() => update({ quota: value })} />{quotas[value]}
-            </label>)}
+              <input type="radio" name="quota" checked={quota === value} onChange={() => update({ quota: value })} /><span>{quotas[value]}</span>
+            </label>)}</div>
           </fieldset>
         </div>
+        <button className="primary">Show trains</button>
+      </form></search>
       </div>
-      {mapped ? <Scene kind="network" className="world" show={{ stations, from, to }}
-          label="India in 3D, drawn from its railway stations. Busier stations are taller, and a train runs your journey."
-          instead={<NetworkMap stations={stations} from={from} to={to} />} />
-        : <Scene kind="platform" className="world" show={from + to} />}
-      </div>
-    </search>
+    </div>
 
     <section className="page" aria-label="Trains">
       {same ? <p className="empty">Choose two different stations to see trains.</p> : <>
         <div className="results-head">
-          <h2>{station(from)} to {station(to)}</h2>
+          <h2 ref={results} tabIndex={-1}>{ready && from ? `${station(from)} to ${station(to)}` : "Trains"}</h2>
           <p role="status">{error ? "Trains could not be loaded" : !rows ? "Checking seats" : `${rows.length} ${rows.length === 1 ? "train" : "trains"} on ${day(`${date}T12:00:00+05:30`)}`}</p>
         </div>
         <Problem error={error}><button type="button" onClick={() => setAttempt(n => n + 1)}>Search again</button></Problem>
         {rows?.length === 0 && <p className="empty">No {classes[travelClass]} trains run on this date. Try another date or class.
           {config?.demo && " The demo timetable covers the next seven days."}</p>}
-        {!rows && !error && <div className="loading" aria-hidden="true"><i /><i /><i /></div>}
+        {!rows && !error && <Bones kind="trains" />}
         {rows && rows.length > 0 && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
           passengers={passengers} from={from} to={to} onRetry={() => setAttempt(n => n + 1)}
           onClass={value => update({ class: value })} />}
         {rows && !config?.demo && <Unreserved key={`${from}${to}${date}`} from={from} to={to} date={date} />}
       </>}
+      {mapped && !same && <section className="map"><h2>Your route across India</h2>
+        <Scene kind="network" show={{ stations, from, to }}
+          label="India in 3D, drawn from its railway stations. Busier stations are taller, and a train runs your journey."
+          instead={<NetworkMap stations={stations} from={from} to={to} />} /></section>}
+      {ready && <Popular known={code => stations.some(s => s.code === code)} />}
     </section>
   </>;
+}
+
+function Popular({ known }: { known: (code: string) => boolean }) {
+  const routes = popular.filter(([from, , to]) => known(from!) && known(to!));
+  return routes.length > 0 && <nav className="popular" aria-labelledby="popular"><h2 id="popular">Popular routes</h2>
+    <ul>{routes.map(([from, a, to, b]) => <li key={from! + to}><Link href={`/trains/${slug(a!, from!)}/${slug(b!, to!)}`}>{a} to {b}</Link></li>)}</ul></nav>;
 }
 
 /** All trains share one clock, so an overnight journey visibly crosses midnight. */
@@ -214,10 +253,4 @@ function Unreserved({ from, to, date }: { from: string; to: string; date: string
         <tbody>{trains.map(t => <tr key={t.run_id}><td>{t.service_name} <span>{t.service_code}</span></td>
           <td>{time(t.departure_at!)}</td><td>{time(t.destination_at!)}</td></tr>)}</tbody></table></div>}
   </section>;
-}
-
-export function NotFound() {
-  return <div className="page narrow"><Arrival page="Page not found">This page does not exist</Arrival>
-    <p>The address may be mistyped, or the page may have moved.</p>
-    <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>;
 }

@@ -3,8 +3,9 @@ import { api, ApiError, change, openPayment, pending, saveTravellers, type Booki
 import { ChangePassword, UnconfirmedEmail } from "./account";
 import { readTravellers, TravellerFields } from "./book";
 import { Coach } from "./scene";
+import { Art, Bones, Status } from "./pages";
 import { berth, position, classes, day, people, quotas, rupees, status, time } from "./format";
-import { go, Link, Arrival, PageTitle, Problem, useAction, useSite } from "./state";
+import { go, Link, PageTitle, Problem, useAction, useSite } from "./state";
 import { CardForm } from "./stripe";
 
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
@@ -35,13 +36,13 @@ export function TripList() {
   bookings.sort((a, b) => b.created_at.localeCompare(a.created_at));
   const next = older ? older.next_before : data?.next_before;
   return <div className="page">
-    <Arrival page="My trips">My trips</Arrival>
+    <PageTitle page="My trips">My trips</PageTitle>
     {pending.get() && <div className="problem"><p>One request did not get an answer.</p><button type="button" onClick={() => go("/recover")}>Check request</button></div>}
     <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>
     <Problem error={action.error} />
-    {!data && !error && <div className="loading" aria-hidden="true"><i /><i /></div>}
-    {data && !data.waiting.length && !data.bookings.length && <div className="empty"><p>You have no trips yet.</p>
-      <button type="button" className="primary" onClick={() => go("/")}>Find a train</button></div>}
+    {!data && !error && <Bones kind="trips" />}
+    {data && !data.waiting.length && !data.bookings.length && <div className="empty"><Art kind="seat" /><p>You have no trips yet.</p>
+      <button type="button" className="primary" onClick={() => go("/search")}>Find a train</button></div>}
     {data && data.waiting.length > 0 && <><h2>Waitlist</h2><ul className="trips">{data.waiting.map(entry => <li key={entry.id} className={entry.ended ? "stop" : "wait"}>
       <div><h3>{station(entry.origin)} to {station(entry.destination)}</h3>
         <p>{entry.service_name ?? entry.service_code}, {day(`${entry.origin_date}T12:00:00+05:30`)}</p>
@@ -75,9 +76,9 @@ export function TripList() {
 }
 
 export function SignInFirst({ next }: { next: string }) {
-  return <div className="page narrow"><Arrival page="Sign in">Sign in to continue</Arrival>
+  return <Status art="seat" page="Sign in" title="Sign in to continue">
     <p>Your trips are linked to your account.</p>
-    <button type="button" className="primary" onClick={() => go(`/sign-in?next=${encodeURIComponent(next)}`)}>Sign in or create an account</button></div>;
+    <button type="button" className="primary" onClick={() => go(`/sign-in?next=${encodeURIComponent(next)}`)}>Sign in or create an account</button></Status>;
 }
 
 export function Trip({ id }: { id: string }) {
@@ -117,10 +118,10 @@ export function Trip({ id }: { id: string }) {
   }, [waiting, load]);
 
   if (!profile) return <SignInFirst next={`/trip/${id}`} />;
-  if (!view) return <div className="page narrow"><Arrival page="Trip">{error?.status === 404 ? "Trip not found" : "Your trip"}</Arrival>
-    {error?.status === 404 ? <><p>This booking does not exist, or it belongs to another account.</p>
-      <button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></>
-      : <Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>}</div>;
+  if (!view && error?.status === 404) return <Status art="ticket" page="Trip" title="Trip not found"><p>This booking does not exist, or it belongs to another account.</p>
+    <button type="button" className="primary" onClick={() => go("/trips")}>View my trips</button></Status>;
+  if (!view) return <div className="page split trip"><PageTitle page="Trip">Your trip</PageTitle>
+    <div><Problem error={error}><button type="button" onClick={() => void load()}>Try again</button></Problem>{!error && <Bones kind="ticket" />}</div></div>;
 
   const { booking, trip } = view;
   const station = (code: string | null | undefined) => stations.find(s => s.code === code)?.name ?? code ?? "Unknown station";
@@ -196,7 +197,7 @@ export function Trip({ id }: { id: string }) {
         <div className="actions"><button type="button" className="danger" disabled={action.busy} onClick={() => act("cancel")}>{payable ? "Release seats" : "Cancel trip"}</button>
           <button type="button" autoFocus disabled={action.busy} onClick={() => { setConfirming(false); setTimeout(() => cancelButton.current?.focus()); }}>Keep trip</button></div></div>
       : <p className="no-print"><button type="button" ref={cancelButton} className="quiet" onClick={() => void load().then(() => setConfirming(true))}>{payable ? "Release these seats" : "Cancel this trip"}</button></p>)}
-    {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/")}>Find another train</button>}
+    {!payable && booking.state !== "CONFIRMED" && !waiting && <button type="button" className="primary" onClick={() => go("/search")}>Find another train</button>}
     </div>
     {seated && <Coach kind={booking.class} seats={booking.seat_numbers} names={named ? booking.travellers.map(t => t.name) : undefined} />}
   </div>;
