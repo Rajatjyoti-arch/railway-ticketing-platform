@@ -77,7 +77,7 @@ Everything runs in the browser. You do not need Docker, Terraform or an access k
    railway-ticketing-platform/ops/terraform/staging/railpass.sh up
    ```
 
-3. **Answer its questions.** It asks for an email address for spending alerts, builds the app, shows everything it will create and waits for you to type `yes`. Allow about 40 minutes the first time. CloudShell closes after [20 to 30 minutes](https://docs.aws.amazon.com/cloudshell/latest/userguide/limits.html) without a key press, so press Enter now and then. If it does close, run the same command again. AWS may not let a very new account build yet. The script then says how to ask for it.
+3. **Answer its questions.** It asks for an email address for spending alerts, builds the app, shows everything it will create and waits for you to type `yes`. Allow about 40 minutes the first time. CloudShell closes after [20 to 30 minutes](https://docs.aws.amazon.com/cloudshell/latest/userguide/limits.html) without a key press, so press Enter now and then. If it does close, run the same command again. It may ask you to run `railpass.sh unlock` first. AWS may not let a very new account build yet. The script then says how to ask for it.
 
 4. **Open the address it prints.** The site has every train in the [Indian timetable](TIMETABLE.md). Its data is for a personal demonstration, not for a business. Confirm the alert subscription in your email.
 
@@ -149,4 +149,4 @@ Add `stripe_enabled = true` to `terraform.tfvars` and run `railpass.sh up`.
 
 ## Before production
 
-Add your own domain, a web application firewall, a database user with fewer rights than the owner, a lock on the Terraform record so that two people cannot deploy at once, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.
+Add your own domain, a web application firewall, a database user with fewer rights than the owner, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.

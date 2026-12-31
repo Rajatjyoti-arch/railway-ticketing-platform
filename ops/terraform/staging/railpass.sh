@@ -3,6 +3,7 @@
 #   railpass.sh up                       create or update the site
 #   railpass.sh admin EMAIL ACCOUNT_ID   make an account an administrator
 #   railpass.sh down                     remove everything and stop the charges
+#   railpass.sh unlock                   continue after a CloudShell closed halfway
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -20,6 +21,11 @@ exec 9>"$work/lock"
 flock -n 9 || { echo "Another railpass.sh is still running in this CloudShell."; exit 1; }
 
 prepare() {
+  if has_record terraform.tfstate.tflock; then
+    echo "Another deployment is running, or a CloudShell closed halfway through one."
+    echo "If you are sure that none is running, run railpass.sh unlock and then this again."
+    exit 1
+  fi
   if [[ $(terraform version 2>/dev/null) != *"v$VERSION"* ]]; then
     echo "Downloading Terraform $VERSION"
     curl -fsSL -o "$work/terraform.zip" "https://releases.hashicorp.com/terraform/$VERSION/terraform_${VERSION}_linux_amd64.zip"
@@ -34,7 +40,7 @@ prepare() {
 # CloudShell deletes its own files after 120 days, and removing the site by hand is slow.
 find_records() {
   account=$(aws sts get-caller-identity --query Account --output text)
-  bucket="$NAME-records-$account"
+  bucket="$NAME-records-$account" records=""
   aws s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$account" >/dev/null 2>&1 || return 1
   # Never guess when AWS does not answer. The defaults would open a private site to everyone.
   records=$(aws s3api list-objects-v2 --bucket "$bucket" --query 'Contents[].Key' --output text) || unread
@@ -188,8 +194,13 @@ case "${1:-}" in
     terraform destroy || { echo "Not everything is removed yet, so charges continue. Wait ten minutes and run this again."; exit 1; }
     echo "The site is removed. A private bucket named $bucket keeps your settings, for less than a cent a month."
     ;;
+  unlock)
+    need_site
+    aws s3 rm --only-show-errors "s3://$bucket/terraform.tfstate.tflock"
+    echo "Unlocked."
+    ;;
   *)
-    sed -n '3,5s/^#   //p' "$0"
+    sed -n '3,6s/^#   //p' "$0"
     exit 1
     ;;
 esac

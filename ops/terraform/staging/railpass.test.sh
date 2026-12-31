@@ -30,6 +30,7 @@ case "$1 $2" in
     [[ ${STORAGE:-up} != unread || $4 != s3:* ]] || exit 1
     from=${4/#s3:*\//$STORE/} to=${5/#s3:*\//$STORE/}
     cp "$from" "$to" ;;
+  "s3 rm") rm "$STORE/${4##*/}" ;;
   "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
   "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
   "codebuild start-build")
@@ -167,6 +168,15 @@ try 1 up
 says "changed somewhere else"
 grep -q "= 40" "$STORE/terraform.tfvars" || fail "must not overwrite newer settings"
 echo "Saved settings are never guessed or overwritten."
+
+fresh keep-records
+touch "$STORE/terraform.tfstate.tflock"
+try 1 up
+says "railpass.sh unlock"
+never "terraform apply"
+try 0 unlock
+try 0 up
+echo "A second deployment waits, and a lock left behind can be removed."
 
 fresh keep-records
 try 0 admin owner@example.com 0b0601a0-0000-4000-8000-000000000000

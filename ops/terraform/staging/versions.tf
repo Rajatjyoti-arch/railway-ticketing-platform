@@ -5,12 +5,12 @@ terraform {
     aws    = { source = "hashicorp/aws", version = "~> 6.75" }
     random = { source = "hashicorp/random", version = "~> 3.7" }
   }
-  # railpass.sh names the bucket and lets one run at a time work. It uses no lock file, because
-  # a closed CloudShell would leave one behind. Set use_lockfile before a second person deploys.
+  # railpass.sh names the bucket. The lock stops two deployments from working at once.
   backend "s3" {
-    key     = "terraform.tfstate"
-    region  = "ap-south-1"
-    encrypt = true
+    key          = "terraform.tfstate"
+    region       = "ap-south-1"
+    encrypt      = true
+    use_lockfile = true
   }
 }
 
