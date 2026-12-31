@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 box=$(mktemp -d)
 trap 'rm -rf "$box"' EXIT
 mkdir -p "$box/bin" "$box/site"
-export LOG="$box/calls" TMPDIR="$box/tmp" PATH="$box/bin:$PATH"
+export STORE="$box/store" LOG="$box/calls" TMPDIR="$box/tmp" PATH="$box/bin:$PATH"
 mkdir -p "$TMPDIR"
 
 cat >"$box/bin/terraform" <<'STUB'
@@ -14,6 +14,7 @@ echo "terraform $*" >>"$LOG"
 case "$1" in
   version) echo "Terraform v1.17.3" ;;
   output) echo "test-$3" ;;
+  destroy) [ "${REMOVED:-yes}" = yes ] ;;
 esac
 STUB
 # Each test says what AWS answers by setting a variable.
@@ -22,6 +23,11 @@ cat >"$box/bin/aws" <<'STUB'
 echo "aws $*" >>"$LOG"
 case "$1 $2" in
   "sts get-caller-identity") echo 123456789012 ;;
+  "s3api head-bucket") [ -d "$STORE" ] ;;
+  "s3api create-bucket") mkdir "$STORE" ;;
+  "s3 cp")
+    from=${4/#s3:*\//$STORE/} to=${5/#s3:*\//$STORE/}
+    cp "$from" "$to" ;;
   "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
   "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
   "codebuild start-build")
@@ -43,6 +49,7 @@ chmod +x "$box"/bin/*
 
 # A fresh copy for each test, inside a repository of its own as the script reads the commit.
 fresh() {
+  [ "${1:-}" = keep-records ] || rm -rf "$STORE"
   rm -rf "$box/site"
   mkdir "$box/site"
   cp "$here/railpass.sh" "$box/site/"
@@ -65,6 +72,8 @@ says() { grep -qF -- "$1" "$box/out" || fail "should have said: $1"; }
 fresh
 ANSWERS=$'owner@example.com\n' try 0 up
 says "Ready: test-site"
+called "Status=Enabled"
+called "-backend-config=bucket=railpass-staging-records-123456789012"
 called "terraform apply -input=false -auto-approve -target=aws_budgets_budget.monthly"
 called "railpass-staging-timetable"
 called "aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com"
@@ -119,17 +128,34 @@ ANSWERS=$'owner@example.com\n' EXIT_CODE=1 try 1 up
 says "The timetable task failed"
 echo "A failed timetable is reported."
 
+# CloudShell loses its files, the account keeps the records.
 fresh
+ANSWERS=$'owner@example.com\n' try 0 up
+fresh keep-records
+ANSWERS='' try 0 up
+never "create-bucket"
+grep -q 'owner@example.com' "$box/site/terraform.tfvars" || fail "the settings must come back"
+echo "A lost CloudShell gets its settings back."
+
+fresh keep-records
 try 0 admin owner@example.com 0b0601a0-0000-4000-8000-000000000000
 called '"command":["grant-admin","owner@example.com","0b0601a0-0000-4000-8000-000000000000"]'
-fresh
+fresh keep-records
 try 1 admin 'a"b@example.com' 0b0601a0-0000-4000-8000-000000000000
 never "ecs run-task"
 echo "Administrator access checks its input."
 
-fresh
+fresh keep-records
 try 0 down
 called "terraform destroy"
+says "The site is removed"
+fresh keep-records
+REMOVED=partly try 1 down
+says "charges continue"
+fresh
+try 1 down
+says "There is no Railpass site"
+never "terraform"
 fresh
 try 1
 says "railpass.sh up"

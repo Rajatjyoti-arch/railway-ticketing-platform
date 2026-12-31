@@ -83,7 +83,7 @@ Everything runs in the browser. You do not need Docker, Terraform or an access k
 
 5. **Make yourself administrator, if you want.** Create an account on the site, copy the account ID from My trips, then run `railpass.sh admin EMAIL ACCOUNT_ID`.
 
-The script keeps two files beside itself: your settings in `terraform.tfvars`, and a record of what it created in `terraform.tfstate`. CloudShell deletes them after 120 days without a visit. **Download `terraform.tfstate` as a backup**, because removing the site by hand is slow without it. It holds no passwords.
+Your settings and the record of what was created are kept in a private storage bucket in your AWS account, named `railpass-staging-records-` and your account number. They hold no passwords. You can therefore update or remove the site from a new CloudShell: clone the project again and run the script. **Do not delete that bucket while the site exists**, because removing the site by hand is slow.
 
 ### Take it offline and bring it back
 
@@ -91,7 +91,7 @@ The script keeps two files beside itself: your settings in `terraform.tfvars`, a
 railway-ticketing-platform/ops/terraform/staging/railpass.sh down
 ```
 
-This **permanently deletes the site and its data** and stops the charges. Check the billing page the next day. Run `up` to create it again, at a new address.
+This **permanently deletes the site and its data** and stops the charges. If it says that something is left, wait ten minutes and run it again. Check the billing page the next day. Run `up` to create it again, at a new address.
 
 ### Update it
 
@@ -99,9 +99,11 @@ Run `git pull` in the project folder, then `railpass.sh up`. A new version that 
 
 ## Use the full size
 
-This needs the paid plan. Change `terraform.tfvars` before the first `up`:
+This needs the paid plan. Before the first `up`, save this as `ops/terraform/staging/terraform.tfvars`:
 
 ```hcl
+account_id         = "123456789012" # Your AWS account number
+alert_email        = "you@example.com"
 monthly_budget_usd = 90
 app_copies         = 2
 database_standby   = true
@@ -119,7 +121,7 @@ region = ap-south-1
 credential_process = aws configure export-credentials --profile default
 ```
 
-To remove the full size, set `keep_data = false`, run `terraform apply`, then `railpass.sh down`. Take a [snapshot](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_CreateSnapshot.html) first if you need the data.
+To change a setting later, edit that file and run `railpass.sh up`. To remove the full size, set `keep_data = false`, run `railpass.sh up`, then `railpass.sh down`. Take a [snapshot](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_CreateSnapshot.html) first if you need the data.
 
 ## Turn on Stripe test payments
 
@@ -131,11 +133,11 @@ Finish the [Stripe checks](INTEGRATIONS.md#stripe-cards) with **test** keys only
 
 ```sh
 aws secretsmanager put-secret-value --region ap-south-1 \
-  --secret-id "$(terraform output -raw stripe_secret)" --secret-string file://stripe.json
+  --secret-id railpass-staging/stripe --secret-string file://stripe.json
 rm stripe.json
 ```
 
-Set `stripe_enabled = true` and apply.
+Add `stripe_enabled = true` to `terraform.tfvars` and run `railpass.sh up`.
 
 ## Check the deployment
 
@@ -147,4 +149,4 @@ Set `stripe_enabled = true` and apply.
 
 ## Before production
 
-Add your own domain, a web application firewall, a database user with fewer rights than the owner, remote Terraform state with locking, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.
+Add your own domain, a web application firewall, a database user with fewer rights than the owner, a lock on the Terraform record so that two people cannot deploy at once, and a second AWS account for backups. Test a restore and a full outage. The [launch plan](LAUNCH_PLAN.md) lists the business requirements.

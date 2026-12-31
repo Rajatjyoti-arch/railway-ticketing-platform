@@ -15,8 +15,11 @@ export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION AWS_PAGER="" CHECKPOINT_DIS
 # CloudShell keeps only 1 GB between visits, so the large downloads stay outside it.
 export TF_DATA_DIR="$work/terraform-data" PATH="$work:$PATH"
 
+mkdir -p "$work"
+exec 9>"$work/lock"
+flock -n 9 || { echo "Another railpass.sh is still running in this CloudShell."; exit 1; }
+
 prepare() {
-  mkdir -p "$work"
   if [[ $(terraform version 2>/dev/null) != *"v$VERSION"* ]]; then
     echo "Downloading Terraform $VERSION"
     curl -fsSL -o "$work/terraform.zip" "https://releases.hashicorp.com/terraform/$VERSION/terraform_${VERSION}_linux_amd64.zip"
@@ -24,12 +27,31 @@ prepare() {
     unzip -oq "$work/terraform.zip" terraform -d "$work"
     rm "$work/terraform.zip"
   fi
-  terraform init -input=false -lockfile=readonly >/dev/null
+  terraform init -input=false -lockfile=readonly -reconfigure -backend-config="bucket=$bucket" >/dev/null
+}
+
+# The record of what exists, and the settings, live in private storage in the same AWS account.
+# CloudShell deletes its own files after 120 days, and removing the site by hand is slow.
+find_records() {
+  account=$(aws sts get-caller-identity --query Account --output text)
+  bucket="$NAME-records-$account"
+  aws s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$account" >/dev/null 2>&1 || return 1
+  for file in terraform.tfvars release.auto.tfvars; do
+    [ -f $file ] || aws s3 cp --only-show-errors "s3://$bucket/$file" $file 2>/dev/null || true
+  done
+}
+
+need_site() {
+  find_records && [ -f terraform.tfvars ] || { echo "There is no Railpass site in this AWS account."; exit 1; }
 }
 
 settings() {
-  local account email
-  account=$(aws sts get-caller-identity --query Account --output text)
+  local email
+  if ! find_records; then
+    # New buckets are private and encrypted. Versions keep a damaged record recoverable.
+    aws s3api create-bucket --bucket "$bucket" --create-bucket-configuration "LocationConstraint=$REGION" >/dev/null
+    aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+  fi
   if [ ! -f terraform.tfvars ]; then
     read -rp "Email address for spending alerts: " email
     [[ $email =~ ^[^@\ \"]+@[^@\ \"]+\.[^@\ \"]+$ ]] || { echo "That is not an email address."; exit 1; }
@@ -45,6 +67,7 @@ public_site        = true
 EOF
     echo "Saved the smallest public setup in terraform.tfvars."
   fi
+  aws s3 cp --only-show-errors terraform.tfvars "s3://$bucket/terraform.tfvars"
 }
 
 build() {
@@ -120,7 +143,9 @@ case "${1:-}" in
     build "$release"
     # Saved so that a later `terraform apply` keeps this release running.
     echo "release = \"$release\"" >release.auto.tfvars
+    aws s3 cp --only-show-errors release.auto.tfvars "s3://$bucket/release.auto.tfvars"
     echo "Read the plan, then type yes. Charges to your credits start here."
+    echo "Then press Enter now and then. CloudShell closes after 20 minutes without a key press."
     terraform apply
     wait_for_release
     echo "Loading the Indian timetable"
@@ -129,14 +154,18 @@ case "${1:-}" in
     ;;
   admin)
     [[ ${2:-} =~ ^[^@\ \"\\]+@[^@\ \"\\]+$ && ${3:-} =~ ^[0-9a-f-]{36}$ ]] || { echo "Usage: railpass.sh admin EMAIL ACCOUNT_ID"; exit 1; }
+    need_site
     prepare
     run_task admin --overrides "{\"containerOverrides\":[{\"name\":\"app\",\"command\":[\"grant-admin\",\"$2\",\"$3\"]}]}"
     echo "$2 is an administrator."
     ;;
   down)
+    need_site
     prepare
     echo "This deletes the site and all of its data. Type yes to continue."
-    terraform destroy
+    # CloudFront lets go of the network late, which can make the first attempt fail.
+    terraform destroy || { echo "Not everything is removed yet, so charges continue. Wait ten minutes and run this again."; exit 1; }
+    echo "The site is removed. A private bucket named $bucket keeps your settings, for less than a cent a month."
     ;;
   *)
     sed -n '3,5s/^#   //p' "$0"
