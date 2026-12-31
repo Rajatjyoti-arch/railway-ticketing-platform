@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { rupees } from "./format";
 import { Problem } from "./state";
+import { ProgressButton } from "./ui/progress";
 
 // Stripe requires its script to come from its own address. Keep this on the same
 // release train as API_VERSION in crates/api/src/stripe.rs.
@@ -71,7 +72,7 @@ export function CardForm({ publishableKey, secret, amount, onApproved }: {
     <div ref={place} className="card-field" />
     <Problem error={error} />
     {state === "failed" ? <button type="button" onClick={() => setAttempt(n => n + 1)}>Load card form again</button>
-      : <button className="primary" disabled={state !== "ready"}>Pay {rupees(amount)}</button>}
+      : <ProgressButton busy={state === "sending"} note="Checking your card" disabled={state !== "ready"}>Pay {rupees(amount)}</ProgressButton>}
     <p className="hint">Your card is charged only if your seats are still held. Card details go directly to Stripe.</p>
   </form>;
 }

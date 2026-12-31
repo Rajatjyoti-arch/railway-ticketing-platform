@@ -93,7 +93,8 @@ async function main() {
       await letter.screenshot({ path: `${shots}/letter.png`, fullPage: true });
       await letter.close();
     }
-    await button("Sign out Asha Rao").click();
+    await button("Asha, account menu").click();
+    await button("Sign out").click();
     await page.getByRole("link", { name: "Sign in", exact: true }).click();
     await page.getByRole("link", { name: "Forgot your password?" }).click();
     await heading("Reset your password");

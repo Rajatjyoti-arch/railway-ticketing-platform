@@ -5,7 +5,7 @@ ephemeral "random_password" "database" {
 
 resource "aws_secretsmanager_secret" "database" {
   name                    = "${local.name}/database-password"
-  recovery_window_in_days = 7
+  recovery_window_in_days = var.keep_data ? 7 : 0
 }
 
 resource "aws_secretsmanager_secret_version" "database" {
@@ -52,10 +52,10 @@ resource "aws_db_instance" "main" {
   vpc_security_group_ids     = [aws_security_group.database.id]
   publicly_accessible        = false
   multi_az                   = var.database_standby
-  backup_retention_period    = 7
+  backup_retention_period    = var.backup_days
   copy_tags_to_snapshot      = true
   auto_minor_version_upgrade = true
-  deletion_protection        = true
-  skip_final_snapshot        = false
+  deletion_protection        = var.keep_data
+  skip_final_snapshot        = !var.keep_data
   final_snapshot_identifier  = "${local.name}-final"
 }

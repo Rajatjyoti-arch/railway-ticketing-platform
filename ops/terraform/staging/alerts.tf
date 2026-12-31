@@ -5,6 +5,11 @@ resource "aws_budgets_budget" "monthly" {
   limit_amount = tostring(var.monthly_budget_usd)
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
+  # Count what the site costs before credits. Otherwise a free account sees 0 until its credits are gone.
+  cost_types {
+    include_credit = false
+    include_refund = false
+  }
   dynamic "notification" {
     for_each = { half = [50, "ACTUAL"], most = [80, "ACTUAL"], all = [100, "ACTUAL"], forecast = [100, "FORECASTED"] }
     content {

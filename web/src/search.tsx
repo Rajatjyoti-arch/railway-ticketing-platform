@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota, type Station } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
 import { NetworkMap, StationField } from "./stations";
-import { Bones } from "./pages";
 import popular from "./popular.json";
 import { Film } from "./film";
 import { Scene } from "./scene";
@@ -10,6 +9,12 @@ import bridge1 from "./pictures/bridge-1344.avif";
 import bridge2 from "./pictures/bridge-1920.avif";
 import window1 from "./pictures/window-1344.avif";
 import window2 from "./pictures/window-1920.avif";
+import { useGlide } from "./ui/glide";
+import { useSaved } from "./saved";
+import { Handoff } from "./ui/handoff";
+import { Heart } from "./ui/heart";
+import { still } from "./ui/motion";
+import { Roll } from "./ui/roll";
 import { go, Link, Problem, useAction, useHead, usePath, useSite } from "./state";
 
 export interface Choice { journey: Journey; class: ClassCode; quota: Quota; passengers: number; seats: Availability; from: string; to: string }
@@ -19,7 +24,6 @@ export const choice = {
 };
 type Row = { journey: Journey; seats: Availability | null };
 const DAY = 86400000;
-const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** A readable address for one route, which people can share and search engines can list. */
 const slug = (name: string, code: string) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${code.toLowerCase()}`;
 const ends = (path: string) => /^\/trains\/(?:[a-z0-9-]+-)?([a-z0-9]+)\/(?:[a-z0-9-]+-)?([a-z0-9]+)$/.exec(path)?.slice(1).map(code => code.toUpperCase());
@@ -31,7 +35,8 @@ export const isNowhere = (path: string, stations: Station[]) => {
 export const isSearch = (path: string) => path === "/" || path === "/search" || ends(path) !== undefined;
 
 export function Search() {
-  const { stations, config, ready } = useSite();
+  const { stations, config, ready, profile } = useSite();
+  const { routes: saved, save } = useSaved(profile?.account_id);
   const path = usePath(), [page, asks] = path.split("?") as [string, string?];
   const query = new URLSearchParams(asks), route = ends(page);
   if (route) { query.set("from", route[0]!); query.set("to", route[1]!); }
@@ -61,8 +66,10 @@ export function Search() {
   const rows = found?.asking === asking ? found.rows : null;
   const [error, setError] = useState<ApiError | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(0);
   useEffect(() => {
     setFound(null);
+    setChecking(0);
     if (!from || !to || same) return;
     // A slow answer for an earlier search must never replace a newer one.
     let current = true;
@@ -80,7 +87,7 @@ export function Search() {
       open.sort((a, b) => a.departure_at!.localeCompare(b.departure_at!));
       const checked = await inTurn(open, async journey => ({
         journey, seats: await availability(journey, travelClass, quota).catch(() => null),
-      }));
+      }), done => { if (current) setChecking(done); });
       if (current) setFound({ asking, rows: checked });
     })().catch((cause: ApiError) => { if (current) setError(cause); });
     return () => { current = false; };
@@ -91,6 +98,8 @@ export function Search() {
   })}`, true, !film);
   const station = (value: string) => stations.find(s => s.code === value)?.name ?? value;
 
+  const [swaps, setSwaps] = useState(0);
+  const quotaSwitch = useGlide<HTMLDivElement>("label:has(:checked)", true);
   const panel = useRef<HTMLDivElement>(null), results = useRef<HTMLHeadingElement>(null);
   const reveal = () => {
     if (film) update({});
@@ -119,8 +128,8 @@ export function Search() {
         {film ? <h2>Where to?</h2> : <h1>{title}</h1>}
         <div className="glass-names">
           <StationField label="From" stations={stations} value={from} invalid={same} onChange={value => update({ from: value })} />
-          <button type="button" className="swap" onClick={() => update({ from: to, to: from })} aria-label="Swap stations">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
+          <button type="button" className="swap" onClick={() => { setSwaps(n => n + 1); update({ from: to, to: from }); }} aria-label="Swap stations">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style={{ rotate: `${swaps * 180}deg` }}><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4 4-4-4 4-4" /></svg>
           </button>
           <StationField label="To" stations={stations} value={to} invalid={same} onChange={value => update({ to: value })} />
         </div>
@@ -138,13 +147,13 @@ export function Search() {
               {Array.from({ length: most }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </label>
-          <fieldset><legend>Quota</legend><div className="switch">
+          <fieldset><legend>Quota</legend><div className="switch" ref={quotaSwitch}>
             {(["GENERAL", "TATKAL"] as const).map(value => <label key={value}>
               <input type="radio" name="quota" checked={quota === value} onChange={() => update({ quota: value })} /><span>{quotas[value]}</span>
             </label>)}</div>
           </fieldset>
         </div>
-        <button className="primary">Show trains</button>
+        <button className="primary fills" data-busy={(!rows && !error && !same) || undefined} style={{ "--done": checking } as CSSProperties}><span>Show trains</span></button>
       </form></search>
       </div>
     </div>
@@ -152,22 +161,25 @@ export function Search() {
     <section className="page" aria-label="Trains">
       {same ? <p className="empty">Choose two different stations to see trains.</p> : <>
         <div className="results-head">
-          <h2 ref={results} tabIndex={-1}>{ready && from ? `${station(from)} to ${station(to)}` : "Trains"}</h2>
+          <div className="results-name"><h2 ref={results} tabIndex={-1}>{ready && from ? `${station(from)} to ${station(to)}` : "Trains"}</h2>
+            {ready && from && <Heart key={from + to} on={saved.some(r => r[0] === from && r[1] === to)} name={`Save ${station(from)} to ${station(to)}`} onChange={on => save([from, to], on)} />}</div>
           <p role="status">{error ? "Trains could not be loaded" : !rows ? "Checking seats" : `${rows.length} ${rows.length === 1 ? "train" : "trains"} on ${day(`${date}T12:00:00+05:30`)}`}</p>
         </div>
         <Problem error={error}><button type="button" onClick={() => setAttempt(n => n + 1)}>Search again</button></Problem>
         {rows?.length === 0 && <p className="empty">No {classes[travelClass]} trains run on this date. Try another date or class.
           {config?.demo && " The demo timetable covers the next seven days."}</p>}
-        {!rows && !error && <Bones kind="trains" />}
-        {rows && rows.length > 0 && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
+        {!error && rows?.length !== 0 && <Handoff kind="trains" ready={rows !== null}>{rows && <Timetable rows={rows} date={date} travelClass={travelClass} quota={quota}
           passengers={passengers} from={from} to={to} onRetry={() => setAttempt(n => n + 1)}
-          onClass={value => update({ class: value })} />}
+          onClass={value => update({ class: value })} />}</Handoff>}
         {rows && !config?.demo && <Unreserved key={`${from}${to}${date}`} from={from} to={to} date={date} />}
       </>}
       {mapped && !same && <section className="map"><h2>Your route across India</h2>
         <Scene kind="network" show={{ stations, from, to }}
           label="India in 3D, drawn from its railway stations. Busier stations are taller, and a train runs your journey."
           instead={<NetworkMap stations={stations} from={from} to={to} />} /></section>}
+      {ready && saved.some(r => r.every(c => stations.some(s => s.code === c))) && <nav className="popular saved" aria-labelledby="saved"><h2 id="saved">Saved routes</h2>
+        <ul>{saved.filter(r => r.every(c => stations.some(s => s.code === c))).map(([a, b]) => <li key={a + b}><Link href={`/trains/${slug(station(a), a)}/${slug(station(b), b)}`}>{station(a)} to {station(b)}</Link></li>)}</ul>
+        <p className="hint">Kept on this device only.</p></nav>}
       {ready && <Popular known={code => stations.some(s => s.code === code)} />}
     </section>
   </>;
@@ -227,7 +239,7 @@ function Timetable({ rows, date, travelClass, quota, passengers, from, to, onRet
               {code} <b>{rupees(fare[quota] * passengers)}</b></button>)}</div>}
         </div>
         <div className="offer">
-          <p><b>{rupees(journey.fares[travelClass]![quota] * passengers)}</b><span>for {people(passengers)}</span></p>
+          <p><b><Roll>{rupees(journey.fares[travelClass]![quota] * passengers)}</Roll></b><span>for {people(passengers)}</span></p>
           {gone ? <p className="note">Departed</p> : noQuota ? <p className="note">No Tatkal quota on this train</p>
             : early ? <p className="note">Tatkal opens {day(opens)} at {time(opens)}</p>
             : !seats ? <><p className="note">Seats not checked</p><button type="button" onClick={onRetry} aria-label={`Check seats on ${name} again`}>Check again</button></>

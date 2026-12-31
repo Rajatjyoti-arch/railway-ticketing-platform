@@ -10,3 +10,6 @@ web/dist
 !ops
 ops/*
 !ops/certs
+!scripts
+scripts/*
+!scripts/import-timetable.py

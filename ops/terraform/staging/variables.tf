@@ -25,13 +25,23 @@ variable "monthly_budget_usd" {
   }
 }
 
-variable "image" {
-  description = "Image from the repository created here, pinned by digest. Leave empty on the first apply."
+variable "release" {
+  description = "Git commit to run, already built by the project in build.tf. Leave empty on the first apply."
   type        = string
   default     = ""
   validation {
-    condition     = var.image == "" || can(regex("@sha256:[a-f0-9]{64}$", var.image))
-    error_message = "Pin the image as repository@sha256:digest."
+    condition     = var.release == "" || can(regex("^[a-f0-9]{40}$", var.release))
+    error_message = "Give the full 40-character commit, not a branch or a short form."
+  }
+}
+
+variable "source_repository" {
+  description = "Public Git address that AWS builds the app from."
+  type        = string
+  default     = "https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git"
+  validation {
+    condition     = can(regex("^https://[A-Za-z0-9./_-]+$", var.source_repository))
+    error_message = "Use a public https address without a password."
   }
 }
 
@@ -43,6 +53,12 @@ variable "allowed_ips" {
     condition     = alltrue([for ip in var.allowed_ips : can(cidrhost("${ip}/32", 0)) || can(cidrhost("${ip}/128", 0))])
     error_message = "List single IPv4 or IPv6 addresses, without a network size."
   }
+}
+
+variable "public_site" {
+  description = "Let anyone open the site, for a demonstration. Test money only."
+  type        = bool
+  default     = false
 }
 
 variable "stripe_enabled" {
@@ -72,4 +88,20 @@ variable "database_standby" {
   description = "Keep a second database in another zone that takes over by itself. Doubles the database cost."
   type        = bool
   default     = true
+}
+
+variable "keep_data" {
+  description = "Protect the database and passwords from removal. Turn off for a demonstration that is removed and created again."
+  type        = bool
+  default     = true
+}
+
+variable "backup_days" {
+  description = "Days of automatic database backups. A free account may allow only 1."
+  type        = number
+  default     = 7
+  validation {
+    condition     = contains(range(1, 36), var.backup_days)
+    error_message = "Keep between 1 and 35 days of backups."
+  }
 }

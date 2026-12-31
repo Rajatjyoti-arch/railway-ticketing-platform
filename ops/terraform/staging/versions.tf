@@ -5,7 +5,13 @@ terraform {
     aws    = { source = "hashicorp/aws", version = "~> 6.75" }
     random = { source = "hashicorp/random", version = "~> 3.7" }
   }
-  # Add a remote backend with locking before more than one person deploys.
+  # railpass.sh names the bucket. The lock stops two deployments from working at once.
+  backend "s3" {
+    key          = "terraform.tfstate"
+    region       = "ap-south-1"
+    encrypt      = true
+    use_lockfile = true
+  }
 }
 
 provider "aws" {

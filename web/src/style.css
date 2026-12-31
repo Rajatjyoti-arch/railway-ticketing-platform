@@ -61,10 +61,10 @@ form label.check { display: flex; align-items: center; gap: .6rem; }
 .site.dark :is(a, button) { color: #f5f5f7; }
 .site.dark :focus-visible { outline-color: #fff; }
 .brand { font-size: 1.2rem; font-weight: 650; letter-spacing: -.02em; padding: .6rem 0; }
-.site nav { display: flex; flex-wrap: wrap; column-gap: clamp(.9rem, 2.4vw, 1.8rem); }
-.site nav a, .site nav button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; font: 400 .93rem/1 var(--text); background: none; border-radius: 6px; opacity: .92; }
-.site nav :is(a, button):hover { text-decoration: underline; text-underline-offset: .35em; }
-.site nav [aria-current] { font-weight: 650; opacity: 1; }
+.site nav { display: flex; flex-wrap: wrap; column-gap: clamp(0rem, 1vw, .6rem); margin-right: clamp(-.9rem, -1.2vw, -.45rem); }
+.site nav a, .site nav button { display: inline-flex; align-items: center; min-height: 2.2rem; margin: .275rem 0; padding: 0 clamp(.45rem, 1.2vw, .9rem); font: 400 .93rem/1 var(--text); background: none; border-radius: 6px; opacity: .92; }
+.site nav :is(a, button):hover { opacity: .7; }
+.site nav [aria-current] { font-weight: 600; opacity: 1; }
 .offline { position: relative; z-index: 4; background: var(--wait-soft); color: var(--wait); padding: .7rem var(--side); max-width: none; font-weight: 500; text-align: center; }
 .site-foot { padding: 1.5rem var(--side) 2.5rem; color: var(--soft); font-size: .85rem; border-top: 1px solid var(--line); }
 .site-foot p { max-width: 74rem; margin: auto; }
@@ -172,7 +172,7 @@ form > div:empty { margin-bottom: -1.1rem; }
 .panel, .page > form, .split form, .page section > form, .summary, .ticket, .timetable, .trips li, .scroll { background: var(--paper); border-radius: var(--round); }
 .panel, .page > form, .split form, .page section > form { padding: clamp(1.2rem, 3vw, 1.9rem); }
 .problem { display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.25rem; background: var(--stop-soft); color: #8d140e; border-radius: 1rem; }
-.problem > button, .problem .actions button:not(.danger) { background: var(--paper); }
+.problem > button, .problem .actions button:not(.danger, .quiet) { background: var(--paper); }
 .notice { max-width: none; display: grid; gap: .75rem; justify-items: start; padding: 1rem 1.25rem; background: var(--wait-soft); color: #6b3700; border-radius: 1rem; }
 .notice button { background: var(--paper); }
 .empty { padding: 2.5rem 1rem; display: grid; gap: 1.1rem; justify-items: center; text-align: center; font-size: 1.15rem; color: var(--soft); max-width: none; }
@@ -268,7 +268,7 @@ dt { color: var(--soft); } dd { text-align: right; }
 .total dd { font-size: 1.45rem; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
 .countdown { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .countdown b { font-size: 1.4rem; font-weight: 650; }
-.ticket { overflow: hidden; }
+.ticket { position: relative; overflow: hidden; }
 .ticket header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 1rem; margin: -1.6rem -1.6rem 0; padding: 1.5rem 1.6rem; background: linear-gradient(120deg, #0a2a5e, #0a56b8); color: #fff; }
 .ticket table { position: relative; }
 .ticket dl { position: relative; border-top: 2px dashed var(--line); padding-top: 1.35rem; }
@@ -321,6 +321,8 @@ tbody th { font-weight: 600; } th small { color: var(--soft); font-weight: 400; 
   .trip > div > .ticket ~ * { order: 2; } .trip > .coach { order: 1; position: static; }
 }
 @media (max-width: 38rem) {
+  .site { column-gap: .4rem; }
+  .site nav a, .site nav button { padding: 0 .45rem; font-size: .9rem; }
   .film-title p { max-width: 20rem; }
   .glass { border-radius: 1.5rem; gap: 1rem; }
   .glass-names { grid-template-columns: minmax(0, 1fr); gap: .6rem; }

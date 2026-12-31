@@ -1,0 +1,177 @@
+/* Movement that answers a touch. Everything here stops for people who ask for less motion: see the end of style.css. */
+:root {
+  /* A spring that settles quickly, and a loose one for playful moments. */
+  --spring: linear(0, .143, .428, .706, .911, 1.03, 1.078, 1.081, 1.061, 1.037, 1.016, 1.002, .995, .993, .994, .996, .998, .999, 1);
+  --elastic: linear(0, .187, .592, .999, 1.265, 1.346, 1.278, 1.137, .997, .907, .88, .905, .954, 1.002, 1.033, 1.041, 1.033, 1.015, .999, .988, .986, .989, .995, 1.001, 1.004, 1.002, 1);
+}
+
+/* Gliding tab */
+[data-glide] { position: relative; }
+[data-glide]::before { content: ""; position: absolute; left: 0; top: 0; width: var(--glide-w); height: var(--glide-h); translate: var(--glide-x) var(--glide-y); border-radius: 99px; }
+[data-moves]::before { transition: translate .55s var(--spring), width .55s var(--spring); }
+.site nav[data-glide]::before { background: rgb(0 0 0 / .07); }
+.site.dark nav[data-glide]::before { background: rgb(255 255 255 / .16); }
+.switch[data-glide]::before { background: var(--ink); border-radius: .75rem; }
+.switch[data-glide] label:has(:checked) { background: none; }
+.switch span { position: relative; }
+.switch input { z-index: 1; }
+.switch label:active span { scale: .94; }
+.switch span { transition: color .25s, scale .2s; }
+
+/* Hold to delete: the button fills while it is held, and empties faster when let go */
+.hold { position: relative; overflow: hidden; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.hold::before { content: ""; position: absolute; inset: 0; background: #7d0f0a; transform-origin: 0 50%; scale: 0 1; transition: scale .25s ease-out; }
+.hold[data-holding]::before { scale: 1 1; transition: scale .9s linear; }
+.hold[data-holding] { scale: .96; }
+.hold span { position: relative; }
+
+/* Menu from the button: the panel starts at exactly the button's size and place */
+.menu { position: relative; }
+.site .menu > button { position: relative; z-index: 2; gap: .35rem; max-width: 11rem; }
+.menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.menu > button svg { flex: none; width: .75rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: rotate .35s var(--spring); }
+.menu[data-open] > button svg { rotate: -180deg; }
+.site .menu[data-open] > button { color: var(--ink); opacity: 1; }
+/* The shadow sits outside, because the panel's own edge is cut to shape. */
+.menu-shade { position: absolute; z-index: 1; right: 0; top: .275rem; filter: drop-shadow(0 12px 28px rgb(0 0 0 / .28)); pointer-events: none; }
+.menu-panel { width: 16rem; max-width: calc(100vw - 2 * var(--side)); padding: 2.6rem .5rem .5rem; display: grid; background: #fff; border-radius: 1.1rem; visibility: hidden; opacity: 0;
+  clip-path: inset(0 0 calc(100% - var(--h)) calc(100% - var(--w)) round 1.1rem); transition: clip-path .26s ease-in, opacity .12s .16s, visibility 0s .28s; }
+[data-open] > .menu-shade { pointer-events: auto; }
+[data-open] > .menu-shade > .menu-panel { visibility: visible; opacity: 1; clip-path: inset(0 0 0 0 round 1.1rem); transition: clip-path .5s var(--spring), opacity .08s; }
+.menu-panel p { display: grid; padding: 0 .9rem .7rem; margin-bottom: .4rem; border-bottom: 1px solid var(--fill); color: var(--ink); }
+.menu-panel p span { color: var(--soft); font-size: .88rem; overflow-wrap: anywhere; }
+.site nav .menu-panel :is(a, button) { margin: 0; padding: 0 .9rem; min-height: 2.75rem; border-radius: .7rem; color: var(--ink); font-size: 1rem; text-align: left; justify-content: start; }
+.site nav .menu-panel :is(a, button):hover { background: var(--ground); opacity: 1; }
+.site.dark .menu-panel :focus-visible { outline-color: var(--key); }
+@media print { .menu-shade { display: none; } }
+
+/* Skeleton handoff: each grey row dissolves as the real one takes its place */
+.handoff { position: relative; display: grid; gap: inherit; }
+.handoff:empty { display: none; }
+.handed { position: absolute; inset: 0 0 auto; z-index: 1; pointer-events: none; }
+.handed .bones { background: none; }
+.handed .bones > *, .handed .bones i { animation: hand-over .42s ease-in both; }
+.handed .bones i { background: #e6e6eb; }
+/* The outline keeps the room that the clock above the trains will take. */
+@media (min-width: 58.01rem) { .bones.trains { padding-top: 2.85rem; } .bone-row { min-height: 12rem; } .bone-row:first-child { border-top: 1px solid var(--fill); } }
+.handed .bones > :nth-child(2) { animation-delay: .09s; }
+.handed .bones > :nth-child(3) { animation-delay: .18s; }
+[data-leaving] li { animation: take-over .5s ease-out both; }
+[data-leaving] li:nth-child(2) { animation-delay: .09s; }
+[data-leaving] li:nth-child(3) { animation-delay: .18s; }
+[data-leaving] li:nth-child(n+4) { animation-delay: .26s; }
+@keyframes hand-over { to { opacity: 0; filter: blur(6px); } }
+@keyframes take-over { from { opacity: 0; filter: blur(5px); } }
+
+/* Button to progress: the button flattens into a line that fills while the server works */
+.to-progress { position: relative; display: inline-grid; align-items: center; justify-self: start; min-height: 2.9rem; }
+form > .to-progress { width: auto; }
+.to-progress button { position: relative; overflow: hidden; transition: min-height .45s var(--spring), padding .3s, background .3s, translate .45s var(--spring); }
+.to-progress button span { transition: opacity .12s; }
+.to-progress button::before { content: ""; position: absolute; inset: 0; border-radius: 99px; background: var(--key); transform-origin: 0 50%; scale: 0 1; opacity: 0; }
+.to-progress-note { position: absolute; left: 0; bottom: 0; font-size: .95rem; font-weight: 500; line-height: 1.4; white-space: nowrap; pointer-events: none; }
+[data-busy].to-progress { min-width: 12rem; }
+[data-busy] > button:disabled { opacity: 1; min-height: .5rem; height: .5rem; padding-block: 0; background: #cfd9e6; translate: 0 -.85rem; }
+[data-busy] > button:disabled span { opacity: 0; }
+/* It slows down as it fills and never claims to have finished. The next page says that. */
+[data-busy] > button:disabled::before { scale: .94 1; opacity: 1; transition: scale 9s cubic-bezier(.08, .72, .18, 1); }
+
+/* The search button knows how many trains it has checked, so its line is exact */
+.fills { position: relative; overflow: hidden; }
+.fills span { position: relative; }
+.fills::before { content: ""; position: absolute; inset: auto 0 0; height: .3rem; background: #fff; transform-origin: 0 50%; scale: var(--done) 1; opacity: 0; transition: opacity .3s, scale .25s ease-out; }
+/* A quick answer needs no progress line. */
+.fills[data-busy]::before { opacity: .85; transition: opacity .2s .25s, scale .25s ease-out; }
+
+/* Search unroll: the station list rolls out of its field, and the trip search out of its button */
+.station ul:not([hidden]) { animation: unroll .34s cubic-bezier(.2, .9, .3, 1); }
+.station ul:not([hidden]) li { animation: unroll-row .3s ease-out backwards; }
+.station li:nth-child(2) { animation-delay: .03s !important; } .station li:nth-child(3) { animation-delay: .06s !important; } .station li:nth-child(n+4) { animation-delay: .09s !important; }
+/* Room below for the shadow, which the cut would otherwise hide at the end. */
+@keyframes unroll { from { clip-path: inset(0 0 100% 0 round 1rem); } to { clip-path: inset(0 0 0 0 round 1rem); } }
+@keyframes unroll-row { from { translate: 0 -.7rem; } }
+.title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: .75rem; min-height: 3.6rem; }
+.unroll { position: relative; display: block; width: 2.9rem; height: 2.9rem; transition: width .5s var(--spring); }
+.unroll[data-open] { width: min(20rem, 100%); }
+.unroll input { position: absolute; inset: 0; height: 100%; min-height: 0; padding: 0 1.1rem 0 3rem; border-color: transparent; border-radius: 99px; opacity: 0; transition: opacity .2s, border-color .2s; }
+.unroll[data-open] input { opacity: 1; border-color: #86868b; }
+.unroll button { position: absolute; z-index: 1; left: 0; top: 0; width: 2.9rem; height: 2.9rem; min-height: 0; padding: .8rem; background: var(--paper); }
+.unroll[data-open] button { background: none; }
+.unroll svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.unroll svg > * { transition: opacity .2s, rotate .35s var(--spring), scale .3s; transform-origin: 50% 50%; }
+.unroll .cross, .unroll[data-open] svg > :not(.cross) { opacity: 0; scale: .5; }
+.unroll[data-open] .cross { opacity: 1; scale: 1; rotate: 90deg; }
+
+/* Drag tilt: lean the ticket with a finger or mouse; light moves across it, and it springs back */
+.ticket { touch-action: pan-y; transform: perspective(60rem) rotateX(calc(var(--turn-y, 0) * -11deg)) rotateY(calc(var(--turn-x, 0) * 14deg)); transition: transform .9s var(--elastic); }
+.ticket header { cursor: grab; }
+.ticket[data-turning] { transition: none; cursor: grabbing; -webkit-user-select: none; user-select: none; box-shadow: 0 30px 60px -25px rgb(0 0 0 / .4); }
+.ticket[data-turning] header { cursor: grabbing; }
+.ticket::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(28rem 20rem at calc(50% + var(--turn-x, 0) * 45%) calc(20% + var(--turn-y, 0) * 60%), rgb(255 255 255 / .38), transparent 70%); transition: opacity .4s; }
+.ticket[data-turning]::after { opacity: 1; }
+@media print { .ticket { transform: none; } }
+
+/* Elastic pull: the page stretches under the finger, and a coupling between two rails closes as it goes */
+.tools { display: flex; gap: .6rem; flex: 0 1 auto; max-width: 100%; }
+.title-row .tools:has([data-open]) { flex: 1 1 15rem; justify-content: end; }
+.round { width: 2.9rem; height: 2.9rem; min-height: 0; padding: .8rem; background: var(--paper); flex: none; }
+.round svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: rotate .8s var(--spring); }
+.pulls { position: relative; }
+.pulls > :not(.pull-sign) { translate: 0 var(--pull, 0); }
+.pulls[data-pull="home"] > :not(.pull-sign), .pulls[data-pull="busy"] > :not(.pull-sign) { transition: translate .7s var(--elastic); }
+.pull-sign { position: absolute; inset: 1rem 0 auto; display: grid; justify-items: center; gap: .5rem; font-size: .92rem; color: var(--soft); opacity: 0; pointer-events: none; }
+.pulls[data-pull] .pull-sign { opacity: calc(var(--pulled, 0) * 1.4 - .3); }
+.pull-sign span { grid-area: 2 / 1; opacity: 0; transition: opacity .15s; }
+[data-pull="more"] .more, [data-pull="ready"] .ready, [data-pull="busy"] .busy { opacity: 1; }
+.pull-sign i { width: 7rem; height: .4rem; border-radius: 99px; background: linear-gradient(var(--key), var(--key)) 0 / calc(var(--pulled, 0) * 50%) 100% no-repeat, linear-gradient(var(--key), var(--key)) 100% / calc(var(--pulled, 0) * 50%) 100% no-repeat, var(--line); }
+[data-pull="ready"] i, [data-pull="busy"] i { background: var(--key); }
+[data-pull="busy"] i { animation: coupling .7s ease-in-out infinite alternate; }
+@keyframes coupling { to { scale: .45 1; } }
+
+/* Elastic heart */
+.results-name { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.heart { position: relative; flex: none; width: 2.9rem; height: 2.9rem; min-height: 0; padding: .65rem; background: none; }
+.heart:hover { background: var(--fill); }
+.heart svg { display: block; overflow: visible; fill: transparent; stroke: #6a6a6f; stroke-width: 1.9; stroke-linejoin: round; transition: fill .15s, stroke .15s; }
+.heart[aria-pressed="true"] svg { fill: #e3173e; stroke: #e3173e; }
+.heart:active svg { scale: .78; }
+.heart[data-pressed][aria-pressed="true"] svg { animation: beat .85s var(--elastic); }
+.heart[data-pressed][aria-pressed="false"] svg { animation: breathe .4s ease-out; }
+@keyframes beat { from { scale: .45 .6; } }
+@keyframes breathe { 40% { scale: 1.12 .82; } }
+/* Six drops fly out once. */
+.heart::before { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; opacity: 0; box-shadow: 0 -24px #e3173e, 21px -12px #ff8fa3, 21px 12px #e3173e, 0 24px #ff8fa3, -21px 12px #e3173e, -21px -12px #ff8fa3; }
+.heart[data-pressed][aria-pressed="true"]::before { animation: drops .6s ease-out; }
+@keyframes drops { from { scale: .2; opacity: 1; } 60% { opacity: 1; } to { scale: 1.25; opacity: 0; } }
+.saved li { animation: join .5s var(--spring); }
+@keyframes join { from { scale: .7; opacity: 0; } }
+
+/* The swap arrows turn half a circle each time, and a station that cannot be used shakes its head */
+.swap svg { transition: rotate .6s var(--spring); }
+.station:has([aria-invalid="true"]) { animation: refuse .42s ease-in-out; }
+@keyframes refuse { 20% { translate: -7px; } 45% { translate: 6px; } 70% { translate: -4px; } 88% { translate: 2px; } }
+
+/* Copy, then a tick */
+.copy { width: 2.2rem; height: 2.2rem; min-height: 0; padding: .5rem; margin-left: .4rem; background: rgb(255 255 255 / .16); vertical-align: .22rem; }
+.copy:hover { background: rgb(255 255 255 / .28); }
+.copy:focus-visible { outline-color: #fff; }
+.copy svg { display: block; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sheets { transition: opacity .15s; }
+.tick { stroke-width: 2.8; stroke-dasharray: 1 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset .35s ease-out, opacity .1s; }
+.copy[data-state="done"] .sheets { opacity: 0; }
+.copy[data-state="done"] .tick { stroke-dashoffset: 0; opacity: 1; }
+.copy[data-state="failed"] { animation: refuse .42s ease-in-out; }
+/* A booking that went through draws its own mark once */
+.booked { width: .82em; margin-left: .3em; vertical-align: -.08em; fill: none; stroke: #12823f; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.booked > * { stroke-dasharray: 1 1; animation: draw .55s ease-out backwards; }
+.booked path { animation: draw .35s .45s ease-out backwards; }
+@keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } }
+
+/* Rolling figures: a fare turns over when the number of passengers changes */
+.offer .roll, .offer .roll span { color: inherit; font-size: inherit; }
+.roll i { position: relative; display: inline-block; font-style: normal; font-variant-numeric: tabular-nums; }
+.rolls { clip-path: inset(0); }
+.rolls em { position: relative; display: inline-block; font-style: normal; animation: roll-in .55s var(--spring); }
+.rolls em::before { content: attr(data-old); position: absolute; inset: 0; translate: 0 -100%; }
+@keyframes roll-in { from { translate: 0 100%; } }
+@media (max-width: 38rem) { .results-head .heart { margin-right: -.6rem; } }
