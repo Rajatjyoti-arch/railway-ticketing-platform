@@ -135,7 +135,8 @@ jobs:
             terraform -chdir=$root test
           done
           node ops/terraform/staging/gate.test.cjs
-          shellcheck ops/terraform/staging/railpass.sh
+          shellcheck ops/terraform/staging/*.sh
+          bash ops/terraform/staging/railpass.test.sh
   # Builds the images as AWS does, then starts them the way ECS would.
   images:
     runs-on: ubuntu-latest

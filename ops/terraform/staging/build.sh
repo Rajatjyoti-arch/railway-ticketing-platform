@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Runs inside the AWS build machine. build.tf supplies the variables.
 set -euo pipefail
 [[ $RELEASE =~ ^[a-f0-9]{40}$ ]] || { echo "RELEASE must be a full commit"; exit 1; }

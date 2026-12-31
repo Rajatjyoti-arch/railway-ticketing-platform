@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Runs railpass.sh against imitations of `aws` and `terraform`. No account is contacted.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+box=$(mktemp -d)
+trap 'rm -rf "$box"' EXIT
+mkdir -p "$box/bin" "$box/site"
+export LOG="$box/calls" TMPDIR="$box/tmp" PATH="$box/bin:$PATH"
+mkdir -p "$TMPDIR"
+
+cat >"$box/bin/terraform" <<'STUB'
+#!/usr/bin/env bash
+echo "terraform $*" >>"$LOG"
+case "$1" in
+  version) echo "Terraform v1.17.3" ;;
+  output) echo "test-$3" ;;
+esac
+STUB
+# Each test says what AWS answers by setting a variable.
+cat >"$box/bin/aws" <<'STUB'
+#!/usr/bin/env bash
+echo "aws $*" >>"$LOG"
+case "$1 $2" in
+  "sts get-caller-identity") echo 123456789012 ;;
+  "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
+  "codebuild start-build") echo build:1 ;;
+  "codebuild batch-get-builds") echo "${BUILD:-SUCCEEDED}" ;;
+  "ecs run-task") echo "arn:aws:ecs:task/1" ;;
+  "ecs describe-tasks") echo "${EXIT_CODE:-0}" ;;
+esac
+STUB
+chmod +x "$box"/bin/*
+
+# A fresh copy for each test, inside a repository of its own as the script reads the commit.
+fresh() {
+  rm -rf "$box/site"
+  mkdir "$box/site"
+  cp "$here/railpass.sh" "$box/site/"
+  git -C "$box/site" init -q
+  git -C "$box/site" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m test
+  : >"$LOG"
+}
+fail() { echo "FAILED: $1"; echo "--- output"; cat "$box/out"; echo "--- calls"; cat "$LOG"; exit 1; }
+# try EXPECTED_STATUS ARGUMENTS...   (answers come from ANSWERS)
+try() {
+  local expected=$1 status=0
+  shift
+  printf '%s' "${ANSWERS:-}" | bash "$box/site/railpass.sh" "$@" >"$box/out" 2>&1 || status=$?
+  [ "$status" = "$expected" ] || fail "expected status $expected, got $status"
+}
+called() { grep -qF -- "$1" "$LOG" || fail "should have run: $1"; }
+never() { ! grep -qF -- "$1" "$LOG" || fail "should not have run: $1"; }
+says() { grep -qF -- "$1" "$box/out" || fail "should have said: $1"; }
+
+fresh
+ANSWERS=$'owner@example.com\n' try 0 up
+says "Ready: test-site"
+called "terraform apply -input=false -auto-approve -target=aws_budgets_budget.monthly"
+called "railpass-staging-timetable"
+never "codebuild start-build"
+grep -qx 'keep_data          = false' "$box/site/terraform.tfvars" || fail "the first setup must be removable"
+grep -qE '^release = "[a-f0-9]{40}"$' "$box/site/release.auto.tfvars" || fail "the release must be saved"
+echo "A first deployment passed."
+
+fresh
+ANSWERS=$'not an address\n' try 1 up
+never "terraform apply"
+echo "A wrong email address stops before anything is created."
+
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing BUILD=FAILED try 1 up
+says "The build ended as FAILED"
+[ "$(grep -c '^terraform apply' "$LOG")" = 1 ] || fail "a failed build must not deploy"
+echo "A failed build does not deploy."
+
+fresh
+ANSWERS=$'owner@example.com\n' EXIT_CODE=1 try 1 up
+says "The timetable task failed"
+echo "A failed timetable is reported."
+
+fresh
+try 0 admin owner@example.com 0b0601a0-0000-4000-8000-000000000000
+called '"command":["grant-admin","owner@example.com","0b0601a0-0000-4000-8000-000000000000"]'
+fresh
+try 1 admin 'a"b@example.com' 0b0601a0-0000-4000-8000-000000000000
+never "ecs run-task"
+echo "Administrator access checks its input."
+
+fresh
+try 0 down
+called "terraform destroy"
+fresh
+try 1
+says "railpass.sh up"
+echo "Removal and help passed."
