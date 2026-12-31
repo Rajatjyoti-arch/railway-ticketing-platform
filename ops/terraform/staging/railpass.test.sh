@@ -25,7 +25,9 @@ case "$1 $2" in
   "sts get-caller-identity") echo 123456789012 ;;
   "s3api head-bucket") [ -d "$STORE" ] ;;
   "s3api create-bucket") mkdir "$STORE" ;;
+  "s3api list-objects-v2") [ "${STORAGE:-up}" != unlisted ] && ls "$STORE" ;;
   "s3 cp")
+    [[ ${STORAGE:-up} != unread || $4 != s3:* ]] || exit 1
     from=${4/#s3:*\//$STORE/} to=${5/#s3:*\//$STORE/}
     cp "$from" "$to" ;;
   "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
@@ -147,6 +149,24 @@ ANSWERS='' try 0 up
 never "create-bucket"
 grep -q 'owner@example.com' "$box/site/terraform.tfvars" || fail "the settings must come back"
 echo "A lost CloudShell gets its settings back."
+
+for trouble in unlisted unread; do
+  fresh keep-records
+  ANSWERS=$'owner@example.com\n' STORAGE=$trouble try 1 up
+  says "could not be read"
+  never "terraform"
+  [ ! -f "$box/site/terraform.tfvars" ] || fail "must not write default settings"
+done
+fresh keep-records
+try 0 up
+sed -i 's/public_site .*/public_site = false/' "$box/site/terraform.tfvars"
+try 0 up
+grep -q "public_site = false" "$STORE/terraform.tfvars" || fail "an edit made here must be saved"
+sed -i 's/= 60/= 40/' "$STORE/terraform.tfvars"
+try 1 up
+says "changed somewhere else"
+grep -q "= 40" "$STORE/terraform.tfvars" || fail "must not overwrite newer settings"
+echo "Saved settings are never guessed or overwritten."
 
 fresh keep-records
 try 0 admin owner@example.com 0b0601a0-0000-4000-8000-000000000000

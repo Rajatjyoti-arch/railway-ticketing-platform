@@ -36,10 +36,23 @@ find_records() {
   account=$(aws sts get-caller-identity --query Account --output text)
   bucket="$NAME-records-$account"
   aws s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$account" >/dev/null 2>&1 || return 1
-  for file in terraform.tfvars release.auto.tfvars; do
-    [ -f $file ] || aws s3 cp --only-show-errors "s3://$bucket/$file" $file 2>/dev/null || true
-  done
+  # Never guess when AWS does not answer. The defaults would open a private site to everyone.
+  records=$(aws s3api list-objects-v2 --bucket "$bucket" --query 'Contents[].Key' --output text) || unread
+  if has_record release.auto.tfvars; then fetch release.auto.tfvars release.auto.tfvars; fi
+  if has_record terraform.tfvars; then
+    fetch terraform.tfvars "$work/saved.tfvars"
+    # `last` is what this folder knew before, so an edit made here is told apart from one made elsewhere.
+    if [ -f terraform.tfvars ] && ! cmp -s "$work/saved.tfvars" terraform.tfvars && ! cmp -s "$work/saved.tfvars" .last.tfvars; then
+      echo "The settings were changed somewhere else. To use those, delete $PWD/terraform.tfvars and run this again."
+      exit 1
+    fi
+    [ -f terraform.tfvars ] || cp "$work/saved.tfvars" terraform.tfvars
+    cp "$work/saved.tfvars" .last.tfvars
+  fi
 }
+has_record() { [[ " ${records//[[:space:]]/ } " == *" $1 "* ]]; }
+fetch() { aws s3 cp --only-show-errors "s3://$bucket/$1" "$2" || unread; }
+unread() { echo "Your saved settings could not be read, so nothing was changed. Run this again in a minute."; exit 1; }
 
 need_site() {
   find_records && [ -f terraform.tfvars ] || { echo "There is no Railpass site in this AWS account."; exit 1; }
@@ -68,6 +81,7 @@ EOF
     echo "Saved the smallest public setup in terraform.tfvars."
   fi
   aws s3 cp --only-show-errors terraform.tfvars "s3://$bucket/terraform.tfvars"
+  cp terraform.tfvars .last.tfvars
 }
 
 build() {
