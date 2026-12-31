@@ -318,6 +318,17 @@ async function main() {
     await inspect(first, "saved");
     await heart.click();
     await saved.waitFor({ state: "detached" });
+    // A browser that refuses to store anything still keeps every route until the page closes.
+    await first.evaluate(() => { Storage.prototype.setItem = () => { throw new Error("full"); }; });
+    await heart.click();
+    await button(first, "Swap stations").click();
+    const back = button(first, "Save Howrah Junction to New Delhi");
+    await back.click();
+    await saved.getByRole("link", { name: "Howrah Junction to New Delhi" }).waitFor();
+    assert.equal(await saved.getByRole("link").count(), 2);
+    await first.reload();
+    await back.waitFor();
+    assert.equal(await saved.count(), 0);
     await first.getByRole("link", { name: "My trips", exact: true }).click();
     await first.getByText("Released").or(first.getByText("Cancelled")).first().waitFor();
     const all = await first.locator(".trips li").count();
