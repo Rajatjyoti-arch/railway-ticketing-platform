@@ -204,3 +204,11 @@ run "keeps_only_public_answers_at_the_edge" {
     error_message = "Cache only the station list and site files, always behind the visitor gate."
   }
 }
+
+run "warns_about_spending_that_credits_still_cover" {
+  command = plan
+  assert {
+    condition     = !one(aws_budgets_budget.monthly.cost_types).include_credit
+    error_message = "A budget that subtracts credits stays silent on a free account until they run out."
+  }
+}

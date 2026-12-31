@@ -46,7 +46,7 @@ The demonstration size costs about $50–56. The site then stops when the app or
 
 Logs ($0.67 per GB), CloudFront traffic, extra backup storage and image storage are small for a test site but not zero. Sources: AWS price lists for [Fargate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/ap-south-1/index.csv), [RDS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/ap-south-1/index.csv), [load balancing](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSELB/current/ap-south-1/index.csv), [addresses](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/ap-south-1/index.csv), [secrets](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSSecretsManager/current/ap-south-1/index.csv) and [alarms](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/ap-south-1/index.csv).
 
-**The budget only sends emails. It does not stop spending.** To stop charges, follow [Remove everything](#remove-everything).
+**The budget only sends emails. It does not stop spending.** It counts what the site costs before credits, so on a free account it also warns you how fast the credits are going. To stop charges, follow [Remove everything](#remove-everything).
 
 ## Free plan for a new AWS account
 
