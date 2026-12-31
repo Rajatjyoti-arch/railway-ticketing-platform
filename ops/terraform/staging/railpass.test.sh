@@ -106,14 +106,14 @@ echo "A failed build does not deploy."
 fresh
 ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=SMALL try 0 up
 called "BUILD_GENERAL1_SMALL"
-never "BUILD_GENERAL1_LARGE"
+called "BUILD_GENERAL1_LARGE"
 fresh
 ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=none try 1 up
 says "Open Service Quotas"
 fresh
 ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=none REFUSAL=AccessDeniedException try 1 up
 says "AccessDeniedException"
-never "BUILD_GENERAL1_SMALL"
+never "BUILD_GENERAL1_LARGE"
 echo "A new account without build machines gets another size or clear instructions."
 
 for trouble in STABLE=no RUNNING=the-earlier-version; do

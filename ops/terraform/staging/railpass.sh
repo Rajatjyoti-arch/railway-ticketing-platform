@@ -77,7 +77,8 @@ build() {
   done
   [ -n "${status:-}" ] || return 0
   # AWS decides how many machines of each size a new account may use, and that can be none.
-  for size in MEDIUM SMALL LARGE; do
+  # The small one comes last, because its 3 GB of memory is tight for compiling the app.
+  for size in MEDIUM LARGE SMALL; do
     id=$(aws codebuild start-build --project-name $NAME --compute-type-override "BUILD_GENERAL1_$size" \
       --environment-variables-override "name=RELEASE,value=$1" --query build.id --output text 2>"$work/error") && break
     id=""
