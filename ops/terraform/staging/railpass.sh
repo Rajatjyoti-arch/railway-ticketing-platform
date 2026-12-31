@@ -48,13 +48,25 @@ EOF
 }
 
 build() {
-  local id status
+  local id="" status size
   for image in app timetable; do
     aws ecr describe-images --repository-name $NAME --image-ids "imageTag=$image-$1" >/dev/null 2>&1 || status=missing
   done
   [ -n "${status:-}" ] || return 0
-  id=$(aws codebuild start-build --project-name $NAME \
-    --environment-variables-override "name=RELEASE,value=$1" --query build.id --output text)
+  # AWS decides how many machines of each size a new account may use, and that can be none.
+  for size in MEDIUM SMALL LARGE; do
+    id=$(aws codebuild start-build --project-name $NAME --compute-type-override "BUILD_GENERAL1_$size" \
+      --environment-variables-override "name=RELEASE,value=$1" --query build.id --output text 2>"$work/error") && break
+    id=""
+    grep -q AccountLimitExceeded "$work/error" || { cat "$work/error"; exit 1; }
+  done
+  if [ -z "$id" ]; then
+    echo "AWS does not let this account build yet, which happens to new accounts."
+    echo "Open Service Quotas in the AWS console, choose AWS CodeBuild, and request 1 for"
+    echo "\"Concurrently running builds for Linux/Medium environment\". Run this command again once AWS agrees."
+    echo "The site is not running, so it costs nothing while you wait."
+    exit 1
+  fi
   echo "AWS is building the app. This takes several minutes."
   while status=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) && [ "$status" = IN_PROGRESS ]; do
     printf .

@@ -77,7 +77,7 @@ Everything runs in the browser. You do not need Docker, Terraform or an access k
    railway-ticketing-platform/ops/terraform/staging/railpass.sh up
    ```
 
-3. **Answer its questions.** It asks for an email address for spending alerts, builds the app, shows everything it will create and waits for you to type `yes`. Allow about 40 minutes the first time. CloudShell closes after [20 to 30 minutes](https://docs.aws.amazon.com/cloudshell/latest/userguide/limits.html) without a key press, so press Enter now and then. If it does close, run the same command again.
+3. **Answer its questions.** It asks for an email address for spending alerts, builds the app, shows everything it will create and waits for you to type `yes`. Allow about 40 minutes the first time. CloudShell closes after [20 to 30 minutes](https://docs.aws.amazon.com/cloudshell/latest/userguide/limits.html) without a key press, so press Enter now and then. If it does close, run the same command again. AWS may not let a very new account build yet. The script then says how to ask for it.
 
 4. **Open the address it prints.** The site has every train in the [Indian timetable](TIMETABLE.md). Its data is for a personal demonstration, not for a business. Confirm the alert subscription in your email.
 

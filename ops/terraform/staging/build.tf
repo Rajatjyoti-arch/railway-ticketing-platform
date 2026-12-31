@@ -39,11 +39,10 @@ resource "aws_iam_role_policy" "build" {
 }
 
 resource "aws_codebuild_project" "app" {
-  name                   = local.name
-  description            = "Builds one commit into the app and timetable images"
-  service_role           = aws_iam_role.build.arn
-  build_timeout          = 60
-  concurrent_build_limit = 1
+  name          = local.name
+  description   = "Builds one commit into the app and timetable images"
+  service_role  = aws_iam_role.build.arn
+  build_timeout = 60
   artifacts { type = "NO_ARTIFACTS" }
   environment {
     type            = "LINUX_CONTAINER"

@@ -24,7 +24,10 @@ case "$1 $2" in
   "sts get-caller-identity") echo 123456789012 ;;
   "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
   "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
-  "codebuild start-build") echo build:1 ;;
+  "codebuild start-build")
+    [[ " ${MACHINES:-MEDIUM} " == *" $(sed 's/.*BUILD_GENERAL1_\([A-Z]*\).*/\1/' <<<"$*") "* ]] && echo build:1 && exit
+    echo "An error occurred (${REFUSAL:-AccountLimitExceededException}): refused" >&2
+    exit 254 ;;
   "codebuild batch-get-builds") echo "${BUILD:-SUCCEEDED}" ;;
   "ecs run-task") echo "arn:aws:ecs:task/1" ;;
   "ecs wait") [ "$3" != services-stable ] || [ "${STABLE:-yes}" = yes ] ;;
@@ -85,6 +88,19 @@ ANSWERS=$'owner@example.com\n' IMAGES=missing BUILD=FAILED try 1 up
 says "The build ended as FAILED"
 [ "$(grep -c '^terraform apply' "$LOG")" = 1 ] || fail "a failed build must not deploy"
 echo "A failed build does not deploy."
+
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=SMALL try 0 up
+called "BUILD_GENERAL1_SMALL"
+never "BUILD_GENERAL1_LARGE"
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=none try 1 up
+says "Open Service Quotas"
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing MACHINES=none REFUSAL=AccessDeniedException try 1 up
+says "AccessDeniedException"
+never "BUILD_GENERAL1_SMALL"
+echo "A new account without build machines gets another size or clear instructions."
 
 for trouble in STABLE=no RUNNING=the-earlier-version; do
   fresh
