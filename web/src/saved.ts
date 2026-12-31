@@ -11,9 +11,10 @@ const read = (key: string): Route[] => {
 };
 export function useSaved(owner: string | undefined) {
   const key = `saved-routes:${owner ?? "guest"}`;
-  const [routes, setRoutes] = useState(() => read(key));
+  const [shown, setShown] = useState(key), [routes, setRoutes] = useState(() => read(key));
+  // Change lists while drawing. An effect would first show the other account's hearts for a moment.
+  if (shown !== key) { setShown(key); setRoutes(read(key)); }
   useEffect(() => {
-    setRoutes(read(key));
     // Another tab may change the list too.
     const update = (event: StorageEvent) => { if (event.key === key) setRoutes(read(key)); };
     addEventListener("storage", update);

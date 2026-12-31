@@ -300,8 +300,15 @@ async function main() {
     assert.equal(await heart.getAttribute("aria-pressed"), "false");
     await heart.click();
     await saved.getByRole("link", { name: "New Delhi to Howrah Junction" }).waitFor();
+    // It must be right from the first moment it shows, not one drawing later.
+    await first.addInitScript(() => {
+      window.hearts = [];
+      const look = () => { const heart = document.querySelector(".heart"); if (heart) window.hearts.push(heart.getAttribute("aria-pressed")); };
+      new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-pressed"] });
+    });
     await first.reload();
-    assert.equal(await heart.getAttribute("aria-pressed"), "true");
+    await heart.waitFor();
+    assert.deepEqual(await first.evaluate(() => [...new Set(window.hearts)]), ["true"]);
     const fare = first.locator(".timetable li", { hasText: "Ganga Express" }).locator(".offer b").first();
     await first.getByRole("combobox", { name: "Passengers", exact: true }).selectOption("1");
     const one = await fare.innerText();
