@@ -18,6 +18,15 @@ import { UnrollSearch } from "./ui/unroll";
 const settling = (trip: Pick<TripBooking, "state" | "payment">) =>
   trip.payment === "PENDING" || trip.payment === "REFUND_PENDING";
 
+/** Answers can arrive out of order. `shows` is false for one that was asked before the answer already on screen. */
+function useOrder() {
+  const asked = useRef(0), shown = useRef(0);
+  return useCallback(() => {
+    const turn = ++asked.current;
+    return { shows: () => turn >= shown.current && (shown.current = turn, true) };
+  }, []);
+}
+
 export function TripList() {
   const { profile, stations, expire } = useSite();
   const [data, setData] = useState<Trips | null>(null);
@@ -26,10 +35,14 @@ export function TripList() {
   const action = useAction();
   const [leaving, setLeaving] = useState<string | null>(null);
   const [older, setOlder] = useState<Pick<Trips, "bookings" | "next_before"> | null>(null);
-  const load = useCallback(() => api<Trips>("/v1/me/trips").then(next => { setData(next); setError(null); }, (cause: ApiError) => {
-    if (cause.status === 401) expire();
-    setError(cause);
-  }), [expire]);
+  const order = useOrder();
+  const load = useCallback(() => {
+    const answer = order();
+    return api<Trips>("/v1/me/trips").then(next => { if (answer.shows()) { setData(next); setError(null); } }, (cause: ApiError) => {
+      if (cause.status === 401) expire();
+      if (answer.shows()) setError(cause);
+    });
+  }, [expire, order]);
   useEffect(() => { if (profile) void load(); }, [profile, load]);
   const active = data && (data.waiting.some(w => !w.ended) || data.bookings.some(b => b.state === "HELD" || settling(b)));
   useEffect(() => {
@@ -115,19 +128,22 @@ export function Trip({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const action = useAction();
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const order = useOrder();
   const load = useCallback(async () => {
+    const answer = order();
     try {
       // Sequential, so the payment shown is never older than the booking.
       const booking = await api<Booking>(`/v1/bookings/${id}`);
       const trips = await api<Trips>(`/v1/me/trips?booking=${id}`);
+      if (!answer.shows()) return;
       setView({ booking, trip: trips.bookings[0], skew: Date.parse(trips.as_of) - Date.now() });
       setError(null);
     } catch (cause) {
       const failure = cause as ApiError;
       if (failure.status === 401) expire();
-      setError(failure);
+      if (answer.shows()) setError(failure);
     }
-  }, [id, expire]);
+  }, [id, expire, order]);
   useEffect(() => { if (profile) void load(); }, [profile, load]);
   // With Stripe, an opened payment waits for the customer until they approve the card.
   const unapproved = stripeKey !== null && !approved && view?.booking.state === "HELD" && view.trip?.payment === "PENDING";

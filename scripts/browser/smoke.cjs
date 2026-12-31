@@ -343,6 +343,25 @@ async function main() {
     await inspect(first, "trips-search");
     await box.press("Escape");
     assert.equal(await first.locator(".trips li").count(), all);
+    // An answer that arrives late must not replace a newer one.
+    let late, asked = 0;
+    await first.route("**/v1/me/trips", async route => {
+      if (asked++) return route.continue();
+      const answer = await route.fetch(), body = await answer.json();
+      await new Promise(done => { late = done; });
+      await route.fulfill({ response: answer, json: { ...body, bookings: [], waiting: [] } });
+    });
+    const refresh = button(first, "Refresh trips"), newer = first.waitForResponse(r => r.url().endsWith("/v1/me/trips"));
+    await refresh.click();
+    await refresh.click();
+    await newer;
+    while (!late) await first.waitForTimeout(20);
+    const older = first.waitForResponse(r => r.url().endsWith("/v1/me/trips"));
+    late();
+    await (await older).finished();
+    await first.waitForTimeout(200);
+    assert.equal(await first.locator(".trips li").count(), all);
+    await first.unroute("**/v1/me/trips");
     // The ticket leans while it is dragged and comes back when it is let go.
     await first.getByRole("link", { name: "New Delhi to Howrah Junction" }).first().click();
     const ticket = first.getByRole("article", { name: "Ticket" });
