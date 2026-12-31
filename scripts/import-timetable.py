@@ -163,7 +163,7 @@ def main():
               + copy("services", "number,name,kind,days,classes,classes_assumed", service_rows)
               + copy("service_stops", "number,stop_index,station_code,arrives,departs,distance_km", stop_rows)
               + "UPDATE stations s SET trains=(SELECT count(DISTINCT number) FROM service_stops p WHERE p.station_code=s.code);\n"
-                "COMMIT;\nANALYZE stations; ANALYZE services; ANALYZE service_stops;\n")
+                "COMMIT;\nVACUUM ANALYZE stations;\nVACUUM ANALYZE services;\nVACUUM ANALYZE service_stops;\n")
     subprocess.run(["psql", "-XqAt", os.environ.get("DATABASE_URL", "")], input=script, text=True, check=True)
     bookable = sum(row[4] != "{}" for row in service_rows)
     print(f"{len(station_rows)} stations and {len(service_rows)} trains with {len(stop_rows)} stops. "
