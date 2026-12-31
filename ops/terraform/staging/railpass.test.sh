@@ -147,6 +147,7 @@ echo "A version that does not start is reported, also when AWS went back to the 
 fresh
 ANSWERS=$'owner@example.com\n' EXIT_CODE=1 try 1 up
 says "The timetable task failed: Essential container in task exited"
+says "may have no trains yet"
 fresh
 ANSWERS=$'owner@example.com\n' EXIT_CODE=None try 1 up
 says "The timetable task failed"

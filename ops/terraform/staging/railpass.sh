@@ -131,7 +131,7 @@ build() {
     echo "The site is not running, so it costs nothing while you wait."
     exit 1
   fi
-  echo "AWS is building the app. This takes several minutes."
+  echo "AWS is building the app. This takes several minutes, at about 1 cent of your credits each."
   while :; do
     status=$(ask aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) || no_answer
     [ "$status" = IN_PROGRESS ] || break
@@ -195,12 +195,13 @@ case "${1:-}" in
     # Saved so that a later `terraform apply` keeps this release running.
     echo "release = \"$release\"" >release.auto.tfvars
     aws s3 cp --only-show-errors release.auto.tfvars "s3://$bucket/release.auto.tfvars"
-    echo "Read the plan, then type yes. Charges to your credits start here."
+    echo "Read the plan, then type yes. The site uses your credits from then on."
     echo "Then press Enter now and then. CloudShell closes after 20 minutes without a key press."
     terraform apply
     wait_for_release
     echo "Loading the Indian timetable"
-    run_task timetable
+    # Repeating this is safe, because it replaces the whole timetable in one step.
+    (run_task timetable) || { echo "The site is online but may have no trains yet. Run this command again to load them."; exit 1; }
     echo "Ready: $(terraform output -raw site)"
     ;;
   admin)
