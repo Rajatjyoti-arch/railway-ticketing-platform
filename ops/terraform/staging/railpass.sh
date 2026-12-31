@@ -78,6 +78,21 @@ run_task() {
   [ "$code" = 0 ] || { echo "The $family task failed. Read it with: aws logs tail /$NAME/app --since 1h"; exit 1; }
 }
 
+# AWS goes back to the last working version by itself, and then also calls the service stable.
+wait_for_release() {
+  local cluster
+  cluster=$(terraform output -raw cluster)
+  echo "Waiting for the site to start"
+  if aws ecs wait services-stable --cluster "$cluster" --services app &&
+    [ "$(aws ecs describe-services --cluster "$cluster" --services app --query 'services[0].taskDefinition' --output text)" = "$(terraform output -raw app_task)" ]; then
+    return
+  fi
+  echo "This version did not start. An earlier version, if there was one, is still running. AWS says:"
+  aws ecs describe-services --cluster "$cluster" --services app --query 'services[0].events[:5].message' --output text | tr '\t' '\n'
+  echo "Read the app's own messages with: aws logs tail /$NAME/app --since 1h"
+  exit 1
+}
+
 case "${1:-}" in
   up)
     release=$(git rev-parse HEAD)
@@ -95,8 +110,7 @@ case "${1:-}" in
     echo "release = \"$release\"" >release.auto.tfvars
     echo "Read the plan, then type yes. Charges to your credits start here."
     terraform apply
-    echo "Waiting for the site to start"
-    aws ecs wait services-stable --cluster "$(terraform output -raw cluster)" --services app
+    wait_for_release
     echo "Loading the Indian timetable"
     run_task timetable
     echo "Ready: $(terraform output -raw site)"

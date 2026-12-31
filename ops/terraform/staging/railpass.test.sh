@@ -27,6 +27,12 @@ case "$1 $2" in
   "codebuild start-build") echo build:1 ;;
   "codebuild batch-get-builds") echo "${BUILD:-SUCCEEDED}" ;;
   "ecs run-task") echo "arn:aws:ecs:task/1" ;;
+  "ecs wait") [ "$3" != services-stable ] || [ "${STABLE:-yes}" = yes ] ;;
+  "ecs describe-services")
+    case "$*" in
+      *events*) printf 'first event\tsecond event\n' ;;
+      *) echo "${RUNNING:-test-app_task}" ;;
+    esac ;;
   "ecs describe-tasks") echo "${EXIT_CODE:-0}" ;;
 esac
 STUB
@@ -79,6 +85,18 @@ ANSWERS=$'owner@example.com\n' IMAGES=missing BUILD=FAILED try 1 up
 says "The build ended as FAILED"
 [ "$(grep -c '^terraform apply' "$LOG")" = 1 ] || fail "a failed build must not deploy"
 echo "A failed build does not deploy."
+
+for trouble in STABLE=no RUNNING=the-earlier-version; do
+  fresh
+  ANSWERS=$'owner@example.com\n'
+  export "${trouble?}"
+  try 1 up
+  unset "${trouble%%=*}"
+  says "This version did not start"
+  says "second event"
+  never "railpass-staging-timetable"
+done
+echo "A version that does not start is reported, also when AWS went back to the earlier one."
 
 fresh
 ANSWERS=$'owner@example.com\n' EXIT_CODE=1 try 1 up

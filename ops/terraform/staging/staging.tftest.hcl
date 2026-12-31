@@ -212,3 +212,11 @@ run "warns_about_spending_that_credits_still_cover" {
     error_message = "A budget that subtracts credits stays silent on a free account until they run out."
   }
 }
+
+run "gives_a_new_copy_time_to_update_the_database" {
+  command = plan
+  assert {
+    condition     = aws_ecs_service.app[0].health_check_grace_period_seconds >= 60
+    error_message = "Without time to start, AWS stops new copies before they answer."
+  }
+}

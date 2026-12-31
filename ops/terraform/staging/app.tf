@@ -138,6 +138,8 @@ resource "aws_ecs_service" "app" {
   launch_type                        = "FARGATE"
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
+  # The database update runs first, so give a new copy time before judging it.
+  health_check_grace_period_seconds = 120
   deployment_circuit_breaker {
     enable   = true
     rollback = true
