@@ -125,7 +125,7 @@ Railpass runs locally and has never been deployed.
 | --- | --- |
 | Accounts and email | Confirmed addresses, password reset and emailed tickets. Tested with a local mailbox, not a real provider |
 | [Card payments](docs/INTEGRATIONS.md#stripe-cards) | Stripe code tested only against a local imitation |
-| [AWS test site](docs/AWS_DEPLOYMENT.md) | One command puts it online. Passes offline checks, not yet deployed |
+| [AWS test site](docs/AWS_DEPLOYMENT.md) | One command puts it online. GitHub builds and starts its images on every push. Not yet deployed to AWS |
 | Security | Audited with [Cloudflare's audit skill](https://github.com/cloudflare/security-audit-skill). No person has tested it yet |
 
 The [launch plan](docs/LAUNCH_PLAN.md) lists what is needed before real passengers use it, starting with permission to sell tickets.

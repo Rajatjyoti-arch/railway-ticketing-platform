@@ -1,6 +1,6 @@
 # Deploy the private test site to AWS
 
-**Status: written and tested offline, never deployed.** The [Terraform files](../ops/terraform/staging) pass validation and mocked tests. A first real deployment can still uncover problems, so allow time for it.
+**Status: tested without an AWS account, never deployed.** On every push, GitHub builds both images, starts them with a new database and the full timetable, checks the [Terraform files](../ops/terraform/staging) with mocked tests, and runs the deployment script against an imitation of AWS. A first real deployment can still uncover problems, so allow time for it.
 
 This creates a **test site** in Mumbai (`ap-south-1`) with two sizes:
 
