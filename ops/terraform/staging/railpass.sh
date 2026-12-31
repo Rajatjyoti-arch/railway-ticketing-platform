@@ -90,15 +90,35 @@ EOF
   cp terraform.tfvars .last.tfvars
 }
 
+# ask COMMAND...: a status question. One lost answer must not abandon work that is still going on.
+ask() {
+  local _
+  for _ in 1 2 3 4 5; do
+    "$@" && return
+    sleep "${POLL_SECONDS:-15}"
+  done
+  return 1
+}
+no_answer() { echo "AWS stopped answering, but the work may still be going on. Run this again in some minutes."; exit 1; }
+
 build() {
-  local id="" status size
+  local id="" builds status size
   for image in app timetable; do
     aws ecr describe-images --repository-name $NAME --image-ids "imageTag=$image-$1" >/dev/null 2>&1 || status=missing
   done
   [ -n "${status:-}" ] || return 0
+  # An earlier run of this script may have started this build before its CloudShell closed.
+  builds=$(aws codebuild list-builds-for-project --project-name $NAME --query 'ids[:5]' --output text)
+  if [[ $builds == *:* ]]; then
+    # shellcheck disable=SC2086 # One word for each build.
+    id=$(aws codebuild batch-get-builds --ids $builds --output text --query \
+      "builds[?buildStatus=='IN_PROGRESS' && environment.environmentVariables[?name=='RELEASE' && value=='$1']].id | [0]")
+    [ "$id" != None ] || id=""
+  fi
   # AWS decides how many machines of each size a new account may use, and that can be none.
   # The small one comes last, because its 3 GB of memory is tight for compiling the app.
   for size in MEDIUM LARGE SMALL; do
+    [ -z "$id" ] || break
     id=$(aws codebuild start-build --project-name $NAME --compute-type-override "BUILD_GENERAL1_$size" \
       --environment-variables-override "name=RELEASE,value=$1" --query build.id --output text 2>"$work/error") && break
     id=""
@@ -112,7 +132,9 @@ build() {
     exit 1
   fi
   echo "AWS is building the app. This takes several minutes."
-  while status=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) && [ "$status" = IN_PROGRESS ]; do
+  while :; do
+    status=$(ask aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) || no_answer
+    [ "$status" = IN_PROGRESS ] || break
     printf .
     sleep "${POLL_SECONDS:-15}"
   done
@@ -130,8 +152,10 @@ run_task() {
     "$@" --query 'tasks[0].taskArn' --output text)
   [[ $task == arn:* ]] || { echo "AWS did not start the $family task."; exit 1; }
   # `aws ecs wait` gives up after ten minutes, and the whole timetable can take longer on a small database.
-  while state=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" \
-    --query 'tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]' --output text) && [[ $state != STOPPED* ]]; do
+  while :; do
+    state=$(ask aws ecs describe-tasks --cluster "$cluster" --tasks "$task" \
+      --query 'tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]' --output text) || no_answer
+    [[ $state != STOPPED* ]] || break
     printf .
     sleep "${POLL_SECONDS:-15}"
   done

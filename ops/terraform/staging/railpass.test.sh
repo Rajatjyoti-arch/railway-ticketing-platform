@@ -37,7 +37,10 @@ case "$1 $2" in
     [[ " ${MACHINES:-MEDIUM} " == *" $(sed 's/.*BUILD_GENERAL1_\([A-Z]*\).*/\1/' <<<"$*") "* ]] && echo build:1 && exit
     echo "An error occurred (${REFUSAL:-AccountLimitExceededException}): refused" >&2
     exit 254 ;;
-  "codebuild batch-get-builds") echo "${BUILD:-SUCCEEDED}" ;;
+  "codebuild list-builds-for-project") echo "${RUNS:-}" ;;
+  "codebuild batch-get-builds")
+    [[ "$*" != *IN_PROGRESS* ]] || { echo "${UNFINISHED:-None}"; exit; }
+    echo "${BUILD:-SUCCEEDED}" ;;
   "ecs run-task") echo "arn:aws:ecs:task/1" ;;
   "ecs wait") [ "$3" != services-stable ] || [ "${STABLE:-yes}" = yes ] ;;
   "ecs describe-services")
@@ -46,6 +49,7 @@ case "$1 $2" in
       *) echo "${RUNNING:-test-app_task}" ;;
     esac ;;
   "ecs describe-tasks")
+    [ "$(grep -c "ecs describe-tasks" "$LOG")" -gt "${LOST:-0}" ] || exit 255
     if [ "$(grep -c "ecs describe-tasks" "$LOG")" -le "${BUSY:-0}" ]; then
       printf 'RUNNING\tNone\tNone\n'
     else
@@ -119,6 +123,15 @@ says "AccessDeniedException"
 never "BUILD_GENERAL1_LARGE"
 echo "A new account without build machines gets another size or clear instructions."
 
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing RUNS=$'p:1\tp:2' UNFINISHED=p:1 try 0 up
+called "--ids p:1 --query builds[0].buildStatus"
+never "start-build"
+fresh
+ANSWERS=$'owner@example.com\n' IMAGES=missing RUNS=$'p:1\tp:2' try 0 up
+called "start-build"
+echo "A build that is still running is used, not repeated."
+
 for trouble in STABLE=no RUNNING=the-earlier-version; do
   fresh
   ANSWERS=$'owner@example.com\n'
@@ -137,6 +150,11 @@ says "The timetable task failed: Essential container in task exited"
 fresh
 ANSWERS=$'owner@example.com\n' EXIT_CODE=None try 1 up
 says "The timetable task failed"
+fresh
+ANSWERS=$'owner@example.com\n' LOST=2 try 0 up
+fresh
+ANSWERS=$'owner@example.com\n' LOST=99 try 1 up
+says "AWS stopped answering"
 fresh
 ANSWERS=$'owner@example.com\n' BUSY=3 try 0 up
 [ "$(grep -c "ecs describe-tasks" "$LOG")" = 4 ] || fail "should have waited for the task to stop"
