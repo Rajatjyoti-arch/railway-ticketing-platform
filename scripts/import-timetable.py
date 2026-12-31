@@ -126,9 +126,10 @@ def copy(table, columns, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--from", dest="directory", help="use files already downloaded here")
+    options = parser.parse_args()
     if not os.environ.get("DATABASE_URL") and not os.environ.get("PGHOST"):
         parser.error("set DATABASE_URL, or PGHOST and its related variables")
-    stations, trains, routes = load(parser.parse_args().directory)
+    stations, trains, routes = load(options.directory)
     code_ok = re.compile(r"[A-Z0-9]{1,8}\Z")
     places, station_rows = {}, []
     for s in stations:
