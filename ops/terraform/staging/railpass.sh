@@ -93,7 +93,7 @@ build() {
   echo "AWS is building the app. This takes several minutes."
   while status=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) && [ "$status" = IN_PROGRESS ]; do
     printf .
-    sleep 15
+    sleep "${POLL_SECONDS:-15}"
   done
   echo
   [ "$status" = SUCCEEDED ] || { echo "The build ended as $status. Read it with: aws logs tail /$NAME/build --since 1h"; exit 1; }
@@ -101,16 +101,22 @@ build() {
 
 # run_task FAMILY [run-task options]
 run_task() {
-  local family=$1 cluster task code
+  local family=$1 cluster task state code reason
   shift
   cluster=$(terraform output -raw cluster)
   task=$(aws ecs run-task --launch-type FARGATE --cluster "$cluster" --task-definition "$NAME-$family" \
     --network-configuration "awsvpcConfiguration={subnets=[$(terraform output -raw app_subnets)],securityGroups=[$(terraform output -raw app_security_group)],assignPublicIp=ENABLED}" \
     "$@" --query 'tasks[0].taskArn' --output text)
   [[ $task == arn:* ]] || { echo "AWS did not start the $family task."; exit 1; }
-  aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task"
-  code=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0].containers[0].exitCode' --output text)
-  [ "$code" = 0 ] || { echo "The $family task failed. Read it with: aws logs tail /$NAME/app --since 1h"; exit 1; }
+  # `aws ecs wait` gives up after ten minutes, and the whole timetable can take longer on a small database.
+  while state=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" \
+    --query 'tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]' --output text) && [[ $state != STOPPED* ]]; do
+    printf .
+    sleep "${POLL_SECONDS:-15}"
+  done
+  echo
+  IFS=$'\t' read -r _ code reason <<<"$state"
+  [ "$code" = 0 ] || { echo "The $family task failed: $reason"; echo "Read it with: aws logs tail /$NAME/app --since 1h"; exit 1; }
 }
 
 # AWS goes back to the last working version by itself, and then also calls the service stable.

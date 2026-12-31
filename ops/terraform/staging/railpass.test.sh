@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 box=$(mktemp -d)
 trap 'rm -rf "$box"' EXIT
 mkdir -p "$box/bin" "$box/site"
-export STORE="$box/store" LOG="$box/calls" TMPDIR="$box/tmp" PATH="$box/bin:$PATH"
+export POLL_SECONDS=0 STORE="$box/store" LOG="$box/calls" TMPDIR="$box/tmp" PATH="$box/bin:$PATH"
 mkdir -p "$TMPDIR"
 
 cat >"$box/bin/terraform" <<'STUB'
@@ -42,7 +42,12 @@ case "$1 $2" in
       *events*) printf 'first event\tsecond event\n' ;;
       *) echo "${RUNNING:-test-app_task}" ;;
     esac ;;
-  "ecs describe-tasks") echo "${EXIT_CODE:-0}" ;;
+  "ecs describe-tasks")
+    if [ "$(grep -c "ecs describe-tasks" "$LOG")" -le "${BUSY:-0}" ]; then
+      printf 'RUNNING\tNone\tNone\n'
+    else
+      printf 'STOPPED\t%s\t%s\n' "${EXIT_CODE:-0}" "Essential container in task exited"
+    fi ;;
 esac
 STUB
 chmod +x "$box"/bin/*
@@ -125,7 +130,13 @@ echo "A version that does not start is reported, also when AWS went back to the 
 
 fresh
 ANSWERS=$'owner@example.com\n' EXIT_CODE=1 try 1 up
+says "The timetable task failed: Essential container in task exited"
+fresh
+ANSWERS=$'owner@example.com\n' EXIT_CODE=None try 1 up
 says "The timetable task failed"
+fresh
+ANSWERS=$'owner@example.com\n' BUSY=3 try 0 up
+[ "$(grep -c "ecs describe-tasks" "$LOG")" = 4 ] || fail "should have waited for the task to stop"
 echo "A failed timetable is reported."
 
 # CloudShell loses its files, the account keeps the records.
