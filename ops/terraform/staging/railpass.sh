@@ -83,6 +83,10 @@ case "${1:-}" in
     release=$(git rev-parse HEAD)
     settings
     prepare
+    # A new account does not have this role, and AWS needs some minutes before it can use it.
+    # Made here, it is ready by the time the build ends.
+    aws iam get-role --role-name AWSServiceRoleForECS >/dev/null 2>&1 ||
+      aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com >/dev/null
     echo "Creating the spending alert and the build machine"
     terraform apply -input=false -auto-approve -target=aws_budgets_budget.monthly \
       -target=aws_codebuild_project.app -target=aws_ecr_lifecycle_policy.app

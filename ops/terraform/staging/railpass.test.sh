@@ -22,6 +22,7 @@ cat >"$box/bin/aws" <<'STUB'
 echo "aws $*" >>"$LOG"
 case "$1 $2" in
   "sts get-caller-identity") echo 123456789012 ;;
+  "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
   "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
   "codebuild start-build") echo build:1 ;;
   "codebuild batch-get-builds") echo "${BUILD:-SUCCEEDED}" ;;
@@ -57,10 +58,16 @@ ANSWERS=$'owner@example.com\n' try 0 up
 says "Ready: test-site"
 called "terraform apply -input=false -auto-approve -target=aws_budgets_budget.monthly"
 called "railpass-staging-timetable"
+called "aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com"
 never "codebuild start-build"
 grep -qx 'keep_data          = false' "$box/site/terraform.tfvars" || fail "the first setup must be removable"
 grep -qE '^release = "[a-f0-9]{40}"$' "$box/site/release.auto.tfvars" || fail "the release must be saved"
 echo "A first deployment passed."
+
+fresh
+ACCOUNT=used ANSWERS=$'owner@example.com\n' try 0 up
+never "create-service-linked-role"
+echo "An account that already runs containers passed."
 
 fresh
 ANSWERS=$'not an address\n' try 1 up
