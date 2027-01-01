@@ -78,7 +78,7 @@ services:
         library=https://registry-1.docker.io/v2/ai/qwen3/blobs
         fetch() {
           token=$$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ai/qwen3:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
-          curl -fL --no-progress-meter -H "Authorization: Bearer $$token" -o part "$$@" "$$library/sha256:$$MODEL"
+          curl -fL --no-progress-meter --connect-timeout 30 --speed-limit 1000 --speed-time 60 -H "Authorization: Bearer $$token" -o part "$$@" "$$library/sha256:$$MODEL"
         }
         whole() { echo "$$MODEL  part" | sha256sum --check --status; }
         if [ ! -f "$$MODEL.gguf" ]; then
