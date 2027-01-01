@@ -37,6 +37,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # Keeps compiled libraries and cargo-audit. Only main saves, so branches do not push out its copy.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify Prometheus alert rules
         run: >-
           docker run --rm -v "$PWD/ops/observability:/rules:ro" --entrypoint=/bin/promtool
