@@ -12,38 +12,46 @@ const find = (stations: Station[], place: string) =>
   findStations(stations, place)[0] ?? findStations(stations, place.replace(/\s+(railway station|station|junction|jn)\.?$/i, ""))[0];
 
 /** One sentence fills in the form below it. People check the form, and the ordinary search does the rest. */
-export function Ask({ stations, last, onFill }: { stations: Station[]; last: string; onFill: (fields: Record<string, string>) => void }) {
+export function Ask({ stations, last, form, onFill }: {
+  stations: Station[]; last: string; form: Record<string, string>; onFill: (fields: Record<string, string>) => void;
+}) {
   const [text, setText] = useState("");
   const [note, setNote] = useState<{ filled: string; missed: string[] } | null>(null);
   const { busy, error, run } = useAction();
   // The form can change while the AI reads, so the answer goes to the newest one.
-  const fill = useRef(onFill);
-  fill.current = onFill;
+  const now = useRef({ form, onFill });
+  now.current = { form, onFill };
   const ask = () => void run(async () => {
     setNote(null);
+    const before = form;
     const trip = await api<Trip>("/v1/ask", { method: "POST", body: { text }, timeout: 45000, token: null }).catch((cause: ApiError) => {
       throw cause.status === 429 ? new ApiError("That was a lot of questions. Wait a minute, or fill in the form yourself.", 429) : cause;
     });
     const fields: Record<string, string> = {}, filled: string[] = [], missed: string[] = [];
+    // What someone changed by hand in the meantime is newer than the sentence.
+    const put = (name: string, value: string, words: string) => {
+      if (now.current.form[name] !== before[name]) return;
+      fields[name] = value;
+      filled.push(words);
+    };
     for (const end of ["from", "to"] as const) {
       const place = trip[end];
       if (!place) continue;
       const station = find(stations, place);
-      if (station) { fields[end] = station.code; filled.push(`${end} ${station.name}`); }
+      if (station) put(end, station.code, `${end} ${station.name}`);
       else missed.push(`No station is called “${place}”.`);
     }
-    if (trip.date && trip.date <= last) { fields.date = trip.date; filled.push(day(trip.date)); }
+    if (trip.date && trip.date <= last) put("date", trip.date, day(trip.date));
     else if (trip.date) missed.push(`Booking opens 60 days ahead, so ${day(trip.date)} is too early to search.`);
-    if (trip.class) { fields.class = trip.class; filled.push(classes[trip.class]); }
-    if (trip.quota) { fields.quota = trip.quota; filled.push("Tatkal"); }
+    if (trip.class) put("class", trip.class, classes[trip.class]);
+    if (trip.quota) put("quota", trip.quota, "Tatkal");
     if (trip.passengers) {
-      const most = trip.quota ? 4 : 6, count = Math.min(most, trip.passengers);
-      fields.passengers = String(count);
-      filled.push(people(count));
+      const most = (fields.quota ?? now.current.form.quota) === "TATKAL" ? 4 : 6, count = Math.min(most, trip.passengers);
+      put("passengers", String(count), people(count));
       if (count < trip.passengers) missed.push(`One booking takes up to ${most} people.`);
     }
-    if (filled.length) fill.current(fields);
-    else if (!missed.length) missed.push("That did not sound like a train trip. Say where you start and where you are going.");
+    if (filled.length) now.current.onFill(fields);
+    else if (!Object.values(trip).some(Boolean)) missed.push("That did not sound like a train trip. Say where you start and where you are going.");
     setNote({ filled: filled.join(", "), missed });
   });
   return <div className="ask" data-busy={busy || undefined}>
@@ -51,7 +59,7 @@ export function Ask({ stations, last, onFill }: { stations: Station[]; last: str
     {createPortal(<form id="ask" onSubmit={event => { event.preventDefault(); event.stopPropagation(); ask(); }} />, document.body)}
     <label htmlFor="ask-text">Describe your trip</label>
     <div className="ask-line">
-      <input id="ask-text" form="ask" required maxLength={300} autoComplete="off" enterKeyHint="go" value={text}
+      <input id="ask-text" form="ask" required maxLength={300} autoComplete="off" enterKeyHint="go" value={text} readOnly={busy}
         placeholder="Delhi to Kolkata tomorrow, 2 people in 3AC" aria-describedby="ask-note" onChange={e => setText(e.target.value)} />
       <button type="submit" form="ask" aria-disabled={busy}>{busy ? "Reading" : "Fill in"}</button>
     </div>

@@ -50,15 +50,18 @@ async function main() {
     answer = () => new Promise(done => { release = () => done({ from: "Howrah", to: "Delhi", day: "today", class: "3A", passengers: 9 }); });
     await say("Howrah to Delhi on monday, 9 of us in 3AC");
     await note.filter({ hasText: "The AI is reading your trip" }).waitFor();
-    // The form stays usable meanwhile, and choices the sentence does not mention are kept.
+    // The form stays usable meanwhile, and choices made by hand are kept.
     await page.locator(".switch label", { hasText: "Tatkal" }).click();
     await page.waitForURL(/quota=TATKAL/);
+    await page.getByLabel("Class").first().selectOption("2A");
+    await page.waitForURL(/class=2A/);
+    assert.equal(await box.isEditable(), false, "the sentence changed while it was read");
     release();
     await note.filter({ hasText: "Filled in: from Howrah Junction, to New Delhi" }).waitFor();
-    await note.filter({ hasText: "One booking takes up to 6 people." }).waitFor();
+    await note.filter({ hasText: "One booking takes up to 4 people." }).waitFor();
     assert.equal(await field("From").inputValue(), "Howrah Junction");
     assert.equal(await field("To").inputValue(), "New Delhi");
-    assert.equal(await page.getByLabel("Class").first().inputValue(), "3A");
+    assert.equal(await page.getByLabel("Class").first().inputValue(), "2A");
     assert.match(page.url(), /quota=TATKAL/);
     assert.equal(new Date(await page.getByLabel("Travel date").inputValue()).getUTCDay(), 1);
     await page.evaluate(readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"));
