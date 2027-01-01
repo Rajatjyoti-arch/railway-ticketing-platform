@@ -77,7 +77,7 @@ fail() { echo "FAILED: $1"; echo "--- output"; cat "$box/out"; echo "--- calls";
 try() {
   local expected=$1 status=0
   shift
-  printf '%s' "${ANSWERS:-}" | bash "$box/site/railpass.sh" "$@" >"$box/out" 2>&1 || status=$?
+  printf '%s' "${ANSWERS:-}" | (cd "$box" && bash site/railpass.sh "$@") >"$box/out" 2>&1 || status=$?
   [ "$status" = "$expected" ] || fail "expected status $expected, got $status"
 }
 called() { grep -qF -- "$1" "$LOG" || fail "should have run: $1"; }

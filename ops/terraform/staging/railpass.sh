@@ -244,7 +244,7 @@ case "${1:-}" in
     echo "Unlocked."
     ;;
   *)
-    sed -n '3,7s/^#   //p' "$0"
+    sed -n '3,7s/^#   //p' "${0##*/}"
     exit 1
     ;;
 esac
