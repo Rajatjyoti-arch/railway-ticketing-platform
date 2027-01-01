@@ -65,6 +65,12 @@ def readable(text):
     return " ".join(words)[:80]
 
 
+def station_name(text):
+    """In a station's name H is Halt, except in Hazrat Nizamuddin. In a train's name it is Holiday."""
+    text = re.sub(r"\bH(?= NIZAMUDDIN\b)", "Hazrat", text, flags=re.I)
+    return readable(re.sub(r"\bH\b", "Halt", text, flags=re.I))
+
+
 GENERIC = {"SUPERFAST", "SF", "EXPRESS", "EXP", "MAIL", "SPECIAL", "SPL", "PASSENGER", "PASS", "FAST", "JN"}
 
 
@@ -137,7 +143,7 @@ def main():
         if s["station_status"] != "ACTIVE" or not code_ok.match(code):
             continue
         places[code] = (s["latitude"], s["longitude"]) if s["latitude"] else None
-        station_rows.append((code, readable(s["station_name"]), s["state"],
+        station_rows.append((code, station_name(s["station_name"]), s["state"],
                              *(places[code] or (None, None))))
     service_rows, stop_rows, skipped, assumed = [], [], 0, 0
     for t in trains:
