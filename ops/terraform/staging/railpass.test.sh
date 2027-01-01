@@ -13,7 +13,8 @@ cat >"$box/bin/terraform" <<'STUB'
 echo "terraform $*" >>"$LOG"
 case "$1" in
   version) echo "Terraform v1.17.3" ;;
-  output) echo "test-$3" ;;
+  state) [ "${EXISTS:-all}" != unread ] || exit 1; [ "${EXISTS:-all}" = none ] || echo aws_budgets_budget.monthly ;;
+  output) [ "${EXISTS:-all}" = all ] || [ "${EXISTS:-all}$3" = partsite ] && echo "test-$3" ;;
   destroy) [ "${REMOVED:-yes}" = yes ] ;;
 esac
 STUB
@@ -31,6 +32,7 @@ case "$1 $2" in
     from=${4/#s3:*\//$STORE/} to=${5/#s3:*\//$STORE/}
     cp "$from" "$to" ;;
   "s3 rm") rm "$STORE/${4##*/}" ;;
+  "budgets describe-budget") echo 12.34 ;;
   "iam get-role") [ "${ACCOUNT:-new}" = used ] ;;
   "ecr describe-images") [ "${IMAGES:-built}" = built ] ;;
   "codebuild start-build")
@@ -45,6 +47,7 @@ case "$1 $2" in
   "ecs wait") [ "$3" != services-stable ] || [ "${STABLE:-yes}" = yes ] ;;
   "ecs describe-services")
     case "$*" in
+      *runningCount*) printf '1\t1\n' ;;
       *events*) printf 'first event\tsecond event\n' ;;
       *) echo "${RUNNING:-test-app_task}" ;;
     esac ;;
@@ -74,7 +77,7 @@ fail() { echo "FAILED: $1"; echo "--- output"; cat "$box/out"; echo "--- calls";
 try() {
   local expected=$1 status=0
   shift
-  printf '%s' "${ANSWERS:-}" | bash "$box/site/railpass.sh" "$@" >"$box/out" 2>&1 || status=$?
+  printf '%s' "${ANSWERS:-}" | (cd "$box" && bash site/railpass.sh "$@") >"$box/out" 2>&1 || status=$?
   [ "$status" = "$expected" ] || fail "expected status $expected, got $status"
 }
 called() { grep -qF -- "$1" "$LOG" || fail "should have run: $1"; }
@@ -204,6 +207,20 @@ fresh keep-records
 try 1 admin 'a"b@example.com' 0b0601a0-0000-4000-8000-000000000000
 never "ecs run-task"
 echo "Administrator access checks its input."
+
+fresh keep-records
+try 0 status
+says "test-site"
+says "1 of 1 app copies"
+says "12.34 USD"
+EXISTS=part try 0 status
+says "Only part of the site exists"
+says "12.34 USD"
+EXISTS=unread try 1 status
+EXISTS=none try 0 status
+says "Nothing is running"
+never "terraform apply"
+echo "Status tells a running, partial and removed site apart."
 
 fresh keep-records
 try 0 down
