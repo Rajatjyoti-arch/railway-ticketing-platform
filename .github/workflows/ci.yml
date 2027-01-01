@@ -139,6 +139,9 @@ jobs:
           bash ops/terraform/staging/railpass.test.sh
   # Builds the images as AWS does, then starts them the way ECS would.
   images:
+    # A branch here was already built when it was pushed. Building it again for its pull request
+    # downloads everything twice and can reach the registry's limit. Forks are built here.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
