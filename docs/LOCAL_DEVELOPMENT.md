@@ -58,6 +58,14 @@ Messages are saved with the change they report and sent by a worker, which retri
 | `EVENT_PIPELINE` | `kafka` | Set `off` when no relay runs, so events older than 30 days are removed |
 | `PGHOST`, `PGUSER`, … | unset | Standard PostgreSQL variables, used when `DATABASE_URL` is missing |
 
+### Describe a trip in words
+
+The box above the search form sends one sentence to `POST /v1/ask`. A language model reports the places, day, class and number of people. The server turns "tomorrow" or "Friday" into a date, the site matches the places to real stations, and the ordinary search does the rest. The box appears only when `AI_URL` names an OpenAI-compatible server.
+
+`docker compose --profile ai up -d ai` starts Qwen3 4B with llama.cpp on port 8081, for `AI_URL=http://127.0.0.1:8081/v1`. It needs about 3.5 GB of memory. On a four-core computer without a graphics card, the first answer took 10 seconds and later ones about 5. Questions are not logged, and this model sends nothing to the internet. Each visitor can ask 10 times a minute.
+
+On 28 test sentences in English, Hindi and Hinglish, the model got 160 of 168 details right. Passengers should check the form, and the box tells them to.
+
 ### Shared answers
 
 Each server keeps the answer to a search for five seconds and the station list for a minute, so many visitors asking the same thing cost one database read. Browsers also keep the station list for a minute. A newly published train or price can take that long to appear in search. Seat counts and bookings never use these copies.

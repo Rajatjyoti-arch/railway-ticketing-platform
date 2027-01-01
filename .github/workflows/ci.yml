@@ -122,6 +122,13 @@ jobs:
         run: |
           psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_email'
           node scripts/browser/email.cjs
+      - name: Trips described in words, against a local imitation of the AI
+        env:
+          DATABASE_URL: postgres://railway:local-development-only@127.0.0.1:5432/railpass_ask
+          RAILWAY_BIN: target/debug/railway-api
+        run: |
+          psql "${DATABASE_URL%/*}/railway" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE railpass_ask'
+          node scripts/browser/ask.cjs
 
   terraform:
     runs-on: ubuntu-latest
@@ -169,5 +176,16 @@ jobs:
           # Docker answers on the port before the app does, and then drops the connection.
           curl --retry 30 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health/ready
           curl -fsS http://127.0.0.1:8080/v1/stations | grep -q '"NDLS"'
+      - name: Start the whole site with one command, as the README says
+        env:
+          REGISTRY: public.ecr.aws/docker/library
+        run: |
+          docker stop app
+          # Naming the site leaves out the AI, whose model is 2.5 GB.
+          docker compose --profile site up --build -d site
+          curl --retry 30 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health/ready
+          curl -fsS http://127.0.0.1:8080/v1/stations | grep -q '"NDLS"'
+          curl -fsS http://127.0.0.1:8080/v1/config | grep -q '"assistant":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' --json '{"text":"Delhi to Agra"}' http://127.0.0.1:8080/v1/ask)" = 503
       - if: failure()
         run: docker logs app; docker logs database | tail -50

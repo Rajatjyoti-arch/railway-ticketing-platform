@@ -1,13 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Station } from "./api";
 
-/** Many people still type the former names. */
+/** Former names, and names of places whose station is called something else. */
 const former: Record<string, string> = {
   bangalore: "bengaluru", mysore: "mysuru", mangalore: "mangaluru", hubli: "hubballi", trivandrum: "thiruvananthapuram",
   allahabad: "prayagraj", gurgaon: "gurugram", bombay: "mumbai", madras: "chennai", calcutta: "kolkata", baroda: "vadodara", poona: "pune",
+  vizag: "vishakapatnam", visakhapatnam: "vishakapatnam", kochi: "ernakulam", cochin: "ernakulam", goa: "madgaon", benares: "banaras", dilli: "delhi",
 };
 
-/** The exact code first, then names with a word that starts with the text, busiest first. */
+/** Where most long-distance trains for a big city stop. By name alone, a suburban station would come first. */
+const main: Record<string, string> = { mumbai: "CSMT", kolkata: "HWH", chennai: "MAS", delhi: "NDLS" };
+
+/** The exact code first, then a big city's main station, then names with a word that starts with the text, busiest first. */
 export function findStations(stations: Station[], text: string): Station[] {
   const typed = text.trim().toLowerCase();
   const wanted = former[typed] ?? typed;
@@ -15,7 +19,7 @@ export function findStations(stations: Station[], text: string): Station[] {
   const rank = (s: Station) => {
     const name = s.name.toLowerCase();
     // A name and a word inside a name count the same, so New Delhi is found under Delhi.
-    return s.code.toLowerCase() === wanted ? 0 : ` ${name}`.includes(` ${wanted}`) ? 2 : s.code.toLowerCase().startsWith(wanted) ? 4 : 9;
+    return s.code.toLowerCase() === wanted ? 0 : s.code === main[wanted] ? 1 : ` ${name}`.includes(` ${wanted}`) ? 2 : s.code.toLowerCase().startsWith(wanted) ? 4 : 9;
   };
   return stations.map(s => [rank(s), s] as const).filter(([r]) => r < 9)
     .sort((a, b) => a[0] - b[0] || b[1].trains - a[1].trains).slice(0, 8).map(([, s]) => s);

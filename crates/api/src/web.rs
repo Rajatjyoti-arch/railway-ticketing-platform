@@ -12,10 +12,17 @@ use sqlx::PgPool;
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tower_http::services::ServeDir;
 
-pub fn config(demo: bool, hold_seconds: i32, stripe_key: Option<&str>, email: bool) -> Router {
+pub fn config(
+    demo: bool,
+    hold_seconds: i32,
+    stripe_key: Option<&str>,
+    email: bool,
+    assistant: bool,
+) -> Router {
     let body = serde_json::json!({
         "demo": demo, "payments": if stripe_key.is_some() { "stripe" } else { "simulated" },
-        "stripe_key": stripe_key, "hold_seconds": hold_seconds, "email": email
+        "stripe_key": stripe_key, "hold_seconds": hold_seconds, "email": email,
+        "assistant": assistant
     });
     Router::new().route("/v1/config", get(|| async { Json(body) }))
 }

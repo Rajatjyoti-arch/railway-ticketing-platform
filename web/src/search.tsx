@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, ApiError, availability, inTurn, type Availability, type ClassCode, type Journey, type Quota, type Station } from "./api";
 import { classes, day, duration, isoDay, people, quotas, rupees, time } from "./format";
+import { Ask } from "./ask";
 import { NetworkMap, StationField } from "./stations";
 import popular from "./popular.json";
 import { Film } from "./film";
@@ -126,6 +127,8 @@ export function Search() {
       <div className="film-end" ref={panel}>
       <search><form className="glass" onSubmit={event => { event.preventDefault(); reveal(); }}>
         {film ? <h2>Where to?</h2> : <h1>{title}</h1>}
+        {config?.assistant && <Ask stations={stations} last={last} onFill={update}
+          form={{ from, to, date, class: travelClass, quota, passengers: String(passengers) }} />}
         <div className="glass-names">
           <StationField label="From" stations={stations} value={from} invalid={same} onChange={value => update({ from: value })} />
           <button type="button" className="swap" onClick={() => { setSwaps(n => n + 1); update({ from: to, to: from }); }} aria-label="Swap stations">

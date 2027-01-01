@@ -105,6 +105,20 @@ form label.check { display: flex; align-items: center; gap: .6rem; }
 .glass-details :is(input, select), .station, .switch { background: rgb(255 255 255 / .75); border: 1px solid rgb(0 0 0 / .14); border-radius: .95rem; }
 .glass-details :is(input, select) { min-height: 3.1rem; }
 .glass > button { justify-self: end; padding-inline: 2rem; }
+/* One line to speak to, set apart from the fields it fills */
+.ask { display: grid; gap: .45rem; padding-bottom: 1.35rem; border-bottom: 1px solid rgb(0 0 0 / .1); }
+.ask label { font-size: .9rem; font-weight: 500; color: #424245; }
+.ask-line { display: flex; gap: .5rem; padding: .35rem; border-radius: 1.1rem; background: #fff; border: 1px solid rgb(0 0 0 / .14); }
+.ask-line:focus-within { outline: 3px solid rgb(0 113 227 / .55); }
+.ask-line input { flex: 1; min-width: 0; min-height: 2.75rem; border: 0; background: none; padding: 0 .8rem; font-size: 1.1rem; text-overflow: ellipsis; }
+.ask-line input:focus-visible { outline: 0; }
+.ask-line input::placeholder { color: #6e6e73; }
+.ask-line button { min-height: 2.75rem; padding-inline: 1.2rem; border-radius: .8rem; background: var(--ink); color: #fff; }
+.ask p { font-size: .95rem; color: #424245; max-width: none; }
+/* Two steps a second. Smooth motion would redraw the frosted glass 60 times a second, on the processor the AI needs. */
+.ask[data-busy] .ask-line { animation: reading 1s step-end infinite; }
+@keyframes reading { 50% { background: #dbe9fc; } }
+@media (prefers-reduced-motion: reduce) { .ask[data-busy] .ask-line { animation: none; background: #dbe9fc; } }
 .station { position: relative; min-width: 0; container-type: inline-size; padding: .65rem 1rem .45rem; }
 .station > label { display: block; }
 .station input { display: block; border: 0; background: none; padding: 0; min-height: 0; border-radius: 4px; font-weight: 650; letter-spacing: -.02em; line-height: 2.5rem; font-size: clamp(1rem, 100cqw / var(--fit), 1.75rem); text-overflow: ellipsis; }
