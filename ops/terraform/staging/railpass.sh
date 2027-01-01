@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the AWS test site from AWS CloudShell. See docs/AWS_DEPLOYMENT.md.
 #   railpass.sh up                       create or update the site
+#   railpass.sh status                   show whether the site runs and what it cost this month
 #   railpass.sh admin EMAIL ACCOUNT_ID   make an account an administrator
 #   railpass.sh down                     remove everything and stop the charges
 #   railpass.sh unlock                   continue after a CloudShell closed halfway
@@ -219,13 +220,31 @@ case "${1:-}" in
     terraform destroy || { echo "Not everything is removed yet, so charges continue. Wait ten minutes and run this again."; exit 1; }
     echo "The site is removed. A private bucket named $bucket keeps your settings, for less than a cent a month."
     ;;
+  status)
+    need_site
+    prepare
+    if [ -z "$(terraform state list)" ]; then
+      echo "Nothing is running, so nothing is charged."
+    elif ! site=$(terraform output -raw site 2>/dev/null); then
+      echo "Only part of the site exists, and it may be charged. Run up to finish it, or down to remove it."
+    else
+      read -r running wanted < <(aws ecs describe-services --cluster "$(terraform output -raw cluster)" --services app \
+        --query 'services[0].[runningCount,desiredCount]' --output text) || true
+      echo "$site"
+      echo "${running:-Unknown} of ${wanted:-unknown} app copies are running."
+      spent=$(aws budgets describe-budget --account-id "$account" --budget-name $NAME \
+        --query Budget.CalculatedSpend.ActualSpend.Amount --output text) || spent=unknown
+      # AWS counts the whole account and adds costs some hours late.
+      echo "Used this month, before credits: $spent USD. The newest hours are not counted yet."
+    fi
+    ;;
   unlock)
     need_site
     aws s3 rm --only-show-errors "s3://$bucket/terraform.tfstate.tflock"
     echo "Unlocked."
     ;;
   *)
-    sed -n '3,6s/^#   //p' "$0"
+    sed -n '3,7s/^#   //p' "$0"
     exit 1
     ;;
 esac

@@ -85,6 +85,10 @@ Everything runs in the browser. You do not need Docker, Terraform or an access k
 
 Your settings and the record of what was created are kept in a private storage bucket in your AWS account, named `railpass-staging-records-` and your account number. They hold no passwords. You can therefore update or remove the site from a new CloudShell: clone the project again and run the script. **Do not delete that bucket while the site exists**, because removing the site by hand is slow.
 
+### See whether it runs and what it costs
+
+`railpass.sh status` prints the address, the running app copies and the cost of this month before credits. AWS counts the whole account and adds costs some hours late.
+
 ### Take it offline and bring it back
 
 ```sh
