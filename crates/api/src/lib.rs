@@ -6,6 +6,7 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 pub mod accounts;
 mod admin;
 pub mod admission;
+pub mod assistant;
 pub mod availability;
 mod chart;
 pub mod events;

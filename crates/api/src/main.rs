@@ -386,6 +386,22 @@ async fn main() -> Result<(), WorkerError> {
             std::sync::Arc::new(railway_api::traffic::PeerLimits::new(trusted_proxy).concurrent(4)),
             railway_api::traffic::limit_peer,
         ));
+    // A question occupies the model for seconds, so one visitor gets few of them.
+    let assistant = std::env::var("AI_URL")
+        .ok()
+        .map(|address| railway_api::assistant::router(&address))
+        .transpose()?
+        .map(|router| {
+            router.layer(axum::middleware::from_fn_with_state(
+                std::sync::Arc::new(
+                    railway_api::traffic::PeerLimits::new(trusted_proxy)
+                        .budget(10, 60)
+                        .concurrent(1),
+                ),
+                railway_api::traffic::limit_peer,
+            ))
+        });
+    let has_assistant = assistant.is_some();
     let app = http::router(
         service,
         webhook_key,
@@ -393,12 +409,14 @@ async fn main() -> Result<(), WorkerError> {
         queue_pool.clone(),
         trusted_proxy,
     )
-    .merge(reads);
+    .merge(reads)
+    .merge(assistant.unwrap_or_default());
     let app = railway_api::metrics::instrument(app.merge(railway_api::web::config(
         sandbox,
         hold_seconds,
         stripe.as_ref().map(|s| s.publishable_key()),
         email,
+        has_assistant,
     )));
     let app = if sandbox {
         let app = app.merge(demo::router(pool.clone()).await?);
