@@ -223,20 +223,24 @@ case "${1:-}" in
   status)
     need_site
     prepare
-    if [ -z "$(terraform state list)" ]; then
-      echo "Nothing is running, so nothing is charged."
-    elif ! site=$(terraform output -raw site 2>/dev/null); then
+    # On its own line, so a failed read stops here and never looks like an empty site.
+    resources=$(terraform state list)
+    if [ -z "$resources" ]; then
+      echo "Nothing is running. AWS shows this month's earlier costs under Billing."
+      exit
+    fi
+    if ! site=$(terraform output -raw site 2>/dev/null) || ! cluster=$(terraform output -raw cluster 2>/dev/null); then
       echo "Only part of the site exists, and it may be charged. Run up to finish it, or down to remove it."
     else
-      read -r running wanted < <(aws ecs describe-services --cluster "$(terraform output -raw cluster)" --services app \
+      read -r running wanted < <(aws ecs describe-services --cluster "$cluster" --services app \
         --query 'services[0].[runningCount,desiredCount]' --output text) || true
       echo "$site"
       echo "${running:-Unknown} of ${wanted:-unknown} app copies are running."
-      spent=$(aws budgets describe-budget --account-id "$account" --budget-name $NAME \
-        --query Budget.CalculatedSpend.ActualSpend.Amount --output text) || spent=unknown
-      # AWS counts the whole account and adds costs some hours late.
-      echo "Used this month, before credits: $spent USD. The newest hours are not counted yet."
     fi
+    spent=$(aws budgets describe-budget --account-id "$account" --budget-name $NAME \
+      --query Budget.CalculatedSpend.ActualSpend.Amount --output text) || spent=unknown
+    # AWS counts the whole account and adds costs some hours late.
+    echo "Used this month, before credits: $spent USD. The newest hours are not counted yet."
     ;;
   unlock)
     need_site

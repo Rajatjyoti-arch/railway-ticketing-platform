@@ -13,8 +13,8 @@ cat >"$box/bin/terraform" <<'STUB'
 echo "terraform $*" >>"$LOG"
 case "$1" in
   version) echo "Terraform v1.17.3" ;;
-  state) [ "${EXISTS:-all}" = none ] || echo aws_budgets_budget.monthly ;;
-  output) [ "${EXISTS:-all}" = all ] && echo "test-$3" ;;
+  state) [ "${EXISTS:-all}" != unread ] || exit 1; [ "${EXISTS:-all}" = none ] || echo aws_budgets_budget.monthly ;;
+  output) [ "${EXISTS:-all}" = all ] || [ "${EXISTS:-all}$3" = partsite ] && echo "test-$3" ;;
   destroy) [ "${REMOVED:-yes}" = yes ] ;;
 esac
 STUB
@@ -215,8 +215,10 @@ says "1 of 1 app copies"
 says "12.34 USD"
 EXISTS=part try 0 status
 says "Only part of the site exists"
+says "12.34 USD"
+EXISTS=unread try 1 status
 EXISTS=none try 0 status
-says "nothing is charged"
+says "Nothing is running"
 never "terraform apply"
 echo "Status tells a running, partial and removed site apart."
 
