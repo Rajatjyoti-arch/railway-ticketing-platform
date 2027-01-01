@@ -203,16 +203,35 @@ fn trip(heard: Heard, text: &str, today: NaiveDate) -> Trip {
     };
     let classes = ["SL", "3A", "2A", "1A", "3E", "CC", "EC", "FC", "2S"];
     Trip {
-        // A weekday in the sentence is certain. The model's reading of it is not.
-        date: weekday(text)
+        // A weekday in the sentence is certain, and the model's reading of it is not. Only a
+        // calendar date says more, as in "Friday 15 January".
+        date: heard
+            .day
+            .as_deref()
+            .filter(|day| day.contains('/'))
+            .or_else(|| weekday(text))
             .or(heard.day.as_deref())
             .and_then(|day| travel_date(day, today)),
         from: place(heard.from),
         to: place(heard.to),
         class: heard.class.filter(|class| classes.contains(&&**class)),
         passengers: heard.passengers.filter(|count| (1..=99).contains(count)),
-        quota: text.to_lowercase().contains("tatkal").then_some("TATKAL"),
+        quota: wants_tatkal(text).then_some("TATKAL"),
     }
+}
+
+fn wants_tatkal(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let refuses = |word: Option<&&str>, no: &[&str]| word.is_some_and(|word| no.contains(word));
+    words.iter().enumerate().any(|(at, word)| {
+        *word == "tatkal"
+            && !refuses(words[..at].last(), &["no", "not", "non", "without"])
+            && !refuses(words.get(at + 1), &["nahi", "nahin", "mat"])
+    })
 }
 
 fn weekday(text: &str) -> Option<&'static str> {
@@ -316,6 +335,27 @@ mod tests {
         assert_eq!(date("Pune by Monday"), Some(day("2027-01-04")));
         assert_eq!(date("Monday or Tuesday"), Some(day("2027-01-01")));
         assert_eq!(date("aaj"), Some(day("2027-01-01")));
+        let dated = Heard {
+            day: Some("15/1".into()),
+            ..Heard::default()
+        };
+        let trip = trip(dated, "Friday 15 January", day("2027-01-01"));
+        assert_eq!(trip.date, Some(day("2027-01-15")));
+    }
+
+    #[test]
+    fn tatkal_can_be_refused() {
+        for yes in ["Tatkal to Pune", "pune, tatkal!", "no AC, tatkal please"] {
+            assert!(wants_tatkal(yes), "{yes}");
+        }
+        for no in [
+            "Pune",
+            "not tatkal",
+            "without Tatkal",
+            "tatkal nahi chahiye",
+        ] {
+            assert!(!wants_tatkal(no), "{no}");
+        }
     }
 
     #[test]
