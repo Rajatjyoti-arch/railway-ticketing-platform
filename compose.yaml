@@ -2,7 +2,7 @@ name: railway-ticketing
 
 services:
   postgres:
-    image: docker.io/library/postgres:17
+    image: ${REGISTRY:-docker.io/library}/postgres:17
     environment:
       POSTGRES_USER: railway
       POSTGRES_PASSWORD: local-development-only
@@ -16,6 +16,88 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  # The whole site with the national timetable and the AI: docker compose --profile site up --build -d
+  # Then open http://127.0.0.1:8080
+  site:
+    profiles: ["site"]
+    build: &build
+      context: .
+      args:
+        REGISTRY: ${REGISTRY:-docker.io/library}
+    environment: &database
+      PGHOST: postgres
+      PGUSER: railway
+      PGPASSWORD: local-development-only
+      PGDATABASE: railway
+      EVENT_PIPELINE: "off"
+      AI_URL: http://ai:8080/v1
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      timetable:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  migrate:
+    profiles: ["site"]
+    build: *build
+    command: ["migrate"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Downloads the trains once. To load them again: docker compose run --rm --entrypoint import-timetable timetable
+  timetable:
+    profiles: ["site"]
+    build:
+      <<: *build
+      target: timetable
+    environment: *database
+    entrypoint: ["sh", "-ec"]
+    command:
+      - '[ "$$(psql -Atc "SELECT EXISTS (SELECT FROM services)")" = t ] || python3 /usr/local/bin/import-timetable'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Runs on this computer's processor, and no question leaves it. The first start downloads 2.5 GB,
+  # and the site works without it meanwhile.
+  ai:
+    profiles: ["site", "ai"]
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:32ba20005892c83df1b9f609a27b5ccf58aa45e2f7539694a95c7dc971548461
+    environment:
+      # The SHA-256 of Qwen3 4B in Docker's own library, under the Apache 2.0 licence.
+      MODEL: 4bbe1f2f8ebe69fad3be8e15d69f220b06448a9dd26f82d7d81cce88ebfc39fd
+    # The server's own --docker-repo option downloads the model and then stops with an error.
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        cd /models
+        library=https://registry-1.docker.io/v2/ai/qwen3/blobs
+        fetch() {
+          token=$$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ai/qwen3:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+          curl -fL --no-progress-meter -H "Authorization: Bearer $$token" -o part "$$@" "$$library/sha256:$$MODEL"
+        }
+        whole() { echo "$$MODEL  part" | sha256sum --check --status; }
+        if [ ! -f "$$MODEL.gguf" ]; then
+          echo "Downloading the AI model, 2.5 GB. This happens once."
+          # Continue an interrupted download. If that leaves a damaged file, start over.
+          touch part
+          whole || fetch --continue-at - || true
+          whole || fetch
+          whole
+          mv part "$$MODEL.gguf"
+        fi
+        # It looks for its libraries in the current folder.
+        cd /app
+        exec ./llama-server --model "/models/$$MODEL.gguf" --host 0.0.0.0 --port 8080 --ctx-size 4096 --parallel 1
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ai_models:/models
+    restart: unless-stopped
 
   # Keeps every email on this machine. Read them at http://127.0.0.1:8025
   mail:
@@ -77,3 +159,4 @@ volumes:
   postgres_data:
   redis_data:
   redpanda_data:
+  ai_models:

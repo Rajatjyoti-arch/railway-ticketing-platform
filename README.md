@@ -8,7 +8,7 @@ Search 9,883 Indian stations, hold seats for a group and get a ticket, with fair
 
 Scroll, and the camera moves up to the nose, through the windscreen and into the coach, then turns to a window seat, where the booking panel waits.
 
-![The booking panel of frosted glass, over a window seat with a view of a river and hills](docs/images/booking.jpg)
+![The booking panel of frosted glass over a window seat. One sentence in Hinglish has filled in the stations, date, class and passengers](docs/images/booking.jpg)
 
 The train pictures were made with Google AI and are not photographs. The site says so in its footer.
 
@@ -19,6 +19,7 @@ The train pictures were made with Google AI and are not photographs. The site sa
 ## What it does
 
 - **Finds real trains.** [9,883 stations and 15,159 running trains](docs/TIMETABLE.md) with their times and running days, loaded with one command.
+- **Understands a sentence.** Type "kal dilli se mumbai jaana hai, 2 log, 3AC" and AI fills in the form. It runs on your own computer, and it only fills in fields, so it cannot invent a train or a price.
 - **Books like a railway.** Coach and berth numbers, General and Tatkal quotas, PNRs, and a waiting list that nobody can jump. The demo also has shared RAC berths.
 - **Survives a rush.** A waiting room lets people in at a steady pace, and a repeated click or lost connection never books or charges twice.
 - **Follows a trip to the end.** Tickets by email, a final passenger list before departure, and cancellation charges that grow as departure approaches.
@@ -31,9 +32,23 @@ The train pictures were made with Google AI and are not photographs. The site sa
 
 ## Quick start
 
-On Linux, install Git, Rust, CMake, a C/C++ toolchain, zlib development headers, Node.js 22, Python 3 and PostgreSQL 17 server tools (`initdb`, `postgres` and `pg_isready` on PATH). Run as an ordinary user.
+### See the whole site
 
-### Try the demo
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) on Windows, macOS or Linux. Keep about 15 GB of disk space free, and 8 GB of memory or more. Then run:
+
+```sh
+git clone https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
+cd railway-ticketing-platform
+docker compose --profile site up --build -d
+```
+
+Open [Railpass](http://127.0.0.1:8080/) and create an account. The first start builds the site, loads every station and train, and downloads a 2.5 GB AI model. You can book while the model is still downloading.
+
+`docker compose --profile site stop` stops it and keeps your bookings. The timetable comes from an [independent project](docs/TIMETABLE.md#source-and-licence), so read its terms before any commercial use.
+
+### Try the demo without Docker
+
+On Linux, install Git, Rust, CMake, a C/C++ toolchain, zlib development headers, Node.js 22, Python 3 and PostgreSQL 17 server tools (`initdb`, `postgres` and `pg_isready` on PATH). Run as an ordinary user.
 
 ```sh
 git clone https://github.com/Rajatjyoti-arch/railway-ticketing-platform.git
@@ -43,20 +58,21 @@ python3 scripts/demo-local.py
 
 Open [Railpass](http://127.0.0.1:8080/), choose a train and continue as a guest. The demo has a few made-up trains in a temporary database, and Ctrl+C discards everything.
 
-### Use the national timetable
+### Run it from source
 
-This needs Docker or Podman Compose and `psql`. The timetable is downloaded from an [independent project](docs/TIMETABLE.md#source-and-licence), so read its terms before any commercial use.
+This needs the tools above, Docker or Podman Compose, and `psql`.
 
 ```sh
 docker compose up -d postgres
 export DATABASE_URL='postgres://railway:local-development-only@127.0.0.1:55432/railway'
 cargo run --locked -p railway-api -- migrate
 python3 scripts/import-timetable.py
+docker compose --profile ai up -d ai
 npm ci --prefix web && npm run build --prefix web
-WEB_DIR=web/dist cargo run --locked -p railway-api
+AI_URL=http://127.0.0.1:8081/v1 WEB_DIR=web/dist cargo run --locked -p railway-api
 ```
 
-Open [Railpass](http://127.0.0.1:8080/) and create an account.
+Leave out the `ai` line and `AI_URL` to run without AI.
 
 [Book with curl, run the event pipeline and see every setting](docs/LOCAL_DEVELOPMENT.md) · [API reference](docs/openapi.json)
 
@@ -124,6 +140,7 @@ Railpass runs locally and has never been deployed.
 | Part | State |
 | --- | --- |
 | Accounts and email | Confirmed addresses, password reset and emailed tickets. Tested with a local mailbox, not a real provider |
+| [AI trip box](docs/LOCAL_DEVELOPMENT.md#describe-a-trip-in-words) | Works with a model on the same computer. The AWS test site runs without it |
 | [Card payments](docs/INTEGRATIONS.md#stripe-cards) | Stripe code tested only against a local imitation |
 | [AWS test site](docs/AWS_DEPLOYMENT.md) | One command puts it online. GitHub builds and starts its images on every push. Not yet deployed to AWS |
 | Security | Audited with [Cloudflare's audit skill](https://github.com/cloudflare/security-audit-skill). No person has tested it yet |
