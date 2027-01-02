@@ -393,14 +393,60 @@ pub async fn release_email(pool: &PgPool, email: &str) -> Result<(), Error> {
     sign_out_everywhere(pool, update, email).await
 }
 
+/// Create an account without revealing whether the address is already registered.
+/// Used where email confirmation is required: the person proves the address by
+/// email before the account can do anything, so sign-up gives one answer whatever
+/// the address. A new address gets a link to confirm it; one already in use gets a
+/// link to choose a password, which signs in and takes the account back from a
+/// false sign-up. Either way the caller learns nothing and is not signed in.
+pub(crate) async fn register_pending(
+    pool: &PgPool,
+    name: &str,
+    email: &str,
+    password: &str,
+) -> Result<(), Error> {
+    let (name, email) = (clean_name(name)?, normal_email(email)?);
+    check_password(password)?;
+    let secret = password.to_owned();
+    // Hash even when the address is taken, so the wait does not reveal it.
+    let hashed = off_thread(move || hash(&secret)).await?;
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO accounts(owner_id,email,display_name,password_hash) VALUES($1,$2,$3,$4)
+         ON CONFLICT (email) DO NOTHING",
+    )
+    .bind(owner)
+    .bind(&email)
+    .bind(name)
+    .bind(hashed)
+    .execute(&mut *tx)
+    .await?;
+    let purpose = if inserted.rows_affected() == 1 {
+        "confirm"
+    } else {
+        "reset"
+    };
+    crate::mail::queue_link(&mut tx, &email, purpose).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(crate) async fn register_route(
     State(service): State<Reservations>,
     Json(input): Json<Registration>,
-) -> Result<Json<SignedIn>, ApiError> {
+) -> Result<Response, ApiError> {
     let pool = service.pool();
+    // With email confirmation, sign-up proves the address by email and reveals no
+    // accounts. Without it there is no such channel, so the account is usable at
+    // once and a taken address is reported so the person signs in instead.
+    if service.confirmed_email {
+        register_pending(pool, &input.name, &input.email, &input.password).await?;
+        return Ok(StatusCode::ACCEPTED.into_response());
+    }
     let (owner, token) = register(pool, &input.name, &input.email, &input.password).await?;
     let profile = profile(pool, owner).await?;
-    Ok(Json(SignedIn { token, profile }))
+    Ok(Json(SignedIn { token, profile }).into_response())
 }
 
 pub(crate) async fn login_route(

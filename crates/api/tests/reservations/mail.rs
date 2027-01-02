@@ -198,6 +198,47 @@ async fn booking_needs_a_confirmed_address_and_the_ticket_arrives_by_email() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
+async fn sign_up_reveals_nothing_about_existing_addresses() {
+    let f = Fixture::new(1, 120).await;
+    let post = Post::new(&f).await;
+    let pool = f.service.pool();
+    // An address already in use, whose first email we clear out of the way.
+    accounts::register(pool, "Asha Rao", "asha@example.com", "long enough 1")
+        .await
+        .unwrap();
+    post.deliver().await;
+    let join = |name: &'static str, email: &'static str| {
+        post.call(
+            "/v1/auth/register",
+            json!({"name": name, "email": email, "password": "long enough 9"}),
+        )
+    };
+    let taken = join("Some One", "Asha@Example.com").await;
+    let fresh = join("New Person", "new@example.com").await;
+    assert_eq!(taken, fresh, "the answer must not reveal accounts");
+    assert_eq!(taken.0, StatusCode::ACCEPTED);
+    assert!(taken.1.is_null(), "sign-up does not return a session here");
+    // The taken address still has exactly one account; the new one was created.
+    let count = |email: &'static str| {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts WHERE email=$1").bind(email)
+    };
+    assert_eq!(count("asha@example.com").fetch_one(pool).await.unwrap(), 1);
+    assert_eq!(count("new@example.com").fetch_one(pool).await.unwrap(), 1);
+    // A new address gets a link to confirm it; a taken one gets a link to sign in.
+    let messages = post.deliver().await;
+    assert_eq!(messages.len(), 2, "each sign-up sends one email");
+    assert!(
+        messages.iter().any(|m| m.contains("/confirm-email#")),
+        "the new address receives a confirmation link"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("/new-password#")),
+        "the taken address receives a sign-in link, not an error"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
 async fn a_reset_link_works_once_and_takes_a_falsely_registered_account_back() {
     let f = Fixture::new(1, 120).await;
     let post = Post::new(&f).await;

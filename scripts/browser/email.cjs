@@ -70,6 +70,14 @@ async function main() {
     await page.getByLabel("Email").fill("asha@example.com");
     await page.getByLabel("Password").fill("a long test phrase");
     await button("Create account").click();
+    await heading("Check your email");
+    await inspect("sign-up-sent");
+    // Sign-up sends a link instead of signing in, so the answer reveals no accounts.
+    // Signing in before the address is confirmed shows the reminder to confirm it.
+    await button("Back to sign in").click();
+    await page.getByLabel("Email").fill("asha@example.com");
+    await page.getByLabel("Password").fill("a long test phrase");
+    await button("Sign in").click();
     await heading("Confirm your email first");
     await inspect("email-first");
     // The link opens in another tab, as it does from a mail app.
