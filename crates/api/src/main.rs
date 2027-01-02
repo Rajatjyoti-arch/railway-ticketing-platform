@@ -63,7 +63,15 @@ async fn main() -> Result<(), WorkerError> {
             .parse()?;
         demo::validate(address, &database)?;
     }
-    let pool = database_pool(railway_api::settings::database_pool_size()?)
+    // Only the long-running API server (and the local demo) take the configured
+    // pool size. One-off commands and the publish-outbox relay keep a fixed 12,
+    // so the relay cannot exceed its documented connection budget.
+    let pool_size = if args.is_empty() || sandbox {
+        railway_api::settings::database_pool_size()?
+    } else {
+        12
+    };
+    let pool = database_pool(pool_size)
         .connect_with(database.clone())
         .await?;
     if auto_migrate {

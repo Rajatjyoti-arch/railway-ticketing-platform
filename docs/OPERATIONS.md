@@ -28,7 +28,7 @@ kubectl rollout status deployment/railway-api
 kubectl port-forward service/railway-api 8080:8080
 ```
 
-A steady-state deployment with two API replicas and one relay has a maximum of 46 application PostgreSQL connections. Each API uses up to `DATABASE_POOL_SIZE` (12 by default) for bookings and background work and five for waiting-room reads, joins and its listener. The relay uses up to 12. The projector uses Kafka and Redis. Budget for rolling surge pods, probes that share the pools, migrations, incident access and other clients when sizing PostgreSQL. All DB-using processes currently run migrations on startup. Schema changes must remain compatible with overlapping versions.
+A steady-state deployment with two API replicas and one relay has a maximum of `2 × DATABASE_POOL_SIZE + 22` application PostgreSQL connections, which is 46 at the default of 12. Each API uses up to `DATABASE_POOL_SIZE` (12 by default) for bookings and background work and five for waiting-room reads, joins and its listener. The relay keeps a fixed 12, whatever `DATABASE_POOL_SIZE` the API processes use. Raise the database’s `max_connections`, or the reserve, before raising the pool. The projector uses Kafka and Redis. Budget for rolling surge pods, probes that share the pools, migrations, incident access and other clients when sizing PostgreSQL. All DB-using processes currently run migrations on startup. Schema changes must remain compatible with overlapping versions.
 
 The Kubernetes smoke workflow builds the image, starts disposable dependencies on kind, deploys the base, removes one API pod, and checks readiness and metrics through the Service. The dependency deployments in that workflow are ephemeral test fixtures.
 
