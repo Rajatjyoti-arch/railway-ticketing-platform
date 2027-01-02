@@ -14,15 +14,29 @@ export const safeNext = (value: string | null) => {
 export function SignIn() {
   const { config, signIn } = useSite();
   const [creating, setCreating] = useState(false);
+  const [sent, setSent] = useState(false);
   const { busy, error, run, setError } = useAction();
   const next = safeNext(new URLSearchParams(usePath().split("?")[1]).get("next"));
-  const swap = () => { setCreating(!creating); setError(null); };
+  const swap = () => { setCreating(!creating); setSent(false); setError(null); };
+  if (sent) return <div className="page narrow">
+    <PageTitle page="Check your email">Check your email</PageTitle>
+    <div className="panel stack" role="status">
+      <p>Open the link we sent to finish. A new address gets a link to confirm it; if you already have an account, the link signs you in so you can set a password.</p>
+      <p>Nothing after a few minutes? Look in your spam folder, then try again.</p>
+      <button type="button" onClick={swap}>Back to sign in</button>
+    </div>
+  </div>;
   return <div className="page narrow">
     <PageTitle page={creating ? "Create account" : "Sign in"}>{creating ? "Create your account" : "Sign in"}</PageTitle>
     <form onSubmit={event => {
       event.preventDefault();
       const body = Object.fromEntries(new FormData(event.currentTarget));
       void run(async () => {
+        if (creating && config?.email) {
+          await api("/v1/auth/register", { method: "POST", body });
+          setSent(true);
+          return;
+        }
         const result = await api<{ token: string; profile: Profile }>(`/v1/auth/${creating ? "register" : "login"}`, { method: "POST", body });
         signIn(result.token, result.profile);
         go(next, true);
