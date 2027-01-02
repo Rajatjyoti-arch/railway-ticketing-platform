@@ -59,11 +59,17 @@ def verify(path, max_connections, reserve):
     else:
         max_api = api["replicas"]
         check(max_api >= 2, "At least two API replicas required")
-    # API main and queue pools, relay main pool. Projector never opens a SQL pool.
+    # The API server sizes its main pool from DATABASE_POOL_SIZE (default 12); the
+    # queue pool is fixed, and the relay and one-off commands keep the default.
+    # Projector never opens a SQL pool. Manifests leave the variable unset.
     source = (ROOT / "crates/api/src/main.rs").read_text()
-    pools = [int(n) for n in re.findall(r"database_pool\((\d+)\)", source)]
-    check(len(pools) == 2, "Review SQLx pool accounting after startup changes")
-    steady = max_api * sum(pools) + relay["replicas"] * pools[0]
+    check("database_pool_size()" in source, "API main pool should read DATABASE_POOL_SIZE")
+    fixed = [int(n) for n in re.findall(r"database_pool\((\d+)\)", source)]
+    check(len(fixed) == 1, "Review SQLx pool accounting after startup changes")
+    queue = fixed[0]
+    settings = (ROOT / "crates/api/src/settings.rs").read_text()
+    api_main = int(re.search(r"NotPresent\) => Ok\((\d+)\)", settings).group(1))
+    steady = max_api * (api_main + queue) + relay["replicas"] * api_main
     overlap = 2 * steady  # old revision still draining during one full replacement
     check(reserve >= 1 and overlap + reserve <= max_connections,
           f"{path}: need >= {overlap + reserve} PostgreSQL slots including reserve")
