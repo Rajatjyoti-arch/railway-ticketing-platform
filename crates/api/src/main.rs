@@ -63,7 +63,9 @@ async fn main() -> Result<(), WorkerError> {
             .parse()?;
         demo::validate(address, &database)?;
     }
-    let pool = database_pool(12).connect_with(database.clone()).await?;
+    let pool = database_pool(railway_api::settings::database_pool_size()?)
+        .connect_with(database.clone())
+        .await?;
     if auto_migrate {
         schema::apply(&database).await?;
     } else {

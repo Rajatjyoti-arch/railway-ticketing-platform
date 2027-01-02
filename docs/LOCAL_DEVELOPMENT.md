@@ -46,6 +46,7 @@ Messages are saved with the change they report and sent by a worker, which retri
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `HOLD_SECONDS` | `300` | Time to pay for a hold or waitlist offer, up to 600 |
+| `DATABASE_POOL_SIZE` | `12` | PostgreSQL connections the request handlers share. Raise it on a larger host, keeping every replica and the migration task under the database’s own `max_connections` |
 | `REQUIRE_TRAVELLERS` | `true` | Refuse payment until every passenger has a name and age |
 | `WAITLIST_RULES` | `railway` | Limit the waiting list and fill groups in part. `whole-groups` waits until a group's seats are all free |
 | `CHART_HOURS` | `8` | Prepare the [final passenger list](TATKAL_QUOTA.md) this long before departure. `0` turns it off |
