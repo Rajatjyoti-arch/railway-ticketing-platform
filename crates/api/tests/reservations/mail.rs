@@ -225,14 +225,21 @@ async fn sign_up_reveals_nothing_about_existing_addresses() {
     assert_eq!(count("asha@example.com").fetch_one(pool).await.unwrap(), 1);
     assert_eq!(count("new@example.com").fetch_one(pool).await.unwrap(), 1);
     // A new address gets a link to confirm it; a taken one gets a link to sign in.
+    // Each link must reach the right address, not merely appear somewhere.
     let messages = post.deliver().await;
     assert_eq!(messages.len(), 2, "each sign-up sends one email");
+    let to = |addr: &str| {
+        messages
+            .iter()
+            .find(|m| m.contains(addr))
+            .unwrap_or_else(|| panic!("no message addressed to {addr}"))
+    };
     assert!(
-        messages.iter().any(|m| m.contains("/confirm-email#")),
+        to("new@example.com").contains("/confirm-email#"),
         "the new address receives a confirmation link"
     );
     assert!(
-        messages.iter().any(|m| m.contains("/new-password#")),
+        to("asha@example.com").contains("/new-password#"),
         "the taken address receives a sign-in link, not an error"
     );
 }
